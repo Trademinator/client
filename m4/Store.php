@@ -41,19 +41,29 @@ final class Store
     private function write(callable $operation): mixed
     {
         if ($this->writing) { return $operation(); }
+        $waitStart = Timing::start();
         if (!flock($this->writerLock, LOCK_EX)) { throw new RuntimeException('Cannot acquire paper writer lock.'); }
+        Timing::record('sqlite.writer_lock_wait_ms', Timing::elapsed($waitStart));
         $this->writing = true;
+        $heldAt = Timing::start();
         try { return $operation(); }
-        finally { $this->writing = false; flock($this->writerLock, LOCK_UN); }
+        finally {
+            Timing::record('sqlite.writer_lock_held_ms', Timing::elapsed($heldAt));
+            $this->writing = false; flock($this->writerLock, LOCK_UN);
+        }
     }
     private function transaction(callable $operation): mixed
     {
         return $this->write(function () use ($operation): mixed {
             $began = false;
             try {
+                $beginAt = Timing::start();
                 $this->db->exec('BEGIN IMMEDIATE'); $began = true;
+                Timing::record('sqlite.begin_ms', Timing::elapsed($beginAt));
                 $result = $operation();
+                $commitAt = Timing::start();
                 $this->db->exec('COMMIT'); $began = false;
+                Timing::record('sqlite.commit_ms', Timing::elapsed($commitAt));
                 return $result;
             } catch (Throwable $error) {
                 if ($began) { $this->db->exec('ROLLBACK'); }
@@ -101,7 +111,9 @@ final class Store
     }
     public function run(string $id): array
     {
+        $readAt = Timing::start();
         $q=$this->db->prepare('SELECT * FROM runs WHERE id=?');$q->execute([self::id($id)]);$r=$q->fetch();
+        Timing::record('sqlite.read_state_ms', Timing::elapsed($readAt));
         if(!$r) { throw new RuntimeException('Unknown paper run.'); }
         $result = ['config'=>json_decode($r['config'],true,512,JSON_THROW_ON_ERROR),'state'=>json_decode($r['state'],true,512,JSON_THROW_ON_ERROR)];
         if ($r['resolved_config'] !== null) { $result['resolved_config'] = json_decode($r['resolved_config'], true, 512, JSON_THROW_ON_ERROR); }

@@ -79,6 +79,7 @@ final class Daemon
                 if ($seconds > 0 && $now - $this->started >= $seconds) { $this->stop(); }
                 if ($this->stopping) { break; }
                 if ($now >= $nextTick) {
+                    \Trademinator\Client\M4\Timing::record('daemon.scheduler_lag_ms', max(0.0, ($now - $nextTick) * 1000));
                     $this->tick();
                     $nextTick = hrtime(true) / 1e9 + $this->config->tickMs / 1000;
                 }
@@ -110,9 +111,15 @@ final class Daemon
 
     private function tick(): void
     {
-        if ($this->onTick !== null) { ($this->onTick)($this, $this->config); }
-        if ($this->statusProvider !== null) { $this->componentStatus = ($this->statusProvider)(); }
-        $this->ticks++;
+        $started = \Trademinator\Client\M4\Timing::start();
+        try {
+            if ($this->onTick !== null) { ($this->onTick)($this, $this->config); }
+            if ($this->statusProvider !== null) { $this->componentStatus = ($this->statusProvider)(); }
+            $this->ticks++;
+        } finally {
+            \Trademinator\Client\M4\Timing::record('daemon.tick_ms', \Trademinator\Client\M4\Timing::elapsed($started));
+            \Trademinator\Client\M4\Timing::flush(fn($level, $name, $context) => $this->log($level, $name, $context));
+        }
     }
 
     public function stop(): void
@@ -178,7 +185,9 @@ final class Daemon
         // Server catalog, timers, warnings and intelligence are process-local.
         // Live IPC status can show them; restart never reloads them from disk.
         unset($snapshot['ledger']['server'], $snapshot['ledger']['exchange']);
-        Paths::atomicJson($this->paths->statusFile, $snapshot);
+        $started = \Trademinator\Client\M4\Timing::start();
+        try { Paths::atomicJson($this->paths->statusFile, $snapshot); }
+        finally { \Trademinator\Client\M4\Timing::record('daemon.status_publish_ms', \Trademinator\Client\M4\Timing::elapsed($started)); }
     }
 
     public function log(string $level, string $event, array $context = [], string $message = ''): void

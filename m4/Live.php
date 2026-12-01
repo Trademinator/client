@@ -13,7 +13,12 @@ final class Live
         $initial=$store->run($run);$c=$initial['config'];PaperConfig::live($c);
         $lock=$store->acquireLiveLock($run);$execution=null;$source=null;
         $end=$seconds===0?INF:microtime(true)+$seconds;$next=[];$feedNext=[];$failures=[];$fxNext=[];$cursors=[];$seen=[];
-        $gapped=$initial['state']['paused']??[];
+        $gapped=$initial['state']['paused']??[];$gapSince=[];$expectedLoopAt=null;
+        // A resumed worker can measure recovery from its persisted gap as well.
+        foreach($initial['state']['gaps']??[] as $gap) {
+            $symbol=$gap['symbol']??null;$at=$gap['to_ms']??null;
+            if(is_string($symbol) && ($gapped[$symbol]??false) && is_int($at)) { $gapSince[$symbol]=$at; }
+        }
         $feedFactory??=static fn(string $exchange):object=>new LiveFeed($exchange);
         $emit=static function(string $level,string $name,array $data)use($console,$run):void {
             $record=EventRecord::create($level,$name,$data,$run);
@@ -41,7 +46,10 @@ final class Live
                 if($gapped[$s]??false) { $emit('warning','paper_paused',['symbol'=>$s,'message'=>'Saved run remains paused until fresh inference succeeds.']); }
             }
             while(microtime(true)<$end && ($keepRunning===null || $keepRunning())) {
+                $loopAt=microtime(true);
+                if($expectedLoopAt!==null) { Timing::record('worker.scheduler_lag_ms',max(0.0,($loopAt-$expectedLoopAt)*1000)); }
                 foreach($c['markets'] as $symbol=>$m) {
+                    $cycleAt=Timing::start();
                     $stage='feed';$bookTimestampDiagnostic=[];
                     try {
                         if($keepRunning!==null && !$keepRunning()) { break 2; }
@@ -56,11 +64,14 @@ final class Live
                             if($fx!==null) { $apply(['type'=>'fx','time_ms'=>(int)floor(microtime(true)*1000),'currency'=>$quote,...$fx]); }
                             $fxNext[$quote]=$started+60000;
                         }
-                        $book=$source->book($symbol);$now=(int)floor(microtime(true)*1000);
+                        $bookAt=Timing::start();
+                        try { $book=$source->book($symbol); }
+                        finally { Timing::record('market.'.$symbol.'.book_fetch_ms',Timing::elapsed($bookAt)); }
+                        $now=(int)floor(microtime(true)*1000);
                         $last=$store->run($run)['state'];
                         if(!($gapped[$symbol]??false) && isset($last['books'][$symbol]) && $now-$last['books'][$symbol]['time_ms']>$c['stale_ms']) {
                             $apply(['type'=>'gap','time_ms'=>$now,'symbol'=>$symbol,'from_ms'=>$last['books'][$symbol]['time_ms'],'reason'=>'restart_live_history_not_proven_complete']);
-                            $gapped[$symbol]=true;$next[$symbol]=$now;
+                            $gapped[$symbol]=true;$gapSince[$symbol]=$now;$next[$symbol]=$now;
                             $emit('warning','paper_paused',['symbol'=>$symbol,'message'=>'Book history is not proven complete; awaiting fresh inference.']);
                         }
                         $levels=static function(array $rows,string $side)use($c,$symbol,$book):array {
@@ -107,7 +118,9 @@ final class Live
                         }
                         // Keep the first capture boundary if persistence fails before any trade commits.
                         $cursors[$symbol]??=$now;
-                        $trades=$source->trades($symbol,$cursors[$symbol]);
+                        $tradesAt=Timing::start();
+                        try { $trades=$source->trades($symbol,$cursors[$symbol]); }
+                        finally { Timing::record('market.'.$symbol.'.trades_fetch_ms',Timing::elapsed($tradesAt)); }
                         usort($trades,static fn($a,$b)=>($a['timestamp']??0)<=>($b['timestamp']??0));
                         $tradeBatch=[];$tradeIds=[];$tradeCursor=$cursors[$symbol];
                         $flushTrades=static function()use(&$tradeBatch,&$tradeIds,&$tradeCursor,&$seen,&$cursors,&$result,$symbol,$applyBatch):void {
@@ -135,7 +148,10 @@ final class Live
                         if($now>=($next[$symbol]??0)) {
                             $stage='inference';
                             $spec=$m['intelligence']??throw new RuntimeException('Market needs intelligence subscription, period, family, model_id and source.');
-                            $rows=$source->candles($symbol,$spec['period'],(int)($spec['warmup']??500));$closed=[];$batch=[];
+                            $candlesAt=Timing::start();
+                            try { $rows=$source->candles($symbol,$spec['period'],(int)($spec['warmup']??500)); }
+                            finally { Timing::record('market.'.$symbol.'.candles_fetch_ms',Timing::elapsed($candlesAt)); }
+                            $closed=[];$batch=[];
                             $lastCandle=$store->run($run)['state']['candles'][$symbol]??[];$lastTime=$lastCandle?end($lastCandle)[0]:-1;
                             foreach($rows as $rowIndex=>$row) {
                                 if($row[0]+$m['period_ms']>$now) { continue; }
@@ -152,9 +168,12 @@ final class Live
                             }
                             $applyBatch($batch);
                             if(!$closed) { throw new RuntimeException('No completed source candles.'); }
-                            $response=$server->request($spec['subscription'],'replay/infer',['source_exchange'=>$c['source_exchange'],'model_exchange'=>$spec['model_exchange']??$c['execution_exchange'],
-                                'period'=>$spec['period'],'model_id'=>$spec['model_id'],'family'=>$spec['family']??'production','intelligence'=>$spec['source']??'current',
-                                'decision_at_ms'=>end($closed)[0]+$m['period_ms'],'candles'=>$closed],[],true);
+                            $inferenceAt=Timing::start();
+                            try {
+                                $response=$server->request($spec['subscription'],'replay/infer',['source_exchange'=>$c['source_exchange'],'model_exchange'=>$spec['model_exchange']??$c['execution_exchange'],
+                                    'period'=>$spec['period'],'model_id'=>$spec['model_id'],'family'=>$spec['family']??'production','intelligence'=>$spec['source']??'current',
+                                    'decision_at_ms'=>end($closed)[0]+$m['period_ms'],'candles'=>$closed],[],true);
+                            } finally { Timing::record('market.'.$symbol.'.inference_ms',Timing::elapsed($inferenceAt)); }
                             $action=$response['signal']['action']??null;
                             if(!is_string($action) || !in_array($action,['buy','sell','hold','hodl'],true)) { throw new RuntimeException('Server inference returned an invalid action.'); }
                             $time=(int)floor(microtime(true)*1000);$next[$symbol]=$time+$m['evaluation_ms'];
@@ -162,6 +181,7 @@ final class Live
                             $decision=['type'=>'evaluate','time_ms'=>$time,'symbol'=>$symbol,'action'=>$action,'expires_at_ms'=>$next[$symbol],'intelligence'=>$response];
                             if($gapped[$symbol]??false) {
                                 $result=$applyBatch([['type'=>'resume','time_ms'=>$time,'symbol'=>$symbol],$decision]);$gapped[$symbol]=false;
+                                if(isset($gapSince[$symbol])) { Timing::record('market.'.$symbol.'.recovery_ms',max(0,$time-$gapSince[$symbol]));unset($gapSince[$symbol]); }
                             } else { $result=$apply($decision); }
                             $failures[$symbol]=0;$feedNext[$symbol]=0;
                             $emit('info','paper_evaluated',['symbol'=>$symbol,'signal'=>$action,...$result]);
@@ -180,13 +200,20 @@ final class Live
                         if($error instanceof ServerRequestFailed) { $retryMs=max($retryMs,$error->retryAfterMs); }
                         $next[$symbol]=$now+$retryMs;
                         if($stage==='feed') { $feedNext[$symbol]=$next[$symbol]; }
-                        if(!($gapped[$symbol]??false)) { $apply(['type'=>'gap','time_ms'=>$now,'symbol'=>$symbol,'from_ms'=>$store->run($run)['state']['books'][$symbol]['time_ms']??$now,'reason'=>'live_data_or_inference_unavailable']);$gapped[$symbol]=true; }
+                        if(!($gapped[$symbol]??false)) { $apply(['type'=>'gap','time_ms'=>$now,'symbol'=>$symbol,'from_ms'=>$store->run($run)['state']['books'][$symbol]['time_ms']??$now,'reason'=>'live_data_or_inference_unavailable']);$gapped[$symbol]=true;$gapSince[$symbol]=$now; }
                         $emit('warning','paper_paused',['symbol'=>$symbol,'message'=>$error->getMessage(),'retry_after_ms'=>$retryMs,...$bookTimestampDiagnostic]);
+                    } finally {
+                        Timing::record('market.'.$symbol.'.cycle_ms',Timing::elapsed($cycleAt));
                     }
                 }
+                Timing::flush($emit);
+                $expectedLoopAt=microtime(true)+0.5;
                 usleep(500000);
             }
-        } finally { $execution?->close();if($source!==$execution) { $source?->close(); }flock($lock,LOCK_UN);fclose($lock); }
+        } finally {
+            Timing::flush($emit,true);
+            $execution?->close();if($source!==$execution) { $source?->close(); }flock($lock,LOCK_UN);fclose($lock);
+        }
         return Report::build($store->run($run));
     }
 }

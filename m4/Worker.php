@@ -19,7 +19,9 @@ final class Worker
         $status = ['state' => 'starting', 'updated_at_ms' => (int) floor(microtime(true) * 1000), 'events' => []];
         $publish = static function () use (&$status, $statusFile): void {
             $status['updated_at_ms'] = (int) floor(microtime(true) * 1000);
-            Paths::atomicJson($statusFile, $status);
+            $started = Timing::start();
+            try { Paths::atomicJson($statusFile, $status); }
+            finally { Timing::record('worker.status_publish_ms', Timing::elapsed($started)); }
         };
         $stop = static function () use (&$status, $publish, $leaseGuard): int {
             $state = $leaseGuard->state();

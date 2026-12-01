@@ -68,7 +68,9 @@
             "@php tests/m4-store-contention.php",
             "@php tests/m4-ndax-book.php",
             "@php tests/m4-binance-book.php",
-            "@php tests/m4-worker-supervision.php"
+            "@php tests/m4-worker-supervision.php",
+            "@php tests/m4-timing.php",
+            "@php tests/m4-timing-live.php"
         ],
         "lint": "@php tools/lint.php",
         "doctor": "@php bin/client.php doctor",
@@ -108,7 +110,9 @@
             "@php tests/m4-store-contention.php",
             "@php tests/m4-ndax-book.php",
             "@php tests/m4-binance-book.php",
-            "@php tests/m4-worker-supervision.php"
+            "@php tests/m4-worker-supervision.php",
+            "@php tests/m4-timing.php",
+            "@php tests/m4-timing-live.php"
         ]
     },
     "config": {
