@@ -48,7 +48,12 @@ final class Live
             while(microtime(true)<$end && ($keepRunning===null || $keepRunning())) {
                 $loopAt=microtime(true);
                 if($expectedLoopAt!==null) { Timing::record('worker.scheduler_lag_ms',max(0.0,($loopAt-$expectedLoopAt)*1000)); }
+                $selection = getenv('TRADEMINATOR_M4_BITSO_PRIORITY') === '1'
+                    && $c['source_exchange'] === 'bitso'
+                    ? BitsoPollPlan::select($c, $store->run($run)['state'], $next, (int) floor($loopAt * 1000))
+                    : array_keys($c['markets']);
                 foreach($c['markets'] as $symbol=>$m) {
+                    if (!in_array($symbol, $selection, true)) { continue; }
                     $cycleAt=Timing::start();
                     $stage='feed';$bookTimestampDiagnostic=[];
                     try {
