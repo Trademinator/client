@@ -36,9 +36,12 @@ try {
     $missing=$state;unset($missing['books']['SOL/USD']);
     verifyPriority(BitsoPollPlan::select($config,$missing,[],$now)===$all,
         'Uninitialized book forces full polling');
-    $stale=$state;$stale['books']['SOL/USD']['time_ms']=$now-15000;
+    $stale=$state;$stale['books']['SOL/USD']['time_ms']=$now-23000;
     verifyPriority(BitsoPollPlan::select($config,$stale,[],$now)===$all,
         'Approaching the stale threshold forces full polling');
+    $urgent=$state;$urgent['books']['XRP/MXN']['time_ms']=$now-20000;
+    verifyPriority(BitsoPollPlan::select($config,$urgent,[],$now)===['XRP/MXN','XRP/USD'],
+        'Urgent slow market is executed first, not merely selected');
     $paused=$state;$paused['paused']['SOL/USD']=true;
     verifyPriority(BitsoPollPlan::select($config,$paused,[],$now)===$all,
         'Paused market never gets deprioritized during recovery');
@@ -64,16 +67,16 @@ try {
         'Selection never mutates the stored observation history');
     // Virtual time models CCXT's two-second per-request throttle and the
     // Client's 500ms loop delay, without calling any exchange endpoint.
-    $simulate=static function(bool $optimized)use($config):array {
+    $simulate=static function(bool $optimized,bool $delayed=false)use($config):array {
         putenv('TRADEMINATOR_M4_BITSO_PRIORITY='.($optimized?'1':'0'));
         $now=100000;$end=$now+180000;
         $state=['books'=>[],'orders'=>[],'paused'=>[]];$last=[];$worst=[];
-        $books=[];$requests=[];
+        $books=[];$requests=[];$polls=0;
         while($now<$end) {
             $selection=BitsoPollPlan::select($config,$state,[],$now);
-            foreach($config['markets'] as $symbol=>$market) {
-                if(!in_array($symbol,$selection,true)) {continue;}
-                $now+=2000;$requests[]=$now;
+            foreach($selection as $symbol) {
+                $now+=2000 + ($delayed && (++$polls % 9 === 0) ? 1800 : 0);
+                $requests[]=$now;
                 if(isset($last[$symbol])) {
                     $worst[$symbol]=max($worst[$symbol]??0,$now-$last[$symbol]);
                 }
@@ -98,6 +101,15 @@ try {
     }
     verifyPriority($maxRolling<=30,
         'Optimized scheduler remains within the existing 30 public requests/minute throttle');
+    $delayed=$simulate(true,true);
+    verifyPriority(($delayed['books']['XRP/USD']??0)>0
+        && ($delayed['books']['XRP/MXN']??0)>0 && ($delayed['books']['SOL/USD']??0)>0,
+        'Intermittent slow Bitso REST calls cannot starve a subscribed market');
+    verifyPriority(max($delayed['worst_ms'])<30000,
+        'Intermittent slow Bitso REST calls stay below freshness limit in bounded stress simulation');
+    $overdue=$state;$overdue['books']['SOL/USD']['time_ms']=$now-29000;
+    verifyPriority(BitsoPollPlan::select($config,$overdue,[],$now)[0]==='SOL/USD',
+        'Already overdue slow market receives first chance to refresh, without fabricating a complete history');
     putenv('TRADEMINATOR_M4_BITSO_PRIORITY=1');
     echo json_encode(['suite'=>'m4-bitso-priority','checks'=>$checks,
         'status'=>'passed','network_requests'=>0,'exchange_orders_submitted'=>0],JSON_PRETTY_PRINT).PHP_EOL;

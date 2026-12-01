@@ -52,8 +52,8 @@ final class Live
                     && $c['source_exchange'] === 'bitso'
                     ? BitsoPollPlan::select($c, $store->run($run)['state'], $next, (int) floor($loopAt * 1000))
                     : array_keys($c['markets']);
-                foreach($c['markets'] as $symbol=>$m) {
-                    if (!in_array($symbol, $selection, true)) { continue; }
+                foreach($selection as $symbol) {
+                    $m=$c['markets'][$symbol];
                     $cycleAt=Timing::start();
                     $stage='feed';$bookTimestampDiagnostic=[];
                     try {
