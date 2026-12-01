@@ -30,6 +30,7 @@ final class AutomaticSetup
         try {
             foreach ($groups as $exchange => $subscriptions) {
                 if ($keepRunning !== null && !$keepRunning()) { throw new RuntimeException('Automatic paper setup stopped.'); }
+                $phase = 'existing_plan';
                 try {
                     $completeRun = self::runId($exchange, array_map(self::identity(...), $subscriptions));
                     if ($store->exists($completeRun)) {
@@ -38,6 +39,7 @@ final class AutomaticSetup
                     }
 
                     $risk ??= ServerApi::validateRisk($server->request('', 'risk-factor'));
+                    $phase = 'public_metadata';
                     $feeds[$exchange] ??= $feedFactory($exchange);
                     $markets = []; $balances = []; $quotes = []; $readyIdentities = [];
                     foreach ($subscriptions as $subscription) {
@@ -53,11 +55,13 @@ final class AutomaticSetup
                         }
                         $initial = Decimal::value($detail['settings']['paper_initial_quote'] ?? null, true);
                         [$base, $quote] = explode('/', $symbol);
+                        $phase = 'public_metadata';
                         $market = [...$feeds[$exchange]->rules($symbol), 'period_ms' => $periodMs,
                             'evaluation_ms' => max(1000, intdiv($periodMs, $config->checksPerCandle)), 'risk_factor' => $risk['risk_factor'],
                             'minimum_profit' => '0', 'volume_participation' => '0.01',
                             'intelligence' => ['subscription' => $subscription['subscription_id'], 'period' => $period,
                                 'family' => 'production', 'source' => 'current', 'model_exchange' => $exchange, 'warmup' => 500]];
+                        $phase = 'model_discovery';
                         try {
                             $resolved = IntelligenceSetup::resolve([
                                 'account' => 'paper-'.$exchange, 'source_exchange' => $exchange, 'execution_exchange' => $exchange,
@@ -68,6 +72,7 @@ final class AutomaticSetup
                             $warnings[] = ['exchange' => $exchange, 'symbol' => $symbol, 'period' => $period, 'reason' => $error->getMessage()];
                             continue;
                         }
+                        $phase = 'assemble';
                         $markets[$symbol] = $resolved['markets'][$symbol];
                         // One shared budget per quote currency, never one budget per pair.
                         $balances[$quote] = Decimal::max($balances[$quote] ?? '0', $initial);
@@ -90,13 +95,19 @@ final class AutomaticSetup
                     }
                     $plans[] = ['enabled' => true, 'run_id' => $run, ...$settings];
                 } catch (\Throwable $error) {
-                    $warning = ['exchange' => $exchange, 'reason' => $error->getMessage()];
+                    $warning = ['exchange' => $exchange, 'reason' => $error->getMessage(),
+                        'exception_class' => get_class($error), 'phase' => $phase];
+                    $ambiguousMetadata = $phase === 'public_metadata'
+                        && $error instanceof \ccxt\ExchangeError
+                        && trim($error->getMessage()) === $exchange;
                     if ($error instanceof RequestDeferred || $error instanceof \ccxt\NetworkError
-                        || ($error instanceof ServerRequestFailed && $error->isTransient())) {
+                        || ($error instanceof ServerRequestFailed && $error->isTransient())
+                        || $ambiguousMetadata) {
                         $previous = self::previousPlan($store, $previousIds, $exchange, $subscriptions);
                         if ($previous !== null) {
                             $plans[] = $previous;
                             $warning['retained_run_id'] = $previous['run_id'];
+                            if ($ambiguousMetadata) { $warning['classification'] = 'ambiguous_public_metadata'; }
                             $warning['reason'] .= ' Existing paper run continues while discovery waits to retry.';
                         }
                     }

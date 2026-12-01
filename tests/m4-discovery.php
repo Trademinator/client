@@ -384,6 +384,10 @@ try {
     }while(microtime(true)<$deadline);
     check(!isset($status['runs'][$activeBitso]) && !in_array($activeBitso,$runtimeStore->automaticIds(),true),
         'An authoritative unsubscribe still removes and stops the previously retained worker');
+    check(count(array_filter($runtimeEvents,fn($e)=>$e['name']==='paper_worker_retired'
+        && ($e['context']['paper_run_id']??null)===$activeBitso
+        && ($e['context']['reason']??null)==='absent_from_discovery_plan'))===1,
+        'A worker retirement is logged with the exact reason and run ID');
     $removedState=$runtimeStore->run($activeBitso);usleep(100000);
     check($runtimeStore->run($activeBitso)===$removedState,'An unsubscribed partial run has no continuing writer');
     $runtime->close();file_put_contents($modeFile,'');

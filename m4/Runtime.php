@@ -67,7 +67,16 @@ final class Runtime
             if (($snapshot['state'] ?? null) === 'prepared' && $process['exitcode'] === 0) {
                 $this->cleanup(); $this->sessions ??= []; $this->status['runs'] = [];
                 $ids = array_column($snapshot['plans'], 'run_id');
-                foreach ($this->sessions as $id => $session) { if (!in_array($id, $ids, true)) { $session->close(); unset($this->sessions[$id]); } }
+                foreach ($this->sessions as $id => $session) {
+                    if (!in_array($id, $ids, true)) {
+                        ($this->log)('warning', 'paper_worker_retired', [
+                            'paper_run_id' => $id,
+                            'reason' => 'absent_from_discovery_plan',
+                            'previous_state' => $session->status()['state'] ?? null,
+                        ], 'Paper worker removed by latest authorized discovery plan.');
+                        $session->close(); unset($this->sessions[$id]);
+                    }
+                }
                 foreach ($snapshot['warnings'] ?? [] as $warning) { ($this->log)('warning', 'paper_setup_waiting', $warning, $warning['reason']); }
                 foreach ($snapshot['plans'] as $section) {
                     if (isset($this->sessions[$section['run_id']])) {
@@ -76,6 +85,11 @@ final class Runtime
                     }
                     $values = $this->config->toArray(); $values['paper_trading'] = $section;
                     $this->sessions[$section['run_id']] = new self(new Config($values), $this->log, $this->workerCommand);
+                    ($this->log)('info', 'paper_worker_planned', [
+                        'paper_run_id' => $section['run_id'],
+                        'source_exchange' => $section['source_exchange'] ?? null,
+                        'market_count' => count($section['markets'] ?? []),
+                    ], 'Paper worker added to the discovery plan.');
                 }
                 foreach ($snapshot['created'] ?? [] as $id) { ($this->log)('info', 'paper_created', ['paper_run_id' => $id], 'New paper account created from Server subscriptions and exchange rules.'); }
                 $this->status['state'] = $this->sessions === [] ? 'waiting_for_markets' : 'running';
@@ -137,7 +151,11 @@ final class Runtime
             $this->heartbeat = 0; // A fresh worker must not inherit the previous worker's idle time.
             unset($this->status['error'], $this->status['stop_reason'], $this->status['lease_age_seconds']);
             $this->status['state'] = 'starting';
-            ($this->log)('info', 'paper_'.$outcome, ['paper_run_id' => $this->status['run_id']], 'Paper run '.$outcome.'.');
+            ($this->log)('info', 'paper_'.$outcome, [
+                'paper_run_id' => $this->status['run_id'],
+                'worker_pid' => proc_get_status($this->process)['pid'] ?? null,
+                'phase' => isset($this->config->paperTrading['markets']) ? 'live' : 'discovery',
+            ], 'Paper run '.$outcome.'.');
         } catch (\Throwable $error) { $this->close(); throw $error; }
     }
 

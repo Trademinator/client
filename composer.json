@@ -69,6 +69,7 @@
             "@php tests/m4-ndax-book.php",
             "@php tests/m4-binance-book.php",
             "@php tests/m4-worker-supervision.php",
+            "@php tests/m4-crypto-retention.php",
             "@php tests/m4-timing.php",
             "@php tests/m4-timing-live.php"
         ],
@@ -111,6 +112,7 @@
             "@php tests/m4-ndax-book.php",
             "@php tests/m4-binance-book.php",
             "@php tests/m4-worker-supervision.php",
+            "@php tests/m4-crypto-retention.php",
             "@php tests/m4-timing.php",
             "@php tests/m4-timing-live.php"
         ]
