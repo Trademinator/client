@@ -107,7 +107,22 @@ final class Paths
         self::atomicWrite($path, json_encode($value, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR).PHP_EOL);
     }
 
+    /**
+     * Atomic publication for expendable operational snapshots only.
+     * The rename remains atomic, but data/directory fsync is intentionally
+     * omitted. Never use for configuration, ledgers, manifests, or control.
+     */
+    public static function atomicStatusJson(string $path, array $value): void
+    {
+        self::atomicWriteInternal($path, json_encode($value, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR).PHP_EOL, false);
+    }
+
     public static function atomicWrite(string $path, string $contents): void
+    {
+        self::atomicWriteInternal($path, $contents, true);
+    }
+
+    private static function atomicWriteInternal(string $path, string $contents, bool $durable): void
     {
         if (is_link($path)) { throw new RuntimeException('Refusing to replace a symbolic link.'); }
         $temp = $path.'.tmp-'.bin2hex(random_bytes(8));
@@ -121,13 +136,13 @@ final class Paths
                 $offset += $written;
             }
             if (!fflush($handle)) { throw new RuntimeException('Cannot flush file: '.$path); }
-            if (function_exists('fsync') && !fsync($handle)) { throw new RuntimeException('Cannot sync file: '.$path); }
+            if ($durable && function_exists('fsync') && !fsync($handle)) { throw new RuntimeException('Cannot sync file: '.$path); }
             @chmod($temp, 0600);
         } catch (\Throwable $error) { fclose($handle); @unlink($temp); throw $error; }
         fclose($handle);
         // PHP rename replaces an existing ordinary destination on supported local Windows filesystems too.
         if (!rename($temp, $path)) { @unlink($temp); throw new RuntimeException('Cannot atomically replace file: '.$path); }
-        if (PHP_OS_FAMILY !== 'Windows' && function_exists('fsync')) {
+        if ($durable && PHP_OS_FAMILY !== 'Windows' && function_exists('fsync')) {
             $directory = fopen(dirname($path), 'r');
             if ($directory === false) { throw new RuntimeException('Cannot open directory for durable publication.'); }
             try { if (!fsync($directory)) { throw new RuntimeException('Cannot sync directory after atomic publication.'); } }

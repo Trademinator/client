@@ -186,7 +186,7 @@ final class Daemon
         // Live IPC status can show them; restart never reloads them from disk.
         unset($snapshot['ledger']['server'], $snapshot['ledger']['exchange']);
         $started = \Trademinator\Client\M4\Timing::start();
-        try { Paths::atomicJson($this->paths->statusFile, $snapshot); }
+        try { Paths::atomicStatusJson($this->paths->statusFile, $snapshot); }
         finally { \Trademinator\Client\M4\Timing::record('daemon.status_publish_ms', \Trademinator\Client\M4\Timing::elapsed($started)); }
     }
 

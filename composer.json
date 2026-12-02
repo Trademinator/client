@@ -73,7 +73,8 @@
             "@php tests/m4-bitso-priority.php",
             "@php tests/m4-bitso-live.php",
             "@php tests/m4-timing.php",
-            "@php tests/m4-timing-live.php"
+            "@php tests/m4-timing-live.php",
+            "@php tests/m4-operational-status.php"
         ],
         "lint": "@php tools/lint.php",
         "doctor": "@php bin/client.php doctor",
@@ -118,7 +119,8 @@
             "@php tests/m4-bitso-priority.php",
             "@php tests/m4-bitso-live.php",
             "@php tests/m4-timing.php",
-            "@php tests/m4-timing-live.php"
+            "@php tests/m4-timing-live.php",
+            "@php tests/m4-operational-status.php"
         ]
     },
     "config": {
