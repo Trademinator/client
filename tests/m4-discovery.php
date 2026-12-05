@@ -318,6 +318,39 @@ try {
     $state=$store->run($bitso['run_id'])['state'];
     check(count($state['fills'])===2,'Both discovered pairs reach actual paper fills with fixture data');
     check($state['fills'][0]['fee']['currency']==='ATOM','Automatic received-asset fee rule charges BUY fees in the acquired asset');
+    // M4.5: setup warning deduplication is operational and requires no network.
+    $setupEvents = [];
+    $warningRuntime = new Runtime($minimal, static function($level,$name,$context,$message)use(&$setupEvents): void {
+        $setupEvents[] = ['level'=>$level, 'name'=>$name, 'context'=>$context];
+    });
+    $reportSetup = new ReflectionMethod(Runtime::class, 'reportSetupWarnings');
+    $setupWarning = ['exchange'=>'bitso','symbol'=>'XRP/USD','period'=>'15m','reason'=>'fixture model missing'];
+    $reportSetup->invoke($warningRuntime, [$setupWarning]);
+    $reportSetup->invoke($warningRuntime, [$setupWarning, $setupWarning]);
+    check(count(array_filter($setupEvents, fn($e)=>$e['name']==='paper_setup_waiting'))===1,
+        'Identical setup warnings are emitted once across refreshes and within a snapshot');
+    $setupState = new ReflectionProperty(Runtime::class, 'setupWaiting');
+    $tracked = $setupState->getValue($warningRuntime);
+    $key = array_key_first($tracked);
+    $tracked[$key]['last_logged_at'] = microtime(true)-3601;
+    $tracked[$key]['suppressed'] = 7;
+    $setupState->setValue($warningRuntime, $tracked);
+    $reportSetup->invoke($warningRuntime, [$setupWarning]);
+    $reminders = array_values(array_filter($setupEvents, fn($e)=>$e['name']==='paper_setup_waiting'));
+    check(count($reminders)===2 && ($reminders[1]['context']['suppressed_repeats']??null)===7,
+        'An unchanged setup warning emits a periodic reminder with its suppressed repeat count');
+    $changedWarning = [...$setupWarning, 'reason'=>'fixture model published but not ready'];
+    $reportSetup->invoke($warningRuntime, [$changedWarning]);
+    check(count(array_filter($setupEvents, fn($e)=>$e['name']==='paper_setup_waiting'))===3
+        && count(array_filter($setupEvents, fn($e)=>$e['name']==='paper_setup_resolved'))===1,
+        'A changed setup warning is reported immediately and the old signature resolves');
+    $reportSetup->invoke($warningRuntime, []);
+    check(count(array_filter($setupEvents, fn($e)=>$e['name']==='paper_setup_resolved'))===2,
+        'Successful discovery with no warnings reports resolution');
+    $reportSetup->invoke($warningRuntime, [$setupWarning]);
+    check(count(array_filter($setupEvents, fn($e)=>$e['name']==='paper_setup_waiting'))===4,
+        'A warning recurring after resolution is logged immediately');
+    $warningRuntime->close();
     check(in_array('paper_evaluated',$events,true),'Automatically discovered paper activity reaches daemon output');
     $modeFile=$dir.'/discovery-mode';putenv('TM4_DISCOVERY_MODE_FILE='.$modeFile);file_put_contents($modeFile,'unavailable');
     $nextDiscovery=new ReflectionProperty(Runtime::class,'nextDiscovery');$nextDiscovery->setValue($runtime,0.0);

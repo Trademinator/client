@@ -16,6 +16,8 @@ final class Runtime
     private array $status;
     private ?array $sessions = null;
     private float $nextDiscovery = 0;
+    private array $setupWaiting = [];
+    private const SETUP_WARNING_REMINDER_SECONDS = 3600;
 
     public function __construct(private readonly Config $config, private readonly \Closure $log, private readonly ?array $workerCommand = null)
     {
@@ -77,7 +79,7 @@ final class Runtime
                         $session->close(); unset($this->sessions[$id]);
                     }
                 }
-                foreach ($snapshot['warnings'] ?? [] as $warning) { ($this->log)('warning', 'paper_setup_waiting', $warning, $warning['reason']); }
+                $this->reportSetupWarnings($snapshot['warnings'] ?? []);
                 foreach ($snapshot['plans'] as $section) {
                     if (isset($this->sessions[$section['run_id']])) {
                         if (!in_array($this->sessions[$section['run_id']]->status()['state'], ['failed', 'stopped'], true)) { continue; }
@@ -139,6 +141,52 @@ final class Runtime
             ($this->log)('error', 'paper_worker_failed', $this->status, 'Paper trading stopped; local control remains available.');
             $this->cleanup();
         }
+    }
+
+    /**
+     * Only emit new/changed setup warnings and hourly reminders. This is
+     * operational log state, never part of the paper ledger or run identity.
+     * Do not clear it after a failed discovery: that is not a fresh catalog.
+     */
+    private function reportSetupWarnings(array $warnings): void
+    {
+        $now = microtime(true);
+        $current = [];
+        foreach ($warnings as $warning) {
+            // An exact warning signature avoids mixing different pairs, causes,
+            // retained runs or diagnostic phases. No exception text is discarded.
+            $key = hash('sha256', json_encode($warning, JSON_THROW_ON_ERROR));
+            if (isset($current[$key])) { continue; }
+            $entry = $this->setupWaiting[$key] ?? [
+                'warning' => $warning,
+                'first_seen_at' => $now,
+                'last_logged_at' => 0.0,
+                'suppressed' => 0,
+            ];
+            if ($entry['last_logged_at'] === 0.0
+                || $now - $entry['last_logged_at'] >= self::SETUP_WARNING_REMINDER_SECONDS) {
+                $context = $warning;
+                if ($entry['last_logged_at'] !== 0.0) {
+                    $context['suppressed_repeats'] = $entry['suppressed'];
+                    $context['waiting_seconds'] = (int) ($now - $entry['first_seen_at']);
+                }
+                ($this->log)('warning', 'paper_setup_waiting', $context, $warning['reason']);
+                $entry['last_logged_at'] = $now;
+                $entry['suppressed'] = 0;
+            } else {
+                $entry['suppressed']++;
+            }
+            $current[$key] = $entry;
+        }
+        foreach ($this->setupWaiting as $key => $entry) {
+            if (isset($current[$key])) { continue; }
+            ($this->log)('info', 'paper_setup_resolved', [
+                ...$entry['warning'],
+                'suppressed_repeats' => $entry['suppressed'],
+                'waiting_seconds' => (int) ($now - $entry['first_seen_at']),
+            ], 'This automatic setup warning is absent from the latest discovery.');
+        }
+        $this->setupWaiting = $current;
     }
 
     private function start(): void
