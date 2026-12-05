@@ -14,7 +14,7 @@ if (($argv[1] ?? '') === '--fixture') {
     $config = Config::load($argv[2]);
     $file = dirname($argv[2]).'/status.json';
     $mode = getenv('M4_SUPERVISION_FIXTURE_MODE');
-    $status = ['state' => 'stopped', 'run_id' => 'automatic', 'events' => [],
+    $status = ['state' => 'stopped', 'run_id' => $config->paperTrading['run_id'] ?? 'automatic', 'events' => [],
         'updated_at_ms' => (int) floor(microtime(true) * 1000)];
     if ($mode === 'expired') {
         $status['stop_reason'] = 'supervisor_heartbeat_expired';
@@ -104,13 +104,62 @@ try {
     $deadline = microtime(true) + 3;
     do {
         $supervisor->tick();
+        if (in_array('paper_discovery_failed', array_column($log, 'event'), true)) { break; }
+        usleep(25000);
+    } while (microtime(true) < $deadline);
+    check(in_array('paper_discovery_failed', array_column($log, 'event'), true)
+        && !in_array('paper_worker_failed', array_column($log, 'event'), true)
+        && ($supervisor->status()['state'] ?? null) === 'waiting_for_markets'
+        && str_contains($supervisor->status()['error'] ?? '', 'Fixture worker stopped unexpectedly')
+        && count(array_filter($log, static fn(array $e): bool =>
+            $e['event'] === 'paper_discovery_failed' && $e['level'] === 'error')) === 1,
+        'An unexpected discovery exit is an error, not a failed live worker');
+    check(!in_array('paper_worker_lease_expired', array_column($log, 'event'), true),
+        'Unexpected discovery exit cannot masquerade as heartbeat recovery');
+    $supervisor->close();
+    $supervisor = null;
+
+    // An unexpected exit of a real live paper worker must still be reported
+    // as paper_worker_failed. The discovery-only configuration above cannot
+    // exercise this branch.
+    $liveSettings = $settings;
+    $liveSettings['data_dir'] = $dir.'/live-worker-failure';
+    $liveSettings['paper_trading'] = [
+        'enabled' => true,
+        'run_id' => 'supervision-worker-fixture',
+        'account' => 'fixture',
+        'source_exchange' => 'binance',
+        'execution_exchange' => 'bitso',
+        'reporting_currency' => 'USD',
+        'balances' => ['USD' => '1000'],
+        'markets' => ['BTC/USD' => [
+            'tick_size' => '0.01',
+            'amount_step' => '0.001',
+            'minimum_amount' => '0.001',
+            'minimum_cost' => '1',
+            'period_ms' => 900000,
+            'evaluation_ms' => 300000,
+        ]],
+    ];
+
+    $log = [];
+    $supervisor = new Runtime(new Config($liveSettings),
+        static function (string $level, string $event, array $context, string $message) use (&$log): void {
+            $log[] = ['level' => $level, 'event' => $event, 'context' => $context];
+        }, [PHP_BINARY, __FILE__, '--fixture']);
+    $supervisor->tick();
+    $deadline = microtime(true) + 3;
+    do {
+        $supervisor->tick();
         if (in_array('paper_worker_failed', array_column($log, 'event'), true)) { break; }
         usleep(25000);
     } while (microtime(true) < $deadline);
-    check(in_array('paper_worker_failed', array_column($log, 'event'), true),
-        'An unexplained zero-code worker exit remains a failure');
+    check(in_array('paper_worker_failed', array_column($log, 'event'), true)
+        && !in_array('paper_discovery_failed', array_column($log, 'event'), true)
+        && ($supervisor->status()['state'] ?? null) === 'failed',
+        'An unexplained zero-code live worker exit remains a failure');
     check(!in_array('paper_worker_lease_expired', array_column($log, 'event'), true),
-        'Unexpected exit cannot masquerade as heartbeat recovery');
+        'Unexpected live worker exit cannot masquerade as heartbeat recovery');
     $supervisor->close();
     $supervisor = null;
 
