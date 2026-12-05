@@ -116,14 +116,28 @@ final class Runtime
                 }
                 return;
             }
+            if (!isset($this->config->paperTrading['markets'])) {
+                // The short-lived discovery subprocess failed, not the existing
+                // market workers. Preserve their state and retry independently.
+                $this->status['error'] ??= 'Paper discovery exited (code '.$process['exitcode'].').';
+                $this->sessions ??= [];
+                $severity = $this->sessions === [] ? 'error' : 'warning';
+                $this->nextDiscovery = microtime(true) + 60;
+                $this->status['state'] = $this->sessions === [] ? 'waiting_for_markets' : 'running';
+                ($this->log)($severity, 'paper_discovery_failed', [
+                    'paper_run_id' => $this->status['run_id'],
+                    'error' => $this->status['error'],
+                    'exit_code' => $process['exitcode'],
+                    'retained_worker_count' => count($this->sessions),
+                    'retry_after_seconds' => 60,
+                ], 'Paper discovery failed; existing workers were not stopped and a retry is scheduled.');
+                $this->cleanup();
+                return;
+            }
             $this->status['state'] = 'failed';
             $this->status['error'] ??= 'Paper worker exited (code '.$process['exitcode'].'). Restart the daemon after correcting its configuration.';
             ($this->log)('error', 'paper_worker_failed', $this->status, 'Paper trading stopped; local control remains available.');
             $this->cleanup();
-            if (!isset($this->config->paperTrading['markets'])) {
-                $this->sessions ??= []; $this->nextDiscovery = microtime(true) + 60;
-                $this->status['state'] = $this->sessions === [] ? 'waiting_for_markets' : 'running';
-            }
         }
     }
 

@@ -324,8 +324,10 @@ try {
     $deadline=microtime(true)+6;
     // The worker publishes its error before exiting. Wait until the supervisor
     // handles that exit; only then is the retry deadline scheduled.
-    do {$runtime->tick();$status=$runtime->status();if(isset($status['error']) && in_array('paper_worker_failed',$events,true)){break;}usleep(20000);}while(microtime(true)<$deadline);
+    do {$runtime->tick();$status=$runtime->status();if(isset($status['error']) && in_array('paper_discovery_failed',$events,true)){break;}usleep(20000);}while(microtime(true)<$deadline);
     check(str_contains($status['error']??'','temporarily unavailable') && count(array_filter($status['runs'],fn($s)=>$s['state']==='running'))===2,'A discovery outage preserves existing paper workers and reports the failure');
+    check(!in_array('paper_worker_failed',$events,true) && in_array('paper_discovery_failed',$events,true),
+        'Failed automatic discovery is not misreported as a failed live paper worker');
     check($nextDiscovery->getValue($runtime)>microtime(true),'Failed discovery schedules an automatic retry');
     file_put_contents($modeFile,'');$nextDiscovery->setValue($runtime,0.0);$deadline=microtime(true)+6;
     do {$runtime->tick();$status=$runtime->status();if(($status['state']??null)==='running' && $nextDiscovery->getValue($runtime)>microtime(true)){break;}usleep(20000);}while(microtime(true)<$deadline);
