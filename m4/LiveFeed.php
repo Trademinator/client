@@ -12,6 +12,8 @@ final class LiveFeed
 {
     private object $rest;
     private ?object $ws=null;
+    private string $lastTransport='unknown';
+    private ?string $lastBookWebsocketFailureClass=null;
     public function __construct(string $exchange)
     {
         if(!preg_match('/^[a-z][a-z0-9]{1,40}$/D',$exchange)) { throw new RuntimeException('Invalid exchange.'); }
@@ -48,10 +50,18 @@ final class LiveFeed
     }
     public function book(string $symbol): array
     {
+        $this->lastBookWebsocketFailureClass=null;
         if($this->ws!==null && ($this->ws->has['watchOrderBook']??false)) {
+            $this->lastTransport='websocket';
             try { $book=self::bookArray(await(timeout($this->ws->watch_order_book($symbol,50),5)));$book['transport']='websocket';return $book; }
-            catch(\Throwable) { $this->close(); }
+            catch(\Throwable $error) {
+                // WebSocket fallback remains unchanged; preserve the exception type
+                // only if the subsequent REST attempt also fails.
+                $this->lastBookWebsocketFailureClass=get_class($error);
+                $this->close();
+            }
         }
+        $this->lastTransport='rest';
         $book=self::bookArray($this->rest->fetch_order_book($symbol,50));$book['transport']='rest';return $book;
     }
     /** CCXT Pro returns ArrayObject books with OrderBookSide objects. */
@@ -70,11 +80,13 @@ final class LiveFeed
     }
     public function trades(string $symbol,?int $since): array
     {
+        $this->lastTransport='rest';$this->lastBookWebsocketFailureClass=null;
         if(!($this->rest->has['fetchTrades']??false)) { return []; }
         return $this->rest->fetch_trades($symbol,$since,1000);
     }
     public function candles(string $symbol,string $period,int $limit=500): array
     {
+        $this->lastTransport='rest';$this->lastBookWebsocketFailureClass=null;
         return $this->rest->fetch_ohlcv($symbol,$period,null,$limit);
     }
     public function conversion(string $currency,string $reporting): ?array
@@ -89,6 +101,15 @@ final class LiveFeed
             } catch(\Throwable) { return null; }
         }
         return null;
+    }
+    /** Only metadata from the most recent public feed attempt; no request body. */
+    public function failureContext(): array
+    {
+        $details=['transport'=>$this->lastTransport];
+        if($this->lastTransport==='rest' && $this->lastBookWebsocketFailureClass!==null) {
+            $details['websocket_fallback_exception_class']=$this->lastBookWebsocketFailureClass;
+        }
+        return $details;
     }
     public function close(): void
     {

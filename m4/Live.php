@@ -55,7 +55,7 @@ final class Live
                 foreach($selection as $symbol) {
                     $m=$c['markets'][$symbol];
                     $cycleAt=Timing::start();
-                    $stage='feed';$bookTimestampDiagnostic=[];
+                    $stage='feed';$operation='source_book';$bookTimestampDiagnostic=[];
                     try {
                         if($keepRunning!==null && !$keepRunning()) { break 2; }
                         $started=(int)floor(microtime(true)*1000);
@@ -65,10 +65,12 @@ final class Live
                         }
                         $quote=explode('/',$symbol)[1];
                         if($quote!==$c['reporting_currency'] && $started>=($fxNext[$quote]??0)) {
+                            $operation='fx_conversion';
                             $fx=$execution->conversion($quote,$c['reporting_currency'])??$source->conversion($quote,$c['reporting_currency']);
                             if($fx!==null) { $apply(['type'=>'fx','time_ms'=>(int)floor(microtime(true)*1000),'currency'=>$quote,...$fx]); }
                             $fxNext[$quote]=$started+60000;
                         }
+                        $operation='source_book';
                         $bookAt=Timing::start();
                         try { $book=$source->book($symbol); }
                         finally { Timing::record('market.'.$symbol.'.book_fetch_ms',Timing::elapsed($bookAt)); }
@@ -123,6 +125,7 @@ final class Live
                         }
                         // Keep the first capture boundary if persistence fails before any trade commits.
                         $cursors[$symbol]??=$now;
+                        $operation='source_trades';
                         $tradesAt=Timing::start();
                         try { $trades=$source->trades($symbol,$cursors[$symbol]); }
                         finally { Timing::record('market.'.$symbol.'.trades_fetch_ms',Timing::elapsed($tradesAt)); }
@@ -151,7 +154,7 @@ final class Live
                         $flushTrades();
                         if(count($seen[$symbol]??[])>5000) { $seen[$symbol]=array_slice($seen[$symbol],-2500,null,true); }
                         if($now>=($next[$symbol]??0)) {
-                            $stage='inference';
+                            $stage='inference';$operation='source_candles';
                             $spec=$m['intelligence']??throw new RuntimeException('Market needs intelligence subscription, period, family, model_id and source.');
                             $candlesAt=Timing::start();
                             try { $rows=$source->candles($symbol,$spec['period'],(int)($spec['warmup']??500)); }
@@ -173,6 +176,7 @@ final class Live
                             }
                             $applyBatch($batch);
                             if(!$closed) { throw new RuntimeException('No completed source candles.'); }
+                            $operation='server_inference';
                             $inferenceAt=Timing::start();
                             try {
                                 $response=$server->request($spec['subscription'],'replay/infer',['source_exchange'=>$c['source_exchange'],'model_exchange'=>$spec['model_exchange']??$c['execution_exchange'],
@@ -206,7 +210,17 @@ final class Live
                         $next[$symbol]=$now+$retryMs;
                         if($stage==='feed') { $feedNext[$symbol]=$next[$symbol]; }
                         if(!($gapped[$symbol]??false)) { $apply(['type'=>'gap','time_ms'=>$now,'symbol'=>$symbol,'from_ms'=>$store->run($run)['state']['books'][$symbol]['time_ms']??$now,'reason'=>'live_data_or_inference_unavailable']);$gapped[$symbol]=true;$gapSince[$symbol]=$now; }
-                        $emit('warning','paper_paused',['symbol'=>$symbol,'message'=>$error->getMessage(),'retry_after_ms'=>$retryMs,...$bookTimestampDiagnostic]);
+                        $isPublicFeed=in_array($operation,['source_book','source_trades','source_candles'],true);
+                        $feedDetails=$isPublicFeed && $source instanceof LiveFeed ? $source->failureContext() : [];
+                        $transport=$feedDetails['transport']??match($operation) {
+                            'source_trades','source_candles','fx_conversion'=>'rest',
+                            'server_inference'=>'https',
+                            default=>'unknown',
+                        };
+                        $diagnostics=FailureDiagnostics::describe($error,$c['source_exchange'],$operation,$transport);
+                        $emit('warning','paper_paused',['symbol'=>$symbol,'stage'=>$stage,...$diagnostics,
+                            'retry_after_ms'=>$retryMs,...$bookTimestampDiagnostic,
+                            ...array_diff_key($feedDetails,['transport'=>true])]);
                     } finally {
                         Timing::record('market.'.$symbol.'.cycle_ms',Timing::elapsed($cycleAt));
                     }
