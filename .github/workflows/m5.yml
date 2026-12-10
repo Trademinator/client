@@ -1,0 +1,23 @@
+name: M5.1 offline execution safety
+
+on:
+  pull_request:
+  push:
+    branches:
+      - feature/m5-1-live-execution-foundation
+
+jobs:
+  offline-safety:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: pdo_sqlite, bcmath
+          coverage: none
+      - name: PHP syntax
+        run: |
+          for f in m5/*.php tests/m5.php; do php -l "$f"; done
+      - name: Offline M5.1 acceptance
+        run: php tests/m5.php

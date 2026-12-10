@@ -5,6 +5,11 @@ activity accounting, deposit cost estimates, LIFO withdrawals and linked transfe
 It preserves M2 authenticated Server intelligence and scheduling. Live execution
 remains disabled; M4 adds paper trading and replay.
 
+M5.1 introduces an **isolated, disabled-by-default live-order execution foundation**:
+a durable order journal, an exchange adapter interface, Main/Backup order gating,
+and offline recovery/idempotency tests. It is not connected to the daemon or a
+real exchange-writing adapter. See [M5.1 design and offline acceptance](docs/M5.1.md).
+
 ## Credentials-only setup
 
 Copy `config.example.json` to `config.local.json`. Supply the Server API key and
