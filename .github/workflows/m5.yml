@@ -21,19 +21,3 @@ jobs:
           for f in m5/*.php tests/m5.php; do php -l "$f"; done
       - name: Offline M5.1 acceptance
         run: php tests/m5.php
-
-  open-pr:
-    if: github.event_name == 'push'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pull-requests: write
-    steps:
-      - name: Create M5.1 pull request
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh pr create --repo Trademinator/client \
-            --base main --head feature/m5-1-live-execution-foundation \
-            --title "M5.1 (Client): live-order execution foundation (disabled by default)" \
-            --body "Adds a dormant, deny-by-default live-order execution foundation with a separate durable SQLite journal, scoped authorization, write-ahead submission/cancellation, read-only recovery, and Main/Backup sequencing. No real exchange adapter is connected; M4 is unchanged and remains open for endurance validation. Offline M5.1 tests pass. Details: docs/M5.1.md."
