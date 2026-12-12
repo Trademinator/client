@@ -28,7 +28,8 @@
             "Trademinator\\Client\\M1\\": "m1/",
             "Trademinator\\Client\\M2\\": "m2/",
             "Trademinator\\Client\\M3\\": "m3/",
-            "Trademinator\\Client\\M4\\": "m4/"
+            "Trademinator\\Client\\M4\\": "m4/",
+            "Trademinator\\Client\\M5\\": "m5/"
         },
         "files": [
             "compat/typephp-polyfills.php"
@@ -75,7 +76,8 @@
             "@php tests/m4-bitso-live.php",
             "@php tests/m4-timing.php",
             "@php tests/m4-timing-live.php",
-            "@php tests/m4-operational-status.php"
+            "@php tests/m4-operational-status.php",
+            "@php tests/m5.php"
         ],
         "lint": "@php tools/lint.php",
         "doctor": "@php bin/client.php doctor",
@@ -123,7 +125,8 @@
             "@php tests/m4-timing.php",
             "@php tests/m4-timing-live.php",
             "@php tests/m4-operational-status.php"
-        ]
+        ],
+        "test:m5": "@php tests/m5.php"
     },
     "config": {
         "sort-packages": true,
