@@ -168,8 +168,13 @@ final class CcxtExchange implements ExchangePort
         }
         if ($active===true) { return null; }
 
-        // An exact, usable two-sided order book is evidence for a provisional
-        // market listing only; it is not proof that an order can be accepted.
+        // A two-sided book is provisional evidence, not proof of acceptance.
+        $this->bestAsk($m);
+        return 'provisional_order_book';
+    }
+
+    private function bestAsk(array $m):string
+    {
         try {
             if (($this->ccxt->has['fetchOrderBook']??null)!==true) { throw new RuntimeException('Missing CCXT order book capability.'); }
             $book=$this->ccxt->fetch_order_book($m['symbol']);
@@ -183,17 +188,22 @@ final class CcxtExchange implements ExchangePort
             D::value(Numbers::decimal($bid[1]??null),true);
             D::value(Numbers::decimal($ask[1]??null),true);
             if (D::cmp($bp,$ap)>0) { throw new RuntimeException('Crossed CCXT order book.'); }
+            return $ap;
         } catch (Throwable $error) {
-            $this->block($m,'market_availability_unverified','provisional_order_book_unavailable_or_invalid','server_cannot_supply_live_market_status');
+            $this->block($m,'market_availability_unverified','required_order_book_unavailable_or_invalid','server_cannot_supply_live_market_status');
         }
-        return 'provisional_order_book';
     }
 
     public function rules(array $market): array
     {
         $m=$this->scope($market);$symbol=$m['symbol'];$now=($this->clock)();
         if ($this->blocked!==null && $now<$this->retryAt) { throw new ExchangeInformationUnavailable($this->blocked); }
-        if (isset($this->cache[$symbol]) && $this->cache[$symbol]['until']>$now) { return $this->cache[$symbol]['rules']; }
+        if (isset($this->cache[$symbol]) && $this->cache[$symbol]['until']>$now) {
+            $r=$this->cache[$symbol]['rules'];
+            // Never reuse an old best ask from the five-minute metadata cache.
+            return ($r['minimum_price_basis']??null)==='limit_or_best_ask_buy'
+                ?Rules::refreshBestAsk($r,$this->bestAsk($m)):$r;
+        }
         foreach (['createOrder','cancelOrder','fetchOpenOrders','fetchOrder','fetchMyTrades','fetchBalance'] as $method) {
             if (($this->ccxt->has[$method]??null)!==true) {
                 $this->block($m,'mandatory_ccxt_capability_missing',$method,'server_cannot_supply_exchange_operations');
@@ -208,8 +218,13 @@ final class CcxtExchange implements ExchangePort
         }
         $availability=$this->marketAvailability($m,$definition);
         [$definition,$fees,$source]=$this->feeEvidence($m,$definition,$this->ccxt->fees['trading']??[]);
+        if ($m['exchange']==='cryptocom' && !str_ends_with($symbol,'/USD')) {
+            $this->block($m,'market_rules_incomplete','cryptocom_minimum_notional_requires_usd_quote_conversion','server_does_not_supply_market_limits_or_precision');
+        }
+        $ask=$m['exchange']==='cryptocom'?$this->bestAsk($m):null;
         try {
-            $rules=Rules::from($definition,$this->ccxt->precisionMode,$fees,$availability);
+            $rules=$ask!==null?Rules::cryptoComUsd($definition,$this->ccxt->precisionMode,$fees,$ask)
+                :Rules::from($definition,$this->ccxt->precisionMode,$fees,$availability);
         } catch (MarketRulesUnavailable $error) {
             $this->block($m,'market_rules_incomplete',$error->getMessage(),'server_does_not_supply_market_limits_or_precision',
                 ['market_rules'=>$error->rules+['fee_source'=>$source,'fee_side_evidence'=>$fees['fee_side_evidence']??null],'missing_minimums'=>$error->missing]);
