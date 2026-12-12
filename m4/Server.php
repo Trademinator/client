@@ -21,7 +21,7 @@ final class Server
 
     public function request(string $subscription,string $resource,?array $body=null,array $query=[],bool $defer=false): array
     {
-        if ($subscription === '' && in_array($resource, ['markets', 'risk-factor'], true) && $body === null) {
+        if ($subscription === '' && in_array($resource, ['markets', 'risk-factor', 'exchanges'], true) && $body === null) {
             $path = '/api/v1/client/'.$resource;
         } elseif (preg_match('/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/Di',$subscription)
             && in_array($resource,['market','replay/history','replay/models','replay/infer'],true)) {

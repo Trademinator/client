@@ -238,6 +238,65 @@ final class Accounting
             $this->touch($account, $order['market_id']);
         }
     }
+    /**
+     * Quote the profitable prefix of the very same newest-first inventory that
+     * rebuild() will consume. This is a read-only Comptability decision.
+     * A different quote denomination or unpriced/unprofitable newer lot stops
+     * the prefix: the execution layer cannot skip that lot and sell an older one.
+     */
+    public function profitableSellCapacity(string $account, string $marketId, string $price,
+        string $highestFee, string $feeAsset, string $minimumProfit, string $reservedBase='0'): string
+    {
+        $market=$this->rows('SELECT * FROM markets WHERE account_id=? AND id=?',[$account,$marketId])[0]
+            ?? throw new RuntimeException('Unknown Comptability market.');
+        $price=Ledger::decimal($price,true);$highestFee=Ledger::decimal($highestFee);
+        $minimumProfit=Ledger::decimal($minimumProfit);$reservedBase=Ledger::decimal($reservedBase);
+        if (bccomp($highestFee,'1',24)>=0 || !in_array($feeAsset,['base','quote'],true)) {
+            throw new RuntimeException('Unsupported conservative SELL fee.');
+        }
+        // An outstanding order in another market can consume the same LIFO
+        // inventory before our order fills; a free balance alone does not
+        // establish which lots will remain. Do not guess at allocation order.
+        if ($this->rows("SELECT o.id FROM orders o JOIN markets m ON m.id=o.market_id
+            WHERE o.account_id=? AND o.market_id<>? AND o.status IN ('open','partially_filled')
+            AND ((o.side='SELL' AND m.base_currency=?) OR (o.side='BUY' AND m.quote_currency=?)) LIMIT 1",
+            [$account,$marketId,$market['base_currency'],$market['base_currency']])!==[]) {
+            return '0';
+        }
+        $pool=[];
+        foreach ($this->rows('SELECT id,quote_currency FROM markets WHERE account_id=? AND base_currency=?',
+            [$account,$market['base_currency']]) as $owner) {
+            foreach ($this->ledger->marketLots($owner['id']) as $lot) {
+                if (isset($pool[$lot['source_key']])) { throw new RuntimeException('Ambiguous acquisition inventory.'); }
+                $pool[$lot['source_key']]=$lot+['quote_currency'=>$owner['quote_currency']];
+            }
+        }
+        // Exactly the ordering used by Accounting::rebuild().
+        uasort($pool,static fn($a,$b)=>[$b['acquired_at'],$b['source_key']]<=>[$a['acquired_at'],$a['source_key']]);
+        $unit=$feeAsset==='base'?bcadd('1',$highestFee,24):'1';
+        $proceeds=$feeAsset==='quote'?bcmul($price,bcsub('1',$highestFee,24),48):$price;
+        $profit=bcadd('1',$minimumProfit,24);
+        $eligible='0';
+        foreach ($pool as $lot) {
+            $quantity=$lot['quantity'];
+            if (bccomp($reservedBase,'0',24)>0) {
+                $skip=Numbers::min($quantity,$reservedBase);
+                $quantity=bcsub($quantity,$skip,24);$reservedBase=bcsub($reservedBase,$skip,24);
+            }
+            if (bccomp($quantity,'0',24)===0) { continue; }
+            if ($lot['quote_currency']!==$market['quote_currency'] || $lot['unit_cost']===null
+                || ($lot['acquisition_cost']??null)===null
+                || bccomp($lot['acquisition_quantity'],'0',24)<=0) { break; }
+            // Compare by cross multiplication without truncating acquisition unit cost.
+            $left=bcmul($proceeds,$lot['acquisition_quantity'],96);
+            $right=bcmul(bcmul($lot['acquisition_cost'],$unit,48),$profit,96);
+            if (bccomp($left,$right,96)<=0) { break; }
+            $eligible=bcadd($eligible,$quantity,24);
+        }
+        if (bccomp($reservedBase,'0',24)>0) { return '0'; }
+        return Ledger::decimal(bcdiv($eligible,$unit,24));
+    }
+
     /** Recompute currency outflows from real evidence; never fabricate wallet entries. */
     public function rebuild(string $account): void
     {

@@ -1,10 +1,14 @@
-name: M5.1 offline execution safety
+name: M5 offline execution safety
 
 on:
   pull_request:
   push:
     branches:
       - feature/m5-1-live-execution-foundation
+      - feature/m5-2-ccxt-execution
+
+permissions:
+  contents: read
 
 jobs:
   offline-safety:
@@ -14,10 +18,13 @@ jobs:
       - uses: shivammathur/setup-php@v2
         with:
           php-version: '8.4'
-          extensions: pdo_sqlite, bcmath
+          extensions: pdo_sqlite, bcmath, curl, gmp, mbstring, ctype
           coverage: none
+          tools: composer:v2
+      - run: composer install --no-interaction --prefer-dist --no-progress
+      - run: composer validate --strict
       - name: PHP syntax
         run: |
-          for f in m5/*.php tests/m5.php; do php -l "$f"; done
-      - name: Offline M5.1 acceptance
-        run: php tests/m5.php
+          for f in m5/*.php m3/Accounting.php tests/m5.php; do php -l "$f" || exit 1; done
+      - name: Offline M5.2 acceptance
+        run: composer test:m5

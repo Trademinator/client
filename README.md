@@ -5,10 +5,12 @@ activity accounting, deposit cost estimates, LIFO withdrawals and linked transfe
 It preserves M2 authenticated Server intelligence and scheduling. Live execution
 remains disabled; M4 adds paper trading and replay.
 
-M5.1 introduces an **isolated, disabled-by-default live-order execution foundation**:
-a durable order journal, an exchange adapter interface, Main/Backup order gating,
-and offline recovery/idempotency tests. It is not connected to the daemon or a
-real exchange-writing adapter. See [M5.1 design and offline acceptance](docs/M5.1.md).
+M5.2 extends the **disabled-by-default live-order execution foundation** with
+stock CCXT spot LIMIT adapters, market-level cancellation/recovery, exchange
+order IDs, Main/Backup sequencing, and M3 Comptability gates. No exchange is
+qualified for live writes and the daemon is not connected to this layer.
+See [M5.2 design, limitations and offline acceptance](docs/M5.2.md).
+[M5.1](docs/M5.1.md) is retained as historical design evidence.
 
 ## Credentials-only setup
 
