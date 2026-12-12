@@ -119,7 +119,12 @@ final class Execution
                     $this->mark($m,$slot,'complete',[]);
                     return ['status'=>'blocked_shared_currency','orders'=>[]];
                 }
-                $rules=$this->exchange->rules($m);
+                try { $rules=$this->exchange->rules($m); }
+                catch (ExchangeInformationUnavailable $unavailable) {
+                    // Cancellation and accounting are verified; no new write was attempted.
+                    $this->mark($m,$slot,'complete',[]);
+                    return ['status'=>'blocked_exchange_information','orders'=>[],'warning'=>$unavailable->context];
+                }
                 if ($this->now()>=$nextEvaluation) {
                     $this->mark($m,$slot,'complete',[]);return ['status'=>'expired_slot','orders'=>[]];
                 }

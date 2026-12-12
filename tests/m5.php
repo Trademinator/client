@@ -8,7 +8,7 @@ use Trademinator\Client\M1\{Database,Ledger,Backup};
 use Trademinator\Client\M3\{Accounting,Reconciler};
 use Trademinator\Client\M4\Decimal as D;
 use Trademinator\Client\M5\{Authorization,Qualification,Journal,Execution,ExchangePort,AccountingPort,
-    Comptability,Rules,Planner,CcxtExchange,ServerSignal,ReadOnlyQualification};
+    Comptability,Rules,Planner,CcxtExchange,ServerSignal,ReadOnlyQualification,ExchangeInformation,ExchangeInformationUnavailable};
 
 $checks=0;
 function ok(bool $value,string $label):void {
@@ -235,6 +235,67 @@ try {
     $ccxt->has['fetchOrder']=false;
     refuses(fn()=>(new CcxtExchange($ccxt,$m,$auth,$qual))->rules($m),'unsupported mandatory CCXT capability fails qualification');
     $ccxt->has['fetchOrder']=true;
+    // Exercise the exact Server exchange-information v1 contract without network traffic.
+    $seconds=strtotime('2026-12-12T12:00:00Z');$feeClock=static function()use(&$seconds):int{return $seconds;};
+    $published=['api_version'=>1,'exchanges'=>[
+        ['class'=>'ndax','name'=>'NDAX','fees'=>['scope'=>'spot','percentage'=>true,
+            'published_taker_ceiling'=>'0.002','published_maker_ceiling'=>'0.002','fee_side'=>'quote',
+            'fee_side_quote_currencies'=>['CAD'],'reviewed_at'=>'2026-12-12','source'=>'https://ndax.io/en/fees']],
+        ['class'=>'bitso','name'=>'Bitso','fees'=>null],
+    ]];
+    $serverCalls=0;$serverDown=false;
+    $info=new ExchangeInformation(static function()use(&$serverCalls,&$serverDown,&$published):array {
+        ++$serverCalls;if ($serverDown) { throw new \Trademinator\Client\M4\ServerRequestFailed(503); }
+        return $published;
+    },$feeClock);
+    ok((new CcxtExchange($ccxt,$m,$auth,$qual,$info))->rules($m)['fee_source']==='ccxt_authenticated'
+        && $serverCalls===0,'complete authenticated CCXT fee evidence never requests the Server');
+    $ndax=clone $ccxt;$ndax->id='ndax';$ndax->has['fetchTradingFees']=false;
+    $ndax->fees=['trading'=>['percentage'=>true,'maker'=>'0.002','taker'=>'0.0025']];
+    $cad=['account_id'=>'ndax-fixture','exchange'=>'ndax','symbol'=>'BTC/CAD'];
+    $cad2=array_replace($cad,['symbol'=>'ETH/CAD']);
+    [$ndaxAuth,$ndaxQual]=approved([$cad,$cad2]);
+    $warnings=[];
+    $warn=static function(...$event)use(&$warnings):void{$warnings[]=$event;};
+    $fallback=new CcxtExchange($ndax,$cad,$ndaxAuth,$ndaxQual,$info,$warn,$feeClock);
+    $fees=$fallback->rules($cad);
+    ok($fees['highest_fee']==='0.0025'&&$fees['fee_asset']==='quote'
+        &&$fees['fee_source']==='server_published_fallback','NDAX published evidence fills the CCXT gap and retains higher CCXT rate');
+    $seconds+=250;
+    ok($serverCalls===1&&$fallback->rules($cad2)['highest_fee']==='0.0025'&&$serverCalls===1,'Server metadata cache shared across markets');
+    ok($warnings===[],'successful fallback does not block or warn');
+    $seconds+=51;$serverDown=true;
+    refuses(fn()=>$fallback->rules($cad2),'expired Server cache cannot authorize trading during outage');
+    ok(count($warnings)===1&&$warnings[0][0]==='warning'&&$warnings[0][1]==='exchange_information_unavailable'
+        &&$warnings[0][2]['server_reason']==='http_503'&&str_contains($warnings[0][2]['action'],'config/exchange_fees.php'),
+        'both unavailable sources produce a sysadmin warning with cause and remediation');
+    $before=$serverCalls;
+    refuses(fn()=>$fallback->rules($cad2),'missing fee evidence blocks all markets on this exchange account');
+    ok(count($warnings)===1&&$before===$serverCalls,'blocked account retries are throttled and warnings are deduplicated');
+    refuses(fn()=>$fallback->submit($cad,['side'=>'buy','price'=>'2','quantity'=>'5','time_in_force'=>'GTC']),
+        'blocked exchange cannot submit a new order');
+    $fallback->cancel($cad,'existing-venue-id');
+    ok(end($ndax->calls)===['existing-venue-id','BTC/CAD'],'safe cancellation remains available while new submissions are blocked');
+    $serverDown=false;$seconds+=301;
+    ok($fallback->rules($cad)['highest_fee']==='0.0025','valid evidence after cooldown restores rules without restart');
+    $nonCad=array_replace($cad,['symbol'=>'BTC/USD']);
+    $badScope=new CcxtExchange($ndax,$cad,$ndaxAuth,$ndaxQual,$info,$warn,$feeClock);
+    refuses(fn()=>$badScope->rules($nonCad),'CAD denomination evidence is not guessed for another quote currency');
+    $seconds+=301;$published['exchanges'][0]['fees']['published_maker_ceiling']=null;
+    $incomplete=new CcxtExchange($ndax,$cad,$ndaxAuth,$ndaxQual,$info,$warn,$feeClock);
+    refuses(fn()=>$incomplete->rules($cad),'taker-only training ceiling cannot stand in for an undocumented maker bound');
+    $seconds+=301;$published['exchanges'][0]['fees']['published_maker_ceiling']='0.004';
+    $higher=new CcxtExchange($ndax,$cad,$ndaxAuth,$ndaxQual,$info,$warn,$feeClock);
+    ok($higher->rules($cad)['highest_fee']==='0.004','higher published maker bound wins over lower static CCXT rate');
+    // Transport uses the existing authenticated Server gate and exact GET resource.
+    putenv('M5_INFO_FIXTURE_KEY=fixture-only');
+    $config=new \Trademinator\Client\M1\Config(['data_dir'=>$root.'/server','server_url'=>'https://example.invalid','server_api_key_env'=>'M5_INFO_FIXTURE_KEY']);
+    $calls=[];
+    $transport=new \Trademinator\Client\M4\Server($config,static function(...$args)use(&$calls,&$published):array {$calls[]=$args;return $published;});
+    $transportInfo=ExchangeInformation::fromServer($transport);
+    ok($transportInfo->fees('ndax','BTC/CAD')['maker']==='0.004'&&$calls===[['','exchanges',null,[]]],'Server fallback requests only the authenticated exchanges GET resource');
+    putenv('M5_INFO_FIXTURE_KEY');
+
     foreach (['bitso','kraken','ndax','binance','cryptocom'] as $exchange) {
         $class='\\ccxt\\'.$exchange;$instance=new $class();
         ok(($instance->features['spot']['createOrder']['timeInForce']['GTD']??false)!==true,

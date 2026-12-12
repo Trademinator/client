@@ -37,22 +37,31 @@ final class Rules
             $r[$field]=Numbers::decimal($v);
         }
         $r['minimum_amount']=D::max($r['amount_step'],$r['minimum_amount']);
+        return $r+self::feeRules($market,$fees);
+    }
+
+    public static function rate(mixed $value): string
+    {
+        // Negative rebates never reduce the conservative fee bound.
+        if ((is_int($value)||is_float($value)||is_string($value)) && preg_match('/^-\d+(?:\.\d+)?$/D',(string)$value)) { $value='0'; }
+        $rate=Numbers::decimal($value);
+        if (D::cmp($rate,'1')>=0) { throw new RuntimeException('Invalid fee rate.'); }
+        return $rate;
+    }
+
+    public static function feeRules(array $market,array $fees):array
+    {
         $rates=[];
         foreach (['maker','taker'] as $field) {
-            if (!isset($fees[$field])) { throw new RuntimeException('Missing applicable account trading fee.'); }
-            // Negative rebates never reduce the conservative fee bound.
-            $value=$fees[$field];
-            if ((is_int($value)||is_float($value)||is_string($value)) && preg_match('/^-\d+(?:\.\d+)?$/D',(string)$value)) { $value='0'; }
-            $rates[]=Numbers::decimal($value);
-            if (D::cmp($rates[count($rates)-1],'1')>=0) { throw new RuntimeException('Invalid fee rate.'); }
+            if (!isset($fees[$field])) { throw new RuntimeException('Missing applicable trading fee bound.'); }
+            $rates[]=self::rate($fees[$field]);
         }
-        $r['highest_fee']=D::max(...$rates);
-        $r['fee_asset']=$fees['feeSide']??$market['feeSide']??null;
+        $asset=$fees['feeSide']??$market['feeSide']??null;
         if (($fees['percentage']??$market['percentage']??null)!==true
-            || !in_array($r['fee_asset'],['base','quote','get','give'],true)) {
-            throw new RuntimeException('Fee denomination or percentage fee bound is not established by CCXT.');
+            || !in_array($asset,['base','quote','get','give'],true)) {
+            throw new RuntimeException('Fee denomination or percentage fee bound is not established.');
         }
-        return $r;
+        return ['highest_fee'=>D::max(...$rates),'fee_asset'=>$asset];
     }
 
     public static function feeAsset(array $r,string $side): string

@@ -3,6 +3,11 @@ declare(strict_types=1);
 namespace Trademinator\Client\M5;
 
 use RuntimeException;
+use Closure;
+use Throwable;
+use Trademinator\Client\M1\EventRecord;
+use Trademinator\Client\M4\Server;
+use Trademinator\Client\M4\ServerRequestFailed;
 use Trademinator\Client\M3\Normalize;
 use Trademinator\Client\M3\Numbers;
 use Trademinator\Client\M3\Settings;
@@ -12,19 +17,26 @@ use Trademinator\Client\M4\Decimal as D;
 final class CcxtExchange implements ExchangePort
 {
     private array $cache=[];
+    private ?array $blocked=null;
+    private int $retryAt=0;
+    private readonly Closure $clock;
+    private const RETRY_SECONDS=300;
     private const TARGETS=['bitso','kraken','ndax','binance','cryptocom'];
 
     public function __construct(private readonly object $ccxt,private readonly array $account,
         private readonly Authorization $authorization=new Authorization(),
-        private readonly Qualification $qualification=new Qualification())
+        private readonly Qualification $qualification=new Qualification(),
+        private readonly ?ExchangeInformation $information=null,
+        private readonly ?Closure $warning=null,?Closure $clock=null)
     {
+        $this->clock=$clock??static fn():int=>time();
         if (!in_array($account['exchange']??null,self::TARGETS,true) || ($ccxt->id??null)!==$account['exchange']) {
             throw new RuntimeException('Unsupported or mismatched CCXT account.');
         }
     }
 
     /** This factory is deliberately not connected to bin/client.php or the daemon. */
-    public static function create(array $account,int $timeout,Authorization $authorization,Qualification $qualification): self
+    public static function create(array $account,int $timeout,Authorization $authorization,Qualification $qualification,Server $server,?Closure $warning=null): self
     {
         $exchange=$account['exchange']??null;
         if (!in_array($exchange,self::TARGETS,true)) { throw new RuntimeException('Unsupported execution exchange.'); }
@@ -33,7 +45,7 @@ final class CcxtExchange implements ExchangePort
         return new self(new $class(Settings::credentials($account)+[
             'enableRateLimit'=>true,'timeout'=>$timeout,'number'=>'strval',
             'options'=>['defaultType'=>'spot','maxRetriesOnFailure'=>0,'defaultTimeInForce'=>'GTC'],
-        ]),$account,$authorization,$qualification);
+        ]),$account,$authorization,$qualification,ExchangeInformation::fromServer($server),$warning);
     }
 
     private function scope(array $m): array
@@ -51,34 +63,124 @@ final class CcxtExchange implements ExchangePort
         return $m;
     }
 
+    /** Safe structured diagnostic; never log raw CCXT or HTTP response messages. */
+    private function block(array $m,string $reason,string $ccxtReason,string $serverReason):never
+    {
+        $this->cache=[];
+        $this->retryAt=($this->clock)()+self::RETRY_SECONDS;
+        $this->blocked=$m+['reason'=>$reason,'ccxt_reason'=>$ccxtReason,'server_reason'=>$serverReason,
+            'retry_after_seconds'=>self::RETRY_SECONDS,
+            'action'=>'Check CCXT capabilities/credentials and the Server /api/v1/client/exchanges endpoint; review config/exchange_fees.php.'];
+        $error=new ExchangeInformationUnavailable($this->blocked);
+        try {
+            if ($this->warning!==null) {
+                ($this->warning)('warning','exchange_information_unavailable',$this->blocked,$error->getMessage());
+            } else {
+                $record=EventRecord::create('warning','exchange_information_unavailable',$this->blocked,'m5',$error->getMessage());
+                error_log(json_encode($record,JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR));
+            }
+        } catch (Throwable) { /* Diagnostics cannot authorize a trade. */ }
+        throw $error;
+    }
+
+    /** Preserve every valid higher fee rate, even when a source is only partially usable. */
+    private static function mergeRates(array $fees,array ...$sources):array
+    {
+        foreach (['maker','taker'] as $kind) {
+            $values=[];
+            foreach ([$fees,...$sources] as $source) {
+                if (!isset($source[$kind])) { continue; }
+                try { $values[]=Rules::rate($source[$kind]); } catch (Throwable) {}
+            }
+            if ($values!==[]) { $fees[$kind]=D::max(...$values); }
+            else { unset($fees[$kind]); }
+        }
+        return $fees;
+    }
+
+    private function feeEvidence(array $m,array $definition,array $static):array
+    {
+        $accountFees=[];$ccxtReason='authenticated_fee_endpoint_unavailable';
+        try {
+            if (($this->ccxt->has['fetchTradingFee']??false)===true) {
+                $accountFees=$this->ccxt->fetch_trading_fee($m['symbol']);
+                $ccxtReason='incomplete_authenticated_fee_evidence';
+            } elseif (($this->ccxt->has['fetchTradingFees']??false)===true) {
+                $accountFees=$this->ccxt->fetch_trading_fees()[$m['symbol']]??[];
+                $ccxtReason='incomplete_authenticated_fee_evidence';
+            }
+        } catch (Throwable $error) {
+            $accountFees=[];$ccxtReason='authenticated_fee_request_failed:'.get_class($error);
+        }
+        if (!is_array($accountFees)) { $accountFees=[]; }
+        $metadata=$definition;
+        $metadata['feeSide']??=$static['feeSide']??null;
+        $metadata['percentage']??=$static['percentage']??null;
+        // A complete account fee response needs no additional Server request.
+        try {
+            Rules::feeRules($metadata,$accountFees);
+            $fees=self::mergeRates($accountFees,$definition,$static);
+            return [$metadata,$fees,'ccxt_authenticated'];
+        } catch (Throwable) {}
+        // CCXT explicitly reporting a non-percentage or unsupported denomination
+        // cannot be repaired by substituting a published percentage fee.
+        $percentage=$accountFees['percentage']??$metadata['percentage']??null;
+        $side=$accountFees['feeSide']??$metadata['feeSide']??null;
+        if ($percentage!==null && $percentage!==true
+            || $side!==null && !in_array($side,['base','quote','get','give'],true)) {
+            $this->block($m,'unsupported_fee_model',$ccxtReason,'published_percentage_not_applicable');
+        }
+
+        if ($this->information===null) {
+            $this->block($m,'fee_information_missing',$ccxtReason,'server_information_provider_unavailable');
+        }
+        try {
+            $published=$this->information->fees($m['exchange'],$m['symbol']);
+            // A missing account-specific maker/taker rate needs an explicitly
+            // published bound for that same rate, not a guessed zero or static tier.
+            $coverage=self::mergeRates($accountFees,$published);
+            if (!isset($coverage['maker'],$coverage['taker'])) { throw new RuntimeException('Missing published maker or taker bound.'); }
+            $fees=self::mergeRates($coverage,$definition,$static);
+            $fees['percentage']=$percentage??$published['percentage'];
+            $fees['feeSide']=$side??$published['feeSide']??null;
+            Rules::feeRules($metadata,$fees);
+            return [$metadata,$fees,'server_published_fallback'];
+        } catch (Throwable $error) {
+            $serverReason=$error instanceof ServerRequestFailed?'http_'.$error->status:'incomplete_or_unavailable_published_fee_evidence';
+            $this->block($m,'fee_information_missing',$ccxtReason,$serverReason);
+        }
+    }
+
     public function rules(array $market): array
     {
-        $m=$this->scope($market);$symbol=$m['symbol'];$now=time();
+        $m=$this->scope($market);$symbol=$m['symbol'];$now=($this->clock)();
+        if ($this->blocked!==null && $now<$this->retryAt) { throw new ExchangeInformationUnavailable($this->blocked); }
         if (isset($this->cache[$symbol]) && $this->cache[$symbol]['until']>$now) { return $this->cache[$symbol]['rules']; }
         foreach (['createOrder','cancelOrder','fetchOpenOrders','fetchOrder','fetchMyTrades','fetchBalance'] as $method) {
-            if (($this->ccxt->has[$method]??null)!==true) { throw new RuntimeException('CCXT mandatory capability unavailable: '.$method); }
+            if (($this->ccxt->has[$method]??null)!==true) {
+                $this->block($m,'mandatory_ccxt_capability_missing',$method,'server_cannot_supply_exchange_operations');
+            }
         }
-        $this->ccxt->load_markets(true);
-        $definition=$this->ccxt->market($symbol);
-        if (($definition['symbol']??null)!==$symbol) { throw new RuntimeException('Exact CCXT market unavailable.'); }
-        if (($this->ccxt->has['fetchTradingFee']??false)===true) {
-            $fees=$this->ccxt->fetch_trading_fee($symbol);
-        } elseif (($this->ccxt->has['fetchTradingFees']??false)===true) {
-            $fees=$this->ccxt->fetch_trading_fees()[$symbol]??null;
-        } else {
-            throw new RuntimeException('CCXT lacks authenticated fee retrieval for this exchange.');
+        try {
+            $this->ccxt->load_markets(true);
+            $definition=$this->ccxt->market($symbol);
+            if (($definition['symbol']??null)!==$symbol) { throw new RuntimeException('Exact CCXT market unavailable.'); }
+        } catch (Throwable $error) {
+            $this->block($m,'market_metadata_missing',get_class($error),'server_does_not_supply_market_metadata');
         }
-        if (!is_array($fees)) { throw new RuntimeException('Missing account-specific fees.'); }
-        // Some CCXT versions publish the fee side at exchange rather than market scope.
-        $definition['feeSide']??=$this->ccxt->fees['trading']['feeSide']??null;
-        $definition['percentage']??=$this->ccxt->fees['trading']['percentage']??null;
-        $rules=Rules::from($definition,$this->ccxt->precisionMode,$fees);
+        [$definition,$fees,$source]=$this->feeEvidence($m,$definition,$this->ccxt->fees['trading']??[]);
+        try {
+            $rules=Rules::from($definition,$this->ccxt->precisionMode,$fees);
+        } catch (Throwable $error) {
+            $this->block($m,'market_rules_incomplete',EventRecord::safeText($error->getMessage()),'server_does_not_supply_market_limits_or_precision');
+        }
+        $rules['fee_source']=$source;
         // No current supported target advertises spot GTD in locked CCXT 4.5.57.
-        // A true feature flag alone does not prove the expiry parameter semantics.
-        // Enable only a verified unified mapping, rather than retry a rejected order.
         $rules['buy_gtd']=false;
         $rules['gtd_advertised']=$this->ccxt->feature_value($symbol,'createOrder','timeInForce.GTD',false)===true;
-        $this->cache[$symbol]=['until'=>$now+300,'rules'=>$rules];
+        $this->blocked=null;$this->retryAt=0;
+        $until=$source==='server_published_fallback'?min($now+300,$this->information->validUntil()):$now+300;
+        $this->cache[$symbol]=['until'=>$until,'rules'=>$rules];
         return $rules;
     }
 
