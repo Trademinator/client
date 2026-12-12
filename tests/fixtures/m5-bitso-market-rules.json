@@ -1,0 +1,64 @@
+{
+  "source": "Public CCXT 4.5.57 XRP/USD market metadata and user-provided authenticated fee fields, 2026-12-12; no identifiers or credentials.",
+  "market": {
+    "symbol": "XRP/USD",
+    "spot": true,
+    "active": null,
+    "precision": {
+      "amount": "1.0E-6",
+      "price": "0.00001"
+    },
+    "limits": {
+      "amount": {
+        "min": "0.03",
+        "max": "30000000"
+      },
+      "price": {
+        "min": "0.07",
+        "max": "30"
+      },
+      "cost": {
+        "min": "0.5",
+        "max": "10000000"
+      }
+    }
+  },
+  "account_fees": {
+    "maker": "0.00300000",
+    "taker": "0.00360000",
+    "percentage": true,
+    "tierBased": true
+  },
+  "order_book": {
+    "symbol": "XRP/USD",
+    "bids": [
+      [
+        "0.77802",
+        "39.718697"
+      ]
+    ],
+    "asks": [
+      [
+        "0.77883",
+        "26640.27476818"
+      ]
+    ]
+  },
+  "server_entry": {
+    "class": "bitso",
+    "name": "bitso",
+    "fees": null,
+    "spot_fee_convention": {
+      "scope": "spot",
+      "symbols": [
+        "XRP/USD"
+      ],
+      "percentage": true,
+      "fee_side": "get",
+      "evidence_status": "documented_examples",
+      "reviewed_at": "2026-12-12",
+      "source": "https://docs.bitso.com/bitso-api/docs/user-trades",
+      "additional_source": "https://docs.bitso.com/bitso-api/docs/list-user-trades"
+    }
+  }
+}
