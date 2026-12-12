@@ -144,6 +144,20 @@ $client->transport->fundings = [['fid' => 'funding', 'status' => 'complete', 'cr
     'currency' => 'btc', 'amount' => '0.73', 'details' => []]];
 $client->transport->withdrawals = [['wid' => 'withdrawal', 'status' => 'complete', 'created_at' => '1970-01-01T00:50:00Z',
     'currency' => 'usd', 'amount' => '73', 'details' => ['fee' => '0', 'amount_to_send' => '73']]];
+$m5Client = new HistoryClient();
+$m5Client->transport->trades = $client->transport->trades;
+$m5Client->transport->fundings = $client->transport->fundings;
+$m5Client->transport->withdrawals = $client->transport->withdrawals;
+$m5Settings = settings();
+$m5Reader = new \Trademinator\Client\M5\CcxtSnapshot(new CcxtAccount('bitso', $m5Settings, $m5Settings['accounts'][0], $m5Client), 'fixture');
+$m5Batch = $m5Reader('fixture', ['symbols' => ['USD/MXN'], 'since_ms' => 0, 'known_orders' => []]);
+check($m5Batch['complete'] && $m5Batch['trades'][0]['symbol'] === 'BTC/USD'
+    && $m5Batch['orders'][0]['status'] === 'history_only' && count($m5Batch['operations']) === 2,
+    'M5 read-only capture preserves removed-market fills and complete transfer evidence through shared CCXT reader');
+check($m5Client->transport->callsFor('/v3/user_trades')[0]['params'] === ['limit' => '100', 'sort' => 'desc'],
+    'M5 capture uses account-wide CCXT GET rather than scanning current markets');
+$m5Reader->close();
+
 $batch = snapshot($client);
 check($batch['complete'] && count($batch['trades']) === 1 && $batch['trades'][0]['symbol'] === 'BTC/USD', 'account-wide history retains a trade from a removed market');
 check(!isset($batch['markets']['BTC/USD']), 'historical parsing does not invent an available market');

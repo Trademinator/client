@@ -4,14 +4,15 @@ namespace Trademinator\Client\M5;
 
 use RuntimeException;
 use Trademinator\Client\M3\CcxtAccount;
+use Trademinator\Client\M3\BitsoReadClient;
 use Trademinator\Client\M3\Settings;
 use function React\Async\await;
 
 /**
- * Read-only M3 normalized account capture over stock CCXT. In particular, do
- * not select M3's historical Bitso native-read workaround for the M5 path.
- * The existing M3 pricing/transfer preparation remains the responsibility
- * of the financial snapshot provider; no second accounting system is added.
+ * Read-only M3 normalized account capture exclusively over CCXT.
+ * Bitso reuses the existing CCXT subclass: generated CCXT GET methods,
+ * CCXT signing, HTTP and rate limiting; no independent exchange transport.
+ * Pricing/transfer preparation remains the responsibility of the provider.
  */
 final class CcxtSnapshot
 {
@@ -23,7 +24,7 @@ final class CcxtSnapshot
             || ($account['exchange']??$exchange)!==$exchange || !is_string($account['account_id']??null)) {
             throw new RuntimeException('Invalid CCXT snapshot account scope.');
         }
-        $class='\\ccxt\\async\\'.$exchange;
+        $class=$exchange==='bitso'?BitsoReadClient::class:'\\ccxt\\async\\'.$exchange;
         if (!class_exists($class)) { throw new RuntimeException('Stock CCXT async adapter unavailable.'); }
         $rest=new $class(Settings::credentials($account)+['enableRateLimit'=>true,'timeout'=>$settings['timeout_ms'],
             'number'=>'strval','options'=>['defaultType'=>'spot','maxRetriesOnFailure'=>0]]);
@@ -34,6 +35,16 @@ final class CcxtSnapshot
     {
         if ($accountId!==$this->accountId) { throw new RuntimeException('Wrong snapshot account.'); }
         return await($this->reader->snapshot($context));
+    }
+
+    public function readerClass():string { return get_class($this->reader->publicClient()); }
+
+    public function progress():array
+    {
+        $progress=$this->reader->snapshotProgress();
+        // No identifiers, request URLs, cursor values or response payloads.
+        return array_intersect_key($progress,array_flip(['requests_started','requests_finished']))
+            +array_intersect_key($progress['request']??[],array_flip(['operation','phase','page','limit','elapsed_ms','in_flight']));
     }
 
     public function close():void { $this->reader->close(); }
