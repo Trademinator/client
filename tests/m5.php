@@ -1,189 +1,247 @@
 <?php
-
 declare(strict_types=1);
 
-require_once __DIR__.'/../m1/Ledger.php';
-require_once __DIR__.'/../m4/Decimal.php';
-require_once __DIR__.'/../m5/ExchangePort.php';
-require_once __DIR__.'/../m5/Authorization.php';
-require_once __DIR__.'/../m5/Journal.php';
-require_once __DIR__.'/../m5/Execution.php';
+require_once dirname(__DIR__).'/vendor/autoload.php';
+require_once dirname(__DIR__).'/m1/bootstrap.php';
 
-use Trademinator\Client\M5\Authorization;
-use Trademinator\Client\M5\ExchangePort;
-use Trademinator\Client\M5\Execution;
-use Trademinator\Client\M5\Journal;
+use Trademinator\Client\M1\{Database,Ledger,Backup};
+use Trademinator\Client\M3\{Accounting,Reconciler};
+use Trademinator\Client\M4\Decimal as D;
+use Trademinator\Client\M5\{Authorization,Qualification,Journal,Execution,ExchangePort,AccountingPort,
+    Comptability,Rules,Planner,CcxtExchange,ServerSignal,ReadOnlyQualification};
 
-final class M5FakeExchange implements ExchangePort
+$checks=0;
+function ok(bool $value,string $label):void {
+    global $checks;
+    if (!$value) { throw new RuntimeException('FAIL '.$label); }
+    ++$checks;echo 'PASS '.$label.PHP_EOL;
+}
+function refuses(callable $fn,string $label):void {
+    try { $fn(); } catch (Throwable $e) { ok(true,$label);return; }
+    ok(false,$label);
+}
+function market(string $symbol='XRP/USD'):array { return ['account_id'=>'fixture-account','exchange'=>'bitso','symbol'=>$symbol]; }
+function rules(bool $gtd=false):array {
+    return ['tick_size'=>'0.01','amount_step'=>'0.1','minimum_amount'=>'0.1','minimum_cost'=>'10',
+        'highest_fee'=>'0.02','fee_asset'=>'quote','buy_gtd'=>$gtd];
+}
+function wallet(string $usd='100',string $xrp='10'):array {
+    return ['USD'=>['free'=>$usd,'used'=>'0','total'=>$usd],'XRP'=>['free'=>$xrp,'used'=>'0','total'=>$xrp]];
+}
+final class FakeExchange implements ExchangePort
 {
-    public int $submissions = 0;
-    public int $cancellations = 0;
-    public int $lookups = 0;
-    public bool $lostSubmit = false;
-    public bool $lostCancel = false;
-    public bool $invalidAck = false;
-    public bool $lookupHidden = false;
-    public array $orders = [];
-
-    public function submit(array $intent): ?array
-    {
-        ++$this->submissions;
-        $order = [
-            'client_order_id' => $intent['client_order_id'],
-            'exchange_order_id' => 'fake-'.$this->submissions,
-            'symbol' => $intent['symbol'], 'side' => $intent['side'],
-            'price' => $intent['price'], 'quantity' => $intent['quantity'],
-            'filled' => '0', 'status' => 'open',
-        ];
-        $this->orders[$intent['client_order_id']] = $order;
-        if ($this->lostSubmit) { $this->lostSubmit = false; throw new RuntimeException('Response lost after exchange acceptance.'); }
-        if ($this->invalidAck) { $this->invalidAck = false; $order['client_order_id'] = 'someone-elses-order'; }
-        return $order;
+    public array $log=[],$orders=[],$submitted=[],$wallet;
+    public bool $loseSubmit=false,$loseCancel=false,$gtd=false,$unverifiable=false;
+    public int $sequence=0;
+    public function __construct() { $this->wallet=wallet(); }
+    public function rules(array $market):array { $this->log[]='rules';return rules($this->gtd); }
+    public function openOrders(array $market):array {
+        $this->log[]='open';
+        return array_values(array_map(fn($o)=>$o['id'],array_filter($this->orders,
+            fn($o)=>$o['symbol']===$market['symbol']&&in_array($o['status'],['open','partially_filled'],true))));
     }
-
-    public function find(array $intent): ?array
-    {
-        ++$this->lookups;
-        return $this->lookupHidden ? null : ($this->orders[$intent['client_order_id']] ?? null);
+    public function order(array $market,string $id):array {
+        $this->log[]='order:'.$id;
+        if ($this->unverifiable) { throw new RuntimeException('order lookup lost'); }
+        return $this->orders[$id]??throw new RuntimeException('unknown order');
     }
-
-    public function cancel(array $intent): ?array
-    {
-        ++$this->cancellations;
-        $id = $intent['client_order_id'];
-        $this->orders[$id]['status'] = 'cancelled';
-        if ($this->lostCancel) { $this->lostCancel = false; throw new RuntimeException('Cancel response lost.'); }
-        return $this->orders[$id];
+    public function cancel(array $market,string $id):void {
+        $this->log[]='cancel:'.$id;
+        if ($this->loseCancel) { throw new RuntimeException('cancel lost'); }
+        $this->orders[$id]['status']='cancelled';
+    }
+    public function submit(array $market,array $order):array {
+        $this->log[]='submit:'.$order['role'];
+        $id='exchange-'.(++$this->sequence);
+        $this->submitted[]=$order;
+        $this->orders[$id]=['id'=>$id,'symbol'=>$market['symbol'],'side'=>strtoupper($order['side']),
+            'type'=>'LIMIT','status'=>'open','amount'=>$order['quantity'],'filled'=>'0','price'=>$order['price']];
+        if ($this->loseSubmit) { $this->loseSubmit=false;throw new RuntimeException('ack lost after accepting order'); }
+        return ['id'=>$id];
+    }
+    public function balances(array $market):array { $this->log[]='wallet';return $this->wallet; }
+    public function manual(string $id,string $symbol='XRP/USD'):void {
+        $this->orders[$id]=['id'=>$id,'symbol'=>$symbol,'side'=>'BUY','type'=>'LIMIT','status'=>'partially_filled',
+            'amount'=>'10','filled'=>'2','price'=>'2'];
     }
 }
-
-function m5Check(bool $valid, string $label): void
+final class FakeAccounting implements AccountingPort
 {
-    if (!$valid) { throw new RuntimeException('M5.1 FAIL: '.$label); }
-    echo "PASS ".$label.PHP_EOL;
+    public bool $complete=true,$changed=false;
+    public array $observed=[];
+    public function __construct(private FakeExchange $exchange,private Closure $clock) {}
+    public function reconcile(array $m,array $ids,int $afterMs):array {
+        $this->exchange->log[]='comptability';$this->observed=$ids;
+        return ['reconciled'=>$this->complete,'balances'=>$this->exchange->wallet,'at_ms'=>($this->clock)()];
+    }
+    public function invalidate(array $market):void { $this->exchange->log[]='invalidate'; }
+    public function assertCurrent(array $market):void { if ($this->changed) { throw new RuntimeException('revision changed'); } }
+    public function sellCapacity(array $m,string $price,array $r,string $profit,string $reserved):string {
+        return D::max('0',D::sub('6',$reserved));
+    }
 }
-
-function m5Fails(callable $action, string $label): void
-{
-    try { $action(); }
-    catch (Throwable) { echo "PASS ".$label.PHP_EOL; return; }
-    throw new RuntimeException('M5.1 FAIL: '.$label);
+function approved(array $markets):array {
+    return [new Authorization(['enabled'=>true,'acknowledgement'=>'I_AUTHORIZE_LIVE_ORDERS','scopes'=>$markets]),
+        new Qualification(array_map(fn($m)=>$m+['offline'=>true,'read_only'=>true,'controlled_live'=>true],$markets))];
 }
+function candidate(string $price):array { return ['price'=>$price,'risk_factor'=>'0.5','quote_markets'=>1,'liquidity_cap'=>'100','minimum_profit'=>'0']; }
+$root=sys_get_temp_dir().'/tm-m52-'.bin2hex(random_bytes(8));Backup::ensureDirectory($root);
+try {
+    $now=1000000;$clock=static function()use(&$now):int{return $now;};
+    $m=market();$other=market('BTC/USD');$independent=market('ETH/CAD');[$auth,$qual]=approved([$m,$other,$independent]);
+    $journal=new Journal($root.'/journal');$venue=new FakeExchange();$acct=new FakeAccounting($venue,$clock);
+    $consult=static function(array $m)use($venue,&$now):array{$venue->log[]='server';return ['eligible'=>true,'action'=>'buy','expires_at_ms'=>$now+60000];};
+    $strategy=static fn()=>['main'=>candidate('2.009'),'backup'=>candidate('1.999')];
+    $off=new Execution($journal,$venue,$acct,clock:$clock);
+    refuses(fn()=>$off->evaluate($m,$now,$now+60000,$consult,$strategy),'live execution denied by default before exchange calls');
+    ok($venue->log===[],'no exchange traffic when not authorized');
+    $notQualified=new Execution($journal,$venue,$acct,$auth,clock:$clock);
+    refuses(fn()=>$notQualified->evaluate($m,$now,$now+60000,$consult,$strategy),'qualification required separately from authorization');
+    $service=new Execution($journal,$venue,$acct,$auth,$qual,$clock);
+    $venue->manual('manual');$venue->manual('foreign-pair','BTC/USD');
+    $result=$service->evaluate($m,$now,$now+60000,$consult,$strategy);
+    ok(count($result['orders'])===2,'Main and Backup accepted in one evaluation');
+    ok($venue->orders['exchange-1']['status']==='open','Backup does not wait for Main fill');
+    ok($venue->orders['manual']['status']==='cancelled'&&$venue->orders['foreign-pair']['status']==='partially_filled','manual order cancelled only within evaluated market');
+    ok(array_search('cancel:manual',$venue->log)<array_search('comptability',$venue->log)
+        && array_search('comptability',$venue->log)<array_search('server',$venue->log)
+        && array_search('server',$venue->log)<array_search('submit:main',$venue->log),'cancel -> Comptability -> signal -> submit sequence');
+    ok($acct->observed===['manual'],'manual partial fills included by exchange ID in reconciliation');
+    ok($result['orders'][0]['time_in_force']==='GTC'&&$result['orders'][1]['time_in_force']==='GTC','BUY GTC fallback chosen before writes');
+    ok(D::cmp($result['orders'][0]['price'],'2')===0&&D::cmp($result['orders'][1]['price'],'1.99')===0,'BUY prices rounded down, backup improves price');
+    ok(D::cmp(D::add($result['orders'][0]['reserve_amount'],$result['orders'][1]['reserve_amount']),'100')<=0,'Main and Backup cannot overspend shared free funds');
+    ok($journal->state($m)['exchange_ids']===['exchange-1','exchange-2'],'journal uses only exchange-issued identities');
+    ok($service->evaluate($m,$now,$now+60000,$consult,$strategy)['status']==='duplicate_or_expired_slot','same slot cannot issue another signal or write');
+    ok($service->recover($m)['status']==='nothing_to_recover','normal accepted orders are not monitored or cancelled between evaluations');
 
-$path = sys_get_temp_dir().'/tm-m5-'.bin2hex(random_bytes(8));
-$time = 2000000;
-$clock = static function () use (&$time): int { return $time; };
-$journal = new Journal($path);
-$exchange = new M5FakeExchange();
-$intent = static function (string $key, string $role='main', ?string $parent=null, string $symbol='XRP/USD', string $side='buy', string $price='2', int $expires=0) use (&$time): array {
-    return [
-        'idempotency_key'=>$key, 'account_id'=>'account-1', 'exchange'=>'bitso', 'symbol'=>$symbol,
-        'side'=>$side, 'role'=>$role, 'parent_key'=>$parent, 'price'=>$price, 'quantity'=>'5',
-        'valid_until_ms'=>$expires ?: $time+10000,
-    ];
-};
-$off = new Execution($journal, $exchange, clock:$clock);
-$main = $off->plan($intent('main-1'));
-m5Check($main['status'] === 'ready', 'Main persisted as ready');
-m5Fails(static fn() => $off->submit('main-1'), 'Live write blocked by default');
-m5Check($exchange->submissions === 0, 'No exchange submission while disabled');
-$policy = new Authorization([
-    'enabled'=>true, 'acknowledgement'=>'I_AUTHORIZE_LIVE_ORDERS',
-    'scopes'=>[
-        ['account_id'=>'account-1', 'exchange'=>'bitso', 'symbol'=>'XRP/USD'],
-        ['account_id'=>'account-1', 'exchange'=>'bitso', 'symbol'=>'ETH/USD'],
-        ['account_id'=>'account-1', 'exchange'=>'bitso', 'symbol'=>'BTC/USD'],
-        ['account_id'=>'account-1', 'exchange'=>'bitso', 'symbol'=>'LTC/USD'],
-        ['account_id'=>'account-1', 'exchange'=>'bitso', 'symbol'=>'SOL/USD'],
-    ],
-]);
-$service = new Execution($journal, $exchange, $policy, $clock);
-m5Check($service->plan($intent('main-1'))['client_order_id'] === $main['client_order_id'], 'Same intent reuses stable client order ID');
-m5Fails(static fn() => $service->plan($intent('main-1', price:'3')), 'Idempotency-key collision rejected');
-$backup = $service->plan($intent('backup-1', 'backup', 'main-1', price:'1.8'));
-m5Check($backup['status'] === 'waiting_main', 'Backup awaits verified Main fill');
-m5Fails(static fn() => $service->plan($intent('backup-bad', 'backup', 'main-1', price:'2.1')), 'Unfavourable Backup price rejected');
-m5Fails(static fn() => $service->plan($intent('second-main')), 'Second active Main blocked');
-m5Check($service->submit('backup-1')['status'] === 'waiting_main', 'Backup cannot transmit early');
-m5Check($exchange->submissions === 0, 'No premature Backup exchange call');
-$sent = $service->submit('main-1');
-m5Check($sent['status'] === 'open' && $exchange->submissions === 1, 'Main accepted once');
-$service->submit('main-1');
-m5Check($exchange->submissions === 1, 'Repeated submit is idempotent');
-$exchange->orders[$sent['client_order_id']]['status'] = 'partially_filled';
-$exchange->orders[$sent['client_order_id']]['filled'] = '2';
-m5Check($service->reconcile('main-1')['status'] === 'partially_filled', 'Partial fill stays open');
-m5Check($journal->get('backup-1')['status'] === 'waiting_main', 'Partial Main cannot activate Backup');
-$exchange->orders[$sent['client_order_id']]['filled'] = '5';
-$exchange->orders[$sent['client_order_id']]['status'] = 'filled';
-m5Check($service->reconcile('main-1')['status'] === 'filled', 'Authoritative full fill recorded');
-m5Check($journal->get('backup-1')['status'] === 'ready', 'Main fill unlocks Backup');
-$backSent = $service->submit('backup-1');
-m5Check($backSent['status'] === 'open' && $exchange->submissions === 2, 'Backup submitted only after Main fill');
-m5Fails(static fn() => $service->plan($intent('third-main')), 'Open Backup blocks another Main');
-$exchange->orders[$backSent['client_order_id']]['status'] = 'cancelled';
-m5Check($service->reconcile('backup-1')['status'] === 'cancelled', 'Backup terminal cancellation verified');
+    $now+=60000;$venue->loseCancel=true;$venue->log=[];
+    refuses(fn()=>$service->evaluate($m,$now,$now+60000,$consult,$strategy),'failed cancellation suspends the market');
+    ok(!in_array('server',$venue->log,true)&&$journal->state($m)['phase']==='uncertain','unconfirmed cancellation never requests signal');
+    $venue->loseCancel=false;
+    ok($service->recover($m)['status']==='recovered','recovery cancels and reconciles without signal');
+    ok(!in_array('server',$venue->log,true),'recovery never consults Server');
+    $now+=60000;$venue->loseSubmit=true;$venue->log=[];
+    $writes=count($venue->submitted);
+    refuses(fn()=>$service->evaluate($m,$now,$now+60000,$consult,$strategy),'accepted order with lost ACK remains uncertain');
+    ok(count($venue->submitted)===$writes+1&&!in_array('submit:backup',$venue->log,true),'no Backup after uncertain Main acceptance');
+    ok($journal->state($m)['exchange_ids']===[]&&$journal->state($m)['phase']==='uncertain','uncertain submission persisted without invented ID');
+    $reopened=new Journal($root.'/journal');
+    $restored=new Execution($reopened,$venue,$acct,$auth,$qual,$clock);
+    ok($restored->evaluate($m,$now,$now+60000,$consult,$strategy)['status']==='duplicate_or_expired_slot','restart cannot retry uncertain submission in same slot');
+    $venue->log=[];
+    ok($restored->evaluate($other,$now,$now+60000,$consult,$strategy)['status']==='blocked_shared_currency','uncertain shared USD exposure blocks another market');
+    ok(!in_array('server',$venue->log,true),'shared-currency uncertainty prevents signal');
+    $venue->log=[];$hold=static function()use($venue){$venue->log[]='server';return ['action'=>'hold'];};
+    ok($restored->evaluate($independent,$now,$now+60000,$hold,$strategy)['status']==='hold','unrelated currencies continue operating');
+    $venue->log=[];
+    ok($restored->recover($m)['status']==='recovered'&&!in_array('server',$venue->log,true),'unknown order discovered and cancelled through market recovery after restart');
+    ok(count($venue->submitted)===$writes+1,'no retransmission during recovery');
+    $restored->recover($other);
+    $now+=60000;$venue->gtd=true;
+    $gtd=$restored->evaluate($m,$now,$now+60000,$consult,$strategy);
+    ok(count($gtd['orders'])===2&&$gtd['orders'][0]['time_in_force']==='GTD'&&$gtd['orders'][0]['expires_at_ms']===$now+60000,'GTD used if adapter has verified support');
+    $now+=60000;$venue->log=[];$acct->complete=false;
+    refuses(fn()=>$restored->evaluate($m,$now,$now+60000,$consult,$strategy),'incomplete Comptability blocks evaluation');
+    ok(!in_array('server',$venue->log,true),'no signal on unreconciled balances');
+    $acct->complete=true;$restored->recover($m);
+    $now+=60000;
+    $sell=static fn()=>['eligible'=>true,'action'=>'sell','expires_at_ms'=>PHP_INT_MAX];
+    $s=$restored->evaluate($m,$now,$now+60000,$sell,static fn()=>['main'=>candidate('3.001'),'backup'=>candidate('3.1')]);
+    ok(count($s['orders'])===1&&$s['orders'][0]['time_in_force']==='GTC'&&D::cmp($s['orders'][0]['price'],'3.01')===0,'SELL GTC, rounding up, quantity delegated to Comptability');
+    ok(D::cmp($s['orders'][0]['quantity'],'6')===0,'SELL quantity never increased independently');
+    ok(Planner::make($m,rules(),candidate('2'),'buy','main',$now+100,['USD'=>'9'],$acct)===null,'BUY impossible below exchange minimum is skipped');
+    ok(Planner::make($m,rules(),candidate('2'),'sell','main',$now+100,['XRP'=>'4'],$acct)===null,'SELL below minimum is not raised by execution layer');
 
-$exchange->lostSubmit = true;
-$unreliable = $service->plan($intent('uncertain-1', symbol:'ETH/USD'));
-m5Check($service->submit('uncertain-1')['status'] === 'unknown', 'Lost submit ACK produces unknown state');
-$calls = $exchange->submissions;
-$service->submit('uncertain-1');
-m5Check($exchange->submissions === $calls, 'Unknown submit never retransmitted');
-$exchange->lookupHidden = true;
-m5Check($service->reconcile('uncertain-1')['status'] === 'unknown', 'Order absence is not a rejection');
-m5Fails(static fn() => $service->plan($intent('unsafe-second', symbol:'ETH/USD')), 'Unknown submission blocks its market');
-$exchange->lookupHidden = false;
-m5Check($service->reconcile('uncertain-1')['status'] === 'open', 'Client order ID resolves unknown submission');
-m5Check($journal->get('uncertain-1')['exchange_order_id'] !== null, 'Exchange ID captured durably');
+    $nested=new Journal($root.'/journal');
+    $journal->locked($m,function()use($nested,$other):void {
+        refuses(fn()=>$nested->locked($other,fn()=>null),'account lock serializes even different pairs sharing funds');
+    });
+    $venue->log=[];
+    $probe=new ReadOnlyQualification($venue,static function($account,$context)use($venue):array {
+        $stamp=(int)floor(microtime(true)*1000);
+        return ['complete'=>true,'started_at_ms'=>$stamp,'at_ms'=>$stamp,
+            'orders'=>array_values($venue->orders),'trades'=>[],'balances'=>$venue->wallet];
+    });
+    $reported=$probe->check($m,['known_orders'=>[]]);
+    ok($reported['read_only_snapshot_verified']&&!$reported['live_execution_qualified'],'read-only qualification cannot enable writes');
+    ok(!in_array('submit:main',$venue->log,true)&&!in_array('submit:backup',$venue->log,true)
+        && !array_filter($venue->log,fn($e)=>str_starts_with($e,'cancel:')),'qualification probe has no write calls');
 
-$exchange->lostCancel = true;
-m5Check($service->cancel('uncertain-1')['status'] === 'cancel_unknown', 'Lost cancel ACK remains uncertain');
-$cancels = $exchange->cancellations;
-$service->cancel('uncertain-1');
-m5Check($exchange->cancellations === $cancels, 'Uncertain cancellation not repeated blindly');
-$exchange->orders[$unreliable['client_order_id']]['status'] = 'open';
-m5Check($service->reconcile('uncertain-1')['status'] === 'cancel_unknown', 'Open readback cannot clear cancellation ambiguity');
-$exchange->orders[$unreliable['client_order_id']]['status'] = 'cancelled';
-m5Check($service->reconcile('uncertain-1')['status'] === 'cancelled', 'Cancel verified on read-only lookup');
+    // Real M3 financial authority: fixtures only; no private exchange calls.
+    $db=new Database($root.'/client.sqlite');$ledger=new Ledger($db);$a=$ledger->createAccount('bitso','fixture',null,['USD'=>'100','XRP'=>'8']);
+    $mid=$ledger->registerMarket($a,'XRP/USD','XRP','USD',options:['opening_lots'=>[
+        ['id'=>'old','quantity'=>'5','unit_cost'=>'1','acquired_at'=>'2020-01-01T00:00:00Z'],
+        ['id'=>'new','quantity'=>'3','unit_cost'=>'3','acquired_at'=>'2021-01-01T00:00:00Z'],
+    ]]);
+    $db->pdo()->prepare("UPDATE markets SET state='ACTIVE' WHERE id=?")->execute([$mid]);
+    $math=new Accounting($db);$realMarket=['account_id'=>$a,'exchange'=>'bitso','symbol'=>'XRP/USD'];
+    ok($math->profitableSellCapacity($a,$mid,'2','0.02','quote','0')==='0','Comptability does not skip an unprofitable newer LIFO lot');
+    ok($math->profitableSellCapacity($a,$mid,'4','0.02','quote','0')==='8','Comptability eligible LIFO prefix');
+    ok($math->profitableSellCapacity($a,$mid,'4','0.02','quote','0','3')==='5','Main reservation deducted from Backup lot capacity');
+    $settings=['account_id'=>$a,'history_since_ms'=>0,'valuation_quote'=>'USD','currency_markets'=>[]];
+    $snapshot=static function($account,$context)use(&$now):array {
+        return ['complete'=>true,'started_at_ms'=>$now,'at_ms'=>$now,'orders'=>[],'trades'=>[],'operations'=>[],
+            'markets'=>[],'balances'=>wallet('100','8'),'prices'=>[]];
+    };
+    $bridge=new Comptability($db,$settings,$snapshot);
+    ok($bridge->reconcile($realMarket,[],$now)['reconciled']===true,'M5 bridge uses actual M3 Reconciler and M1 ledger');
+    ok($bridge->sellCapacity($realMarket,'4',rules(),'0','3')==='5','actual Comptability is authoritative');
+    refuses(fn()=>$bridge->reconcile($realMarket,['unknown-exchange-id'],$now),'M3 bridge requires terminal evidence for known exchange ID');
+    refuses(fn()=>$bridge->reconcile($realMarket,[],$now+1),'M3 bridge rejects stale financial snapshot');
 
-$exchange->invalidAck = true;
-$bad = $service->plan($intent('mismatch-1', symbol:'BTC/USD'));
-m5Check($service->submit('mismatch-1')['status'] === 'unknown', 'Mismatched exchange ACK never trusted');
-m5Check($service->reconcile('mismatch-1')['status'] === 'open', 'Valid later lookup recovers bad ACK');
-$exchange->orders[$bad['client_order_id']]['filled'] = '3';
-$exchange->orders[$bad['client_order_id']]['status'] = 'partially_filled';
-m5Check($service->reconcile('mismatch-1')['filled'] === '3', 'Cumulative fill persisted');
-$exchange->orders[$bad['client_order_id']]['filled'] = '2';
-m5Check($service->reconcile('mismatch-1')['status'] === 'unknown', 'Decreasing cumulative fill fails closed');
-$exchange->orders[$bad['client_order_id']]['filled'] = '3';
-m5Check($service->reconcile('mismatch-1')['status'] === 'partially_filled', 'Fresh monotonic snapshot recovers uncertainty');
-$exchange->orders[$bad['client_order_id']]['status'] = 'cancelled';
-m5Check($service->reconcile('mismatch-1')['status'] === 'cancelled', 'Partial then cancel is preserved');
+    // Cancelled partial order with actual quote fee: M3 owns fill accounting.
+    $filledSnapshot=static function($account,$context)use(&$now):array {
+        $trade=['id'=>'trade-real-id','order'=>'manual-order-id','symbol'=>'XRP/USD','side'=>'BUY',
+            'timestamp'=>$now-100,'amount'=>'1','price'=>'2','cost'=>'2','fees'=>[['currency'=>'USD','cost'=>'0.02']]];
+        $order=['id'=>'manual-order-id','symbol'=>'XRP/USD','side'=>'BUY','type'=>'LIMIT','status'=>'cancelled',
+            'amount'=>'2','filled'=>'1','price'=>'2','cost'=>'2','timestamp'=>$now-100,'client_order_id'=>null];
+        return ['complete'=>true,'started_at_ms'=>$now,'at_ms'=>$now,'orders'=>[$order],'trades'=>[$trade],
+            'operations'=>[],'markets'=>[],'balances'=>wallet('97.98','9'),'prices'=>[]];
+    };
+    $partialBridge=new Comptability($db,$settings,$filledSnapshot);
+    ok($partialBridge->reconcile($realMarket,['manual-order-id'],$now)['reconciled']===true,'actual M3 reconciles cancelled partial fill with actual fee');
+    $lots=$ledger->marketLots($mid);
+    ok(count($lots)===3&&in_array('2.02',array_column($lots,'unit_cost'),true),'actual execution fee enters Comptability acquisition cost');
+    $rev=$db->revision($a);$partialBridge->reconcile($realMarket,['manual-order-id'],$now);
+    ok($db->revision($a)===$rev,'exchange trade ID deduplicated by M3');
 
-$time += 100;
-$expiring = $service->plan($intent('short-lived',symbol:'LTC/USD',expires:$time+10));
-m5Check($expiring['status'] === 'ready', 'Expiring order planned without exchange transport');
-$time += 11;
-m5Check($service->submit('short-lived')['status'] === 'expired', 'Expired intent never transmits');
-m5Check($exchange->submissions === $calls + 1, 'No additional exchange writes for expired intent');
-$time -= 11;
-$local = $service->plan($intent('local-cancel', symbol:'LTC/USD'));
-m5Check($service->cancel('local-cancel')['status'] === 'cancelled', 'Unsent local intent can be cancelled');
-
-$restartIntent = $service->plan($intent('restart-unknown', symbol:'SOL/USD'));
-$exchange->lostSubmit = true;
-m5Check($service->submit('restart-unknown')['status'] === 'unknown', 'Pending submission survives lost ACK');
-$sentBeforeRestart = $exchange->submissions;
-$reopened = new Journal($path);
-$resumed = new Execution($reopened, $exchange, clock:$clock);
-m5Check($reopened->get('main-1')['status'] === 'filled', 'Journal survives process reconstruction');
-m5Check(($resumed->recover()['restart-unknown'] ?? null) === 'open', 'Restart recovers uncertain submission by read-only lookup');
-m5Check($exchange->submissions === $sentBeforeRestart, 'Recovery never retransmits a submission');
-$exchange->orders[$restartIntent['client_order_id']]['status'] = 'cancelled';
-m5Check(($resumed->recover()['restart-unknown'] ?? null) === 'cancelled', 'Recovery observes authoritative terminal status');
-m5Check($resumed->recover() === [], 'Terminal orders no longer require recovery');
-m5Check(count($reopened->events('main-1')) >= 3, 'Append-only lifecycle audit exists');
-m5Check(is_file($path.'/live-orders.sqlite') && !is_file($path.'/paper.sqlite'), 'Live state is isolated from paper state');
-
-echo "M5.1 offline acceptance passed. No real exchange transport exists.\n";
+    // Simulated CCXT boundary. These doubles never call a real network.
+    $ccxt=new class {
+        public string $id='bitso';public int $precisionMode=\ccxt\TICK_SIZE;
+        public array $has=['createOrder'=>true,'cancelOrder'=>true,'fetchOpenOrders'=>true,'fetchOrder'=>true,'fetchMyTrades'=>true,'fetchBalance'=>true,'fetchTradingFees'=>true];
+        public array $fees=['trading'=>['feeSide'=>'quote','percentage'=>true]],$calls=[];
+        public function load_markets(bool $reload=false):array {return [];}
+        public function market(string $symbol):array {return ['symbol'=>$symbol,'spot'=>true,'active'=>true,
+            'precision'=>['price'=>'0.01','amount'=>'0.1'],'limits'=>['amount'=>['min'=>'0.1'],'cost'=>['min'=>'10']]];}
+        public function fetch_trading_fees():array{return ['XRP/USD'=>['maker'=>'0.03','taker'=>'0.02']];}
+        public function feature_value(...$args):bool{return false;}
+        public function fetch_open_orders($symbol):array{return [['id'=>'manual-id','symbol'=>'XRP/USD'],['id'=>'other-id','symbol'=>'BTC/USD']];}
+        public function amount_to_precision($s,$n):string{return (string)$n;}
+        public function price_to_precision($s,$p):string{return (string)$p;}
+        public function create_order(...$args):array{$this->calls[]=$args;return ['id'=>'venue-order'];}
+        public function cancel_order(...$args):array{$this->calls[]=$args;return [];}
+    };
+    $adapter=new CcxtExchange($ccxt,$m,$auth,$qual);
+    $r=$adapter->rules($m);
+    ok($r['highest_fee']==='0.03','highest account fee used even when maker is more expensive');
+    ok($adapter->openOrders($m)===['manual-id'],'account-wide CCXT order list scoped to exact pair');
+    ok($adapter->submit($m,['side'=>'buy','price'=>'2','quantity'=>'5','time_in_force'=>'GTC'])===['id'=>'venue-order'],'CCXT returns exchange ID only');
+    ok($ccxt->calls[0][1]==='limit'&&$ccxt->calls[0][5]===[],'Bitso CCXT limit GTC, no generated clientOrderId');
+    $adapter->cancel($m,'manual-id');
+    ok($ccxt->calls[1]===['manual-id','XRP/USD'],'cancel uses actual exchange ID and exact symbol');
+    refuses(fn()=>(new CcxtExchange($ccxt,$m))->submit($m,['side'=>'buy','price'=>'2','quantity'=>'5','time_in_force'=>'GTC']),'CCXT adapter independently enforces authorization');
+    refuses(fn()=>$adapter->submit($m,['side'=>'buy','price'=>'2.001','quantity'=>'5','time_in_force'=>'GTC']),'CCXT adapter rejects unrounded price');
+    refuses(fn()=>$adapter->submit($m,['side'=>'buy','price'=>'2','quantity'=>'5','time_in_force'=>'GTD']),'unverified GTD never silently retries as GTC');
+    $ccxt->has['fetchOrder']=false;
+    refuses(fn()=>(new CcxtExchange($ccxt,$m,$auth,$qual))->rules($m),'unsupported mandatory CCXT capability fails qualification');
+    $ccxt->has['fetchOrder']=true;
+    foreach (['bitso','kraken','ndax','binance','cryptocom'] as $exchange) {
+        $class='\\ccxt\\'.$exchange;$instance=new $class();
+        ok(($instance->features['spot']['createOrder']['timeInForce']['GTD']??false)!==true,
+            $exchange.' locked CCXT spot GTD not advertised (no network)');
+    }
+    echo json_encode(['milestone'=>'M5.2','status'=>'passed','checks'=>$checks,'network_requests'=>0,'exchange_orders_submitted'=>0],JSON_THROW_ON_ERROR).PHP_EOL;
+} finally {
+    unset($bridge,$math,$db,$ledger,$journal,$reopened,$restored,$service,$off,$notQualified);
+    gc_collect_cycles();Backup::removeTree($root);
+}

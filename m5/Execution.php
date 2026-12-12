@@ -1,114 +1,193 @@
 <?php
-
 declare(strict_types=1);
-
 namespace Trademinator\Client\M5;
 
 use Closure;
-use Throwable;
 use RuntimeException;
+use Throwable;
+use Trademinator\Client\M3\Normalize;
+use Trademinator\Client\M4\Decimal as D;
 
 /**
- * M5.1 dormant transport coordinator: no CLI/daemon wiring or real exchange
- * adapter is supplied. All write paths require explicit per-market permission.
+ * One scheduled market evaluation. No timer, websocket, individual-order polling,
+ * or automatic order retries. The exchange owns every order identity.
  */
 final class Execution
 {
-    private readonly Authorization $authorization;
     private readonly Closure $clock;
-
-    public function __construct(
-        private readonly Journal $journal,
-        private readonly ExchangePort $exchange,
-        ?Authorization $authorization = null,
-        ?Closure $clock = null,
-    ) {
-        $this->authorization = $authorization ?? new Authorization();
-        $this->clock = $clock ?? static fn(): int => (int) floor(microtime(true) * 1000);
+    public function __construct(private readonly Journal $journal,private readonly ExchangePort $exchange,
+        private readonly AccountingPort $accounting,private readonly Authorization $authorization=new Authorization(),
+        private readonly Qualification $qualification=new Qualification(),?Closure $clock=null)
+    {
+        $this->clock=$clock??static fn():int=>(int)floor(microtime(true)*1000);
+    }
+    private function now():int { return ($this->clock)(); }
+    private function authorize(array $m):void
+    {
+        $this->authorization->requireWrite($m);$this->qualification->requireQualified($m);
+    }
+    private function terminal(array $row,string $id,array $m):bool
+    {
+        if (($row['id']??null)!==$id || ($row['symbol']??null)!==$m['symbol']) {
+            throw new RuntimeException('Mismatched authoritative exchange order identity.');
+        }
+        return in_array($row['status']??null,['filled','cancelled','expired','rejected'],true);
+    }
+    private function mark(array $m,int $slot,string $phase,array $ids):void
+    {
+        $this->journal->mark($m,$slot,$phase,$ids,$this->now());
     }
 
-    private function now(): int { return ($this->clock)(); }
-
-    public function plan(array $intent): array
+    /** Before consulting the Server, cancel all market orders, including manual/foreign-origin orders. */
+    private function reconcile(array $m,int $slot,array $ids):array
     {
-        return $this->journal->reserve($intent, $this->now());
+        $this->mark($m,$slot,'reconciling',$ids);
+        $open=$this->exchange->openOrders($m);
+        $ids=array_values(array_unique([...$ids,...$open]));
+        $this->mark($m,$slot,'reconciling',$ids);
+        if ($open!==[]) { $this->accounting->invalidate($m); }
+        foreach ($open as $id) {
+            // A fill may win the cancellation race. The final status, not the
+            // cancel response, is authoritative. Try every discovered order.
+            try { $this->exchange->cancel($m,$id); } catch (Throwable) {}
+        }
+        foreach ($ids as $id) {
+            if (!$this->terminal($this->exchange->order($m,$id),$id,$m)) {
+                throw new RuntimeException('An exchange order is not terminal; market remains suspended.');
+            }
+        }
+        if ($this->exchange->openOrders($m)!==[]) { throw new RuntimeException('Open orders remain after cancellation.'); }
+        $after=$this->now();
+        $financial=$this->accounting->reconcile($m,$ids,$after);
+        if (($financial['reconciled']??null)!==true || !is_int($financial['at_ms']??null) || $financial['at_ms']<$after
+            || !is_array($financial['balances']??null)) {
+            throw new RuntimeException('Authoritative accounting reconciliation is incomplete.');
+        }
+        if ($this->exchange->openOrders($m)!==[]) { throw new RuntimeException('New exchange orders appeared during reconciliation.'); }
+        // Funds must match the fresh financial snapshot, not an old wallet cache.
+        $balances=$this->exchange->balances($m);
+        if ($balances!==$financial['balances']) { throw new RuntimeException('Account balances changed after reconciliation.'); }
+        $this->mark($m,$slot,'reconciled',[]);
+        return $balances;
     }
-
-    private static function payload(array $row): array
+    private static function free(array $balances):array
     {
-        return [
-            ...$row['intent'],
-            'client_order_id' => $row['client_order_id'],
-            'exchange_order_id' => $row['exchange_order_id'],
-        ];
+        $free=[];
+        foreach ($balances as $currency=>$balance) {
+            $free[$currency]=D::value($balance['free']??null);
+        }
+        return $free;
+    }
+    /** Recovery never requests a signal or resubmits the failed evaluation. */
+    public function recover(array $market):array
+    {
+        $m=Journal::market($market);$this->authorize($m);
+        return $this->journal->locked($m,function()use($m):array {
+            $old=$this->journal->state($m);
+            if ($old===null || in_array($old['phase'],['complete','awaiting_evaluation'],true)) { return ['status'=>'nothing_to_recover']; }
+            $slot=(int)$old['slot'];
+            try {
+                $this->reconcile($m,$slot,$old['exchange_ids']);
+                $this->mark($m,$slot,'complete',[]);
+                return ['status'=>'recovered'];
+            } catch (Throwable $error) {
+                $this->mark($m,$slot,'uncertain',$this->journal->state($m)['exchange_ids']??[]);
+                throw $error;
+            }
+        });
     }
 
     /**
-     * Exactly one attempt for a reserved order. A failed/unknown attempt is
-     * reconciled by client_order_id; it is NEVER blindly sent again.
+     * $consult is the sole Server signal request for this live cycle.
+     * $strategy returns main/backup candidate prices and existing sizing inputs.
+     * All trading gates are evaluated before transmission. The daemon is not wired yet.
      */
-    public function submit(string $key): array
+    public function evaluate(array $market,int $slot,int $nextEvaluation,callable $consult,callable $strategy):array
     {
-        $row = $this->journal->get($key);
-        if ($row['status'] !== 'ready') { return $row; }
-        $this->authorization->requireWrite($row['intent']);
-        $now = $this->now();
-        if ($row['intent']['valid_until_ms'] <= $now) {
-            return $this->journal->transition($key, ['ready'], 'expired', 'intent_expired', $now)
-                ?? $this->journal->get($key);
-        }
-        $claimed = $this->journal->transition($key, ['ready'], 'submitting', 'exchange_submit_started', $now);
-        if ($claimed === null) { return $this->journal->get($key); }
-        try { $snapshot = $this->exchange->submit(self::payload($claimed)); }
-        catch (Throwable) { return $this->journal->uncertain($key, 'submit_transport_uncertain', $this->now()); }
-        if ($snapshot === null) { return $this->journal->uncertain($key, 'submit_response_missing', $this->now()); }
-        try { return $this->journal->observe($key, $snapshot, $this->now()); }
-        catch (Throwable) { return $this->journal->uncertain($key, 'submit_ack_unverified', $this->now()); }
-    }
-
-    /**
-     * Cancellation itself may be uncertain. Never infer cancellation from
-     * timeouts, open-order-list absence, or a failed cancel request.
-     */
-    public function cancel(string $key): array
-    {
-        $row = $this->journal->get($key);
-        if (in_array($row['status'], ['ready', 'waiting_main'], true)) {
-            return $this->journal->transition($key, [$row['status']], 'cancelled', 'local_intent_cancelled', $this->now())
-                ?? $this->journal->get($key);
-        }
-        if (!in_array($row['status'], ['open', 'partially_filled'], true)) { return $row; }
-        $this->authorization->requireWrite($row['intent']);
-        $claimed = $this->journal->transition($key, ['open', 'partially_filled'], 'cancelling', 'exchange_cancel_started', $this->now());
-        if ($claimed === null) { return $this->journal->get($key); }
-        try { $snapshot = $this->exchange->cancel(self::payload($claimed)); }
-        catch (Throwable) { return $this->journal->uncertain($key, 'cancel_transport_uncertain', $this->now()); }
-        if ($snapshot === null) { return $this->journal->uncertain($key, 'cancel_response_missing', $this->now()); }
-        try { return $this->journal->observe($key, $snapshot, $this->now()); }
-        catch (Throwable) { return $this->journal->uncertain($key, 'cancel_ack_unverified', $this->now()); }
-    }
-
-    /** Read-only exchange verification; never retries submit or cancel. */
-    public function reconcile(string $key): array
-    {
-        $row = $this->journal->get($key);
-        if (!in_array($row['status'], ['submitting', 'unknown', 'open', 'partially_filled', 'cancelling', 'cancel_unknown'], true)) {
-            return $row;
-        }
-        try { $snapshot = $this->exchange->find(self::payload($row)); }
-        catch (Throwable) { return $this->journal->uncertain($key, 'lookup_transport_uncertain', $this->now()); }
-        if ($snapshot === null) { return $this->journal->uncertain($key, 'lookup_unverified', $this->now()); }
-        try { return $this->journal->observe($key, $snapshot, $this->now()); }
-        catch (Throwable) { return $this->journal->uncertain($key, 'lookup_snapshot_unverified', $this->now()); }
-    }
-
-    /** Restart-safe recovery never creates an order or retries a cancellation. */
-    public function recover(): array
-    {
-        $states = [];
-        foreach ($this->journal->recoverable() as $key) {
-            $states[$key] = $this->reconcile($key)['status'];
-        }
-        return $states;
+        $m=Journal::market($market);$this->authorize($m);
+        return $this->journal->locked($m,function()use($m,$slot,$nextEvaluation,$consult,$strategy):array {
+            $old=$this->journal->state($m);
+            if ($old!==null && $slot<=(int)$old['slot']) { return ['status'=>'duplicate_or_expired_slot','orders'=>[]]; }
+            if ($slot<0 || $slot>$this->now() || $nextEvaluation<=$this->now()) { return ['status'=>'expired_slot','orders'=>[]]; }
+            $ids=$old['exchange_ids']??[];
+            try {
+                $balances=$this->reconcile($m,$slot,$ids);$ids=[];
+                try { $this->journal->assertNoSharedUncertain($m); }
+                catch (RuntimeException $conflict) {
+                    // This market is already clean. Do not create a second uncertain-write
+                    // marker merely because another market still requires recovery.
+                    $this->mark($m,$slot,'complete',[]);
+                    return ['status'=>'blocked_shared_currency','orders'=>[]];
+                }
+                $rules=$this->exchange->rules($m);
+                if ($this->now()>=$nextEvaluation) {
+                    $this->mark($m,$slot,'complete',[]);return ['status'=>'expired_slot','orders'=>[]];
+                }
+                $signal=$consult($m);
+                $side=$signal['action']??null;
+                if ($side==='hodl') { $side='hold'; }
+                if (!in_array($side,['hold','buy','sell'],true) || ($side!=='hold' && (!is_int($signal['expires_at_ms']??null) || ($signal['eligible']??null)!==true))) {
+                    throw new RuntimeException('Invalid live Server signal.');
+                }
+                $expires=min($nextEvaluation,$signal['expires_at_ms']??$nextEvaluation);
+                if ($side==='hold' || $this->now()>=$expires) {
+                    $this->mark($m,$slot,'complete',[]);return ['status'=>$side==='hold'?'hold':'expired_signal','orders'=>[]];
+                }
+                $candidates=$strategy($m,$signal,$rules,$balances);
+                $free=self::free($balances);$reservedBase='0';$orders=[];$mainPrice=null;
+                [$base]=explode('/',$m['symbol']);
+                foreach (['main','backup'] as $role) {
+                    if (!isset($candidates[$role]) || $this->now()>=$expires) { break; }
+                    $order=Planner::make($m,$rules,$candidates[$role],$side,$role,$nextEvaluation,$free,$this->accounting,$reservedBase);
+                    if ($order===null) { break; }
+                    if ($role==='backup' && ($side==='buy'?D::cmp($order['price'],$mainPrice)>=0:D::cmp($order['price'],$mainPrice)<=0)) { break; }
+                    // Before every submission, write the uncertainty marker and
+                    // recheck scope, expiry and actual spendable funds.
+                    $this->authorize($m);
+                    $this->accounting->assertCurrent($m);
+                    $openNow=$this->exchange->openOrders($m);
+                    if (array_diff($openNow,$ids)!==[]) { throw new RuntimeException('New unrelated order appeared during evaluation.'); }
+                    $walletNow=$this->exchange->balances($m);
+                    if ($role==='main' && $walletNow!==$balances) { throw new RuntimeException('Wallet changed after obtaining the Server signal.'); }
+                    $fresh=self::free($walletNow);
+                    foreach ($free as $currency=>$amount) { $free[$currency]=D::min($amount,$fresh[$currency]??'0'); }
+                    if ($this->now()>=$expires) { break; }
+                    $order=Planner::make($m,$rules,$candidates[$role],$side,$role,$nextEvaluation,$free,$this->accounting,$reservedBase);
+                    if ($order===null) { break; }
+                    if ($role==='backup' && ($side==='buy'?D::cmp($order['price'],$mainPrice)>=0:D::cmp($order['price'],$mainPrice)<=0)) { break; }
+                    $this->mark($m,$slot,'submitting_'.$role,$ids);
+                    $this->accounting->invalidate($m);
+                    $ack=$this->exchange->submit($m,$order);
+                    $id=Normalize::id($ack['id']??null);
+                    if (in_array($id,$ids,true)) { throw new RuntimeException('Duplicate exchange-issued order identity.'); }
+                    $ids[]=$id;$this->mark($m,$slot,'submitting_'.$role,$ids);
+                    $confirmed=$this->exchange->order($m,$id);
+                    if (($confirmed['id']??null)!==$id || ($confirmed['symbol']??null)!==$m['symbol']
+                        || strtolower($confirmed['side']??'')!==$side || ($confirmed['type']??null)!=='LIMIT'
+                        || D::cmp(D::value($confirmed['amount']??null,true),$order['quantity'])!==0
+                        || D::cmp(D::value($confirmed['price']??null,true),$order['price'])!==0) {
+                        throw new RuntimeException('Exchange acknowledgement does not match the intended LIMIT order.');
+                    }
+                    if (!in_array($confirmed['status']??null,['open','partially_filled','filled'],true)) {
+                        if (!$this->terminal($confirmed,$id,$m)) { throw new RuntimeException('Unverified exchange acceptance.'); }
+                        break;
+                    }
+                    $orders[]=['exchange_order_id'=>$id,'role'=>$role,'status'=>$confirmed['status']]+$order;
+                    $free[$order['reserve_currency']]=D::sub($free[$order['reserve_currency']],$order['reserve_amount']);
+                    if ($order['reserve_currency']===$base) { $reservedBase=D::add($reservedBase,$order['reserve_amount']); }
+                    $mainPrice??=$order['price'];
+                    // Main acceptance, not complete fill, is the Backup prerequisite.
+                }
+                $this->mark($m,$slot,$ids===[]?'complete':'awaiting_evaluation',$ids);
+                return ['status'=>$orders===[]?'no_order':'submitted','orders'=>$orders];
+            } catch (Throwable $error) {
+                $state=$this->journal->state($m);
+                // A failure before a new cycle marker leaves the previous marker intact.
+                if ($state!==null && (int)$state['slot']===$slot) {
+                    $this->mark($m,$slot,'uncertain',$state['exchange_ids']);
+                }
+                throw $error;
+            }
+        });
     }
 }
