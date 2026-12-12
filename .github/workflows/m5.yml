@@ -28,3 +28,19 @@ jobs:
           for f in m5/*.php m3/Accounting.php tests/m5.php; do php -l "$f" || exit 1; done
       - name: Offline M5.2 acceptance
         run: composer test:m5
+
+  open-pr:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/feature/m5-2-ccxt-execution'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Open exact M5.2 pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh pr create --repo Trademinator/client \
+            --base main --head feature/m5-2-ccxt-execution \
+            --title "M5.2 (Client): CCXT-only execution and market reconciliation" \
+            --body "Implements approved 5.2A-M: CCXT-only LIMIT adapters, exchange-issued IDs, market cancellation and reconciliation before signal, Main/Backup sequencing, highest fee and balance/precision gates, M3 Comptability integration and independent qualification. M5.2 passed 61 offline assertions and M4 regressions; no private exchange requests or real orders. Tortulio lacks ctype; the separate M3 transfer-labels failure reproduces on unmodified main. No daemon/live activation. Exchange qualification, production worker/strategy and complete M3 preparation wiring remain prerequisites. See docs/M5.2.md."
