@@ -1,0 +1,20 @@
+name: Open M5.2.9 PR
+on:
+  push:
+    branches:
+      - fix/m5-2-9-reconciliation-qualification
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  open-pr:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Open exact M5.2.9 pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh pr create --repo Trademinator/client \
+            --base main --head fix/m5-2-9-reconciliation-qualification \
+            --title "M5.2.9: CCXT Bitso account history and isolated financial qualification" \
+            --body "Reuses the existing CCXT-backed M3 account-wide Bitso reader. Adds a read-only diagnostic using a consistent disposable SQLite copy, stored cost basis and actual M3 replay. New pricing, transfer matching and live qualification remain pending. 138 M5 checks, 52 Bitso account-history checks, 29 historical-order checks, 53 M4 checks and PHP lint passed. Bitso transfer-review assertion fails identically on unmodified main. No Server change, production ledger write or real order."
