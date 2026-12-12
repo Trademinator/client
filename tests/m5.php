@@ -8,7 +8,7 @@ use Trademinator\Client\M1\{Database,Ledger,Backup};
 use Trademinator\Client\M3\{Accounting,Reconciler};
 use Trademinator\Client\M4\Decimal as D;
 use Trademinator\Client\M5\{Authorization,Qualification,Journal,Execution,ExchangePort,AccountingPort,
-    Comptability,Rules,Planner,CcxtExchange,ServerSignal,ReadOnlyQualification,ExchangeInformation,ExchangeInformationUnavailable};
+    Comptability,Rules,Planner,CcxtExchange,ServerSignal,ReadOnlyQualification,ExchangeInformation,ExchangeInformationUnavailable,MarketRulesUnavailable};
 
 $checks=0;
 function ok(bool $value,string $label):void {
@@ -209,9 +209,9 @@ try {
     $ccxt=new class {
         public string $id='bitso';public int $precisionMode=\ccxt\TICK_SIZE;
         public array $has=['createOrder'=>true,'cancelOrder'=>true,'fetchOpenOrders'=>true,'fetchOrder'=>true,'fetchMyTrades'=>true,'fetchBalance'=>true,'fetchTradingFees'=>true];
-        public array $fees=['trading'=>['feeSide'=>'quote','percentage'=>true]],$calls=[];
+        public array $fees=['trading'=>['feeSide'=>'quote','percentage'=>true]],$calls=[],$marketOverrides=[];
         public function load_markets(bool $reload=false):array {return [];}
-        public function market(string $symbol):array {return ['symbol'=>$symbol,'spot'=>true,'active'=>true,
+        public function market(string $symbol):array {return $this->marketOverrides[$symbol]??['symbol'=>$symbol,'spot'=>true,'active'=>true,
             'precision'=>['price'=>'0.01','amount'=>'0.1'],'limits'=>['amount'=>['min'=>'0.1'],'cost'=>['min'=>'10']]];}
         public function fetch_trading_fees():array{return ['XRP/USD'=>['maker'=>'0.03','taker'=>'0.02']];}
         public function feature_value(...$args):bool{return false;}
@@ -296,6 +296,86 @@ try {
     ok($transportInfo->fees('ndax','BTC/CAD')['maker']==='0.004'&&$calls===[['','exchanges',null,[]]],'Server fallback requests only the authenticated exchanges GET resource');
     putenv('M5_INFO_FIXTURE_KEY');
 
+    // M5.2.7: captured live NDAX metadata (public CCXT 4.5.57).
+    $captured=json_decode(file_get_contents(__DIR__.'/fixtures/m5-ndax-market-rules.json'),true,512,JSON_THROW_ON_ERROR);
+    $ndaxMarkets=array_column($captured['markets'],null,'symbol');
+    $expected=[
+        'BTC/CAD'=>['0.01','0.00000001','0.00001','25000'],
+        'ETH/CAD'=>['0.01','0.000001','0.0001','0.001'],
+        'XRP/CAD'=>['0.0001','0.001','0.1','0.001'],
+        'DOGE/CAD'=>['0.00001','0.01','1','0.001'],
+    ];
+    foreach ($ndaxMarkets as $symbol=>$definition) {
+        $normalized=Rules::inspect($definition,\ccxt\TICK_SIZE);
+        ok([$normalized['tick_size'],$normalized['amount_step'],$normalized['minimum_amount'],$normalized['minimum_price']]===$expected[$symbol],
+            $symbol.' padded CCXT market limits normalize without rounding');
+        ok($normalized['minimum_amount_status']==='published'&&$normalized['minimum_cost']===null
+            &&$normalized['minimum_cost_status']==='unknown'&&$normalized['missing_minimums']===['minimum_cost'],
+            $symbol.' preserves unknown minimum notional separately from known quantity');
+        refuses(fn()=>Rules::minimum($normalized,'100000'),$symbol.' unresolved rule cannot size an order');
+    }
+    $btc=$ndaxMarkets['BTC/CAD'];
+    $btc['limits']['cost']['min']='0.0000000000000000000000000000';
+    $feeFixture=['maker'=>'0.002','taker'=>'0.0025','percentage'=>true,'feeSide'=>'quote'];
+    $quantityOnly=Rules::from($btc,\ccxt\TICK_SIZE,$feeFixture);
+    ok($quantityOnly['minimum_model']==='quantity'&&$quantityOnly['minimum_cost_status']==='explicit_zero'
+        &&D::cmp(Rules::minimum($quantityOnly,'100000'),'0.00001')===0,
+        'explicit zero notional permits quantity-only sizing, unlike unknown notional');
+    ok(Rules::valid($quantityOnly,'buy','100000','0.00001')
+        &&!Rules::valid($quantityOnly,'buy','100000','0.00000999')
+        &&!Rules::valid($quantityOnly,'buy','24999.99','0.00001'),
+        'known minimum quantity, precision and minimum price are enforced');
+    $btc['limits']['amount']['min']='0';
+    $btc['limits']['cost']['min']='5.0000000000000000000000000000';
+    $costOnly=Rules::from($btc,\ccxt\TICK_SIZE,$feeFixture);
+    ok($costOnly['minimum_model']==='notional'&&D::cmp(Rules::minimum($costOnly,'100000'),'0.00005')===0,
+        'explicit zero quantity minimum uses amount increment and positive notional');
+    $btc['limits']['amount']['min']='0.0001';
+    $both=Rules::from($btc,\ccxt\TICK_SIZE,$feeFixture);
+    ok($both['minimum_model']==='quantity_and_notional'&&D::cmp(Rules::minimum($both,'100000'),'0.0001')===0,
+        'when both restrictions exist sizing respects the stricter minimum');
+    $btc['limits']['amount']['min']=null;
+    refuses(fn()=>Rules::from($btc,\ccxt\TICK_SIZE,$feeFixture),'unknown quantity minimum is not inferred from known cost');
+    $btc['limits']['amount']['min']='0';
+    $btc['limits']['cost']['min']='0';
+    $incrementOnly=Rules::from($btc,\ccxt\TICK_SIZE,$feeFixture);
+    ok($incrementOnly['minimum_model']==='increment_only'&&D::cmp(Rules::minimum($incrementOnly,'100000'),'0.00000001')===0,
+        'explicit zero minimums preserve the nonzero quantity increment');
+
+    // Keep the M1 internal strict type/scale invariant; normalize only the external boundary.
+    $number=\Trademinator\Client\M3\Numbers::class;
+    ok($number::decimal('0.1234567890123456789012340000')==='0.123456789012345678901234',
+        '24 significant fractional places with extra zeros preserved exactly');
+    ok($number::decimal('0.0000000000000000000000000000')==='0'
+        &&$number::decimal('1.0000000000000000000000000000e-8')==='0.00000001',
+        'all-zero and scientific notation padding normalize exactly');
+    refuses(fn()=>$number::decimal('0.0000000000000000000000001000'),'25 significant fractional places still rejected');
+    refuses(fn()=>$number::decimal('1.0.0000000000000000000000000000'),'malformed decimal is not repaired');
+    refuses(fn()=>$number::decimal('-0.0000000000000000000000000000'),'negative padded value remains invalid');
+    refuses(fn()=>Ledger::decimal('0.0100000000000000000000000000'),'internal Ledger decimal scale contract unchanged');
+
+    // The actual adapter emits normalized limits and the successful fee fallback
+    // in the warning without converting unknown minimum notional to zero.
+    $ndax->marketOverrides=$ndaxMarkets;
+    $published['exchanges'][0]['fees']['published_maker_ceiling']='0.002';
+    $seconds+=301;
+    $diagnostic=new CcxtExchange($ndax,$cad,$ndaxAuth,$ndaxQual,$info,$warn,$feeClock);
+    try {
+        $diagnostic->rules($cad);
+        ok(false,'NDAX unknown minimum must block new orders');
+    } catch (ExchangeInformationUnavailable $e) {
+        $context=$e->context;
+        ok($context['reason']==='market_rules_incomplete'&&$context['missing_minimums']===['minimum_cost']
+            &&$context['market_rules']['minimum_amount']==='0.00001'
+            &&$context['market_rules']['minimum_cost']===null
+            &&$context['market_rules']['highest_fee']==='0.0025'
+            &&$context['market_rules']['fee_source']==='server_published_fallback',
+            'NDAX diagnostic exposes successful fee fallback and exact remaining limitation');
+    }
+    $writesBefore=count($ndax->calls);
+    refuses(fn()=>$diagnostic->submit($cad,['side'=>'buy','price'=>'100000','quantity'=>'0.00001','time_in_force'=>'GTC']),
+        'unresolved NDAX minimum prevents submission even when authorized fixture is qualified');
+    ok(count($ndax->calls)===$writesBefore,'blocked metadata never sends an exchange order');
     foreach (['bitso','kraken','ndax','binance','cryptocom'] as $exchange) {
         $class='\\ccxt\\'.$exchange;$instance=new $class();
         ok(($instance->features['spot']['createOrder']['timeInForce']['GTD']??false)!==true,

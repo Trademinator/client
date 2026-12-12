@@ -29,6 +29,12 @@ final class Numbers
             $value = $point <= 0 ? '0.'.str_repeat('0', -$point).$digits
                 : ($point >= strlen($digits) ? $digits.str_repeat('0', $point - strlen($digits)) : substr($digits, 0, $point).'.'.substr($digits, $point));
         }
+        // CCXT can pad values beyond the ledger scale (e.g. NDAX's
+        // 28-place strings). Remove ONLY insignificant fractional zeros
+        // after syntactic validation; never truncate significant precision.
+        if (is_string($value) && preg_match('/^\d+\.\d+$/D', $value)) {
+            $value = rtrim(rtrim($value, '0'), '.');
+        }
         return Ledger::decimal($value);
     }
     public static function iso(int $ms): string

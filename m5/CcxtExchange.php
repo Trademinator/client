@@ -64,13 +64,15 @@ final class CcxtExchange implements ExchangePort
     }
 
     /** Safe structured diagnostic; never log raw CCXT or HTTP response messages. */
-    private function block(array $m,string $reason,string $ccxtReason,string $serverReason):never
+    private function block(array $m,string $reason,string $ccxtReason,string $serverReason,array $details=[]):never
     {
         $this->cache=[];
         $this->retryAt=($this->clock)()+self::RETRY_SECONDS;
         $this->blocked=$m+['reason'=>$reason,'ccxt_reason'=>$ccxtReason,'server_reason'=>$serverReason,
             'retry_after_seconds'=>self::RETRY_SECONDS,
-            'action'=>'Check CCXT capabilities/credentials and the Server /api/v1/client/exchanges endpoint; review config/exchange_fees.php.'];
+            'action'=>in_array($reason,['market_rules_incomplete','market_metadata_missing'],true)
+                ?'Check CCXT market precision and limits; obtain authoritative evidence for missing restrictions. Do not substitute zero.'
+                :'Check CCXT capabilities/credentials and the Server /api/v1/client/exchanges endpoint; review config/exchange_fees.php.']+$details;
         $error=new ExchangeInformationUnavailable($this->blocked);
         try {
             if ($this->warning!==null) {
@@ -171,6 +173,9 @@ final class CcxtExchange implements ExchangePort
         [$definition,$fees,$source]=$this->feeEvidence($m,$definition,$this->ccxt->fees['trading']??[]);
         try {
             $rules=Rules::from($definition,$this->ccxt->precisionMode,$fees);
+        } catch (MarketRulesUnavailable $error) {
+            $this->block($m,'market_rules_incomplete',$error->getMessage(),'server_does_not_supply_market_limits_or_precision',
+                ['market_rules'=>$error->rules+['fee_source'=>$source],'missing_minimums'=>$error->missing]);
         } catch (Throwable $error) {
             $this->block($m,'market_rules_incomplete',EventRecord::safeText($error->getMessage()),'server_does_not_supply_market_limits_or_precision');
         }

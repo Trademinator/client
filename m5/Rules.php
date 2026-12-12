@@ -11,33 +11,60 @@ final class Rules
 {
     public static function from(array $market,int $mode,array $fees): array
     {
+        $r=self::inspect($market,$mode)+self::feeRules($market,$fees);
+        if ($r['missing_minimums']!==[]) { throw new MarketRulesUnavailable($r,$r['missing_minimums']); }
+        return $r;
+    }
+
+    /** Normalize available evidence even when a market cannot yet be traded. */
+    public static function inspect(array $market,int $mode):array
+    {
         if (($market['spot']??false)!==true || ($market['active']??null)!==true) {
             throw new RuntimeException('An explicitly active spot market is required.');
         }
-        $step=static function(mixed $v)use($mode):string {
-            if ($mode===\ccxt\TICK_SIZE) { return D::value(Numbers::decimal($v),true); }
+        $step=static function(mixed $v,string $field)use($mode):string {
+            if ($mode===\ccxt\TICK_SIZE && $v!==null) {
+                try { return D::value(Numbers::decimal($v),true); }
+                catch (\Throwable $error) { throw new RuntimeException('Invalid CCXT precision: '.$field,0,$error); }
+            }
             if ($mode===\ccxt\DECIMAL_PLACES && is_int($v) && $v>=0 && $v<=24) {
                 return $v===0?'1':'0.'.str_repeat('0',$v-1).'1';
             }
-            throw new RuntimeException('Unsupported or missing CCXT precision.');
+            throw new RuntimeException('Unsupported or missing CCXT precision: '.$field);
         };
-        $r=['tick_size'=>$step($market['precision']['price']??null),
-            'amount_step'=>$step($market['precision']['amount']??null)];
-        // An explicit zero is valid; absent minimum evidence is not zero.
+        $r=['tick_size'=>$step($market['precision']['price']??null,'price'),
+            'amount_step'=>$step($market['precision']['amount']??null,'amount'),
+            'missing_minimums'=>[]];
         foreach (['minimum_amount'=>['amount','min'],'minimum_cost'=>['cost','min'],
             'maximum_amount'=>['amount','max'],'maximum_cost'=>['cost','max'],
             'minimum_price'=>['price','min'],'maximum_price'=>['price','max']] as $field=>[$kind,$bound]) {
             $v=$market['limits'][$kind][$bound]??null;
+            $required=in_array($field,['minimum_amount','minimum_cost'],true);
             if ($v===null) {
-                if (in_array($field,['minimum_amount','minimum_cost'],true)) {
-                    throw new RuntimeException('Missing CCXT minimum: '.$field);
+                if ($required) {
+                    $r[$field]=null;$r[$field.'_status']='unknown';
+                    $r['missing_minimums'][]=$field;
                 }
                 continue;
             }
-            $r[$field]=Numbers::decimal($v);
+            try { $r[$field]=Numbers::decimal($v); }
+            catch (\Throwable $error) { throw new RuntimeException('Invalid CCXT market limit: '.$field,0,$error); }
+            if ($required) { $r[$field.'_status']=D::cmp($r[$field],'0')===0?'explicit_zero':'published'; }
         }
-        $r['minimum_amount']=D::max($r['amount_step'],$r['minimum_amount']);
-        return $r+self::feeRules($market,$fees);
+        if ($r['minimum_amount']!==null) {
+            $r['reported_minimum_amount']=$r['minimum_amount'];
+            $r['minimum_amount']=D::max($r['amount_step'],$r['minimum_amount']);
+        }
+        // A zero minimum is explicit evidence; a null minimum is never
+        // inferred from the presence of a different, positive restriction.
+        $r['minimum_model']=match(true) {
+            $r['missing_minimums']!==[]=>'unresolved',
+            $r['minimum_amount_status']==='published' && $r['minimum_cost_status']==='published'=>'quantity_and_notional',
+            $r['minimum_amount_status']==='published'=>'quantity',
+            $r['minimum_cost_status']==='published'=>'notional',
+            default=>'increment_only',
+        };
+        return $r;
     }
 
     public static function rate(mixed $value): string
@@ -87,6 +114,9 @@ final class Rules
     }
     public static function minimum(array $r,string $price): string
     {
+        if (!isset($r['minimum_amount'],$r['minimum_cost']) || ($r['missing_minimums']??[])!==[]) {
+            throw new RuntimeException('Cannot size an order with unresolved exchange minimums.');
+        }
         // Compute with 48 places, then verify actual notional to avoid division truncation.
         $minimum=D::step(D::max($r['minimum_amount'],D::div($r['minimum_cost'],$price)),$r['amount_step'],true);
         if (bccomp(bcmul($minimum,$price,48),$r['minimum_cost'],48)<0) { $minimum=D::add($minimum,$r['amount_step']); }

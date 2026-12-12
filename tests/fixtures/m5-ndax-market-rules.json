@@ -1,0 +1,98 @@
+{
+  "source": "Public CCXT 4.5.57 load_markets() / market() captured 2026-12-12; no authentication or order requests.",
+  "precision_mode": 4,
+  "markets": [
+    {
+      "symbol": "BTC/CAD",
+      "spot": true,
+      "active": true,
+      "precision": {
+        "amount": "0.0000000100000000000000000000",
+        "price": "0.0100000000000000000000000000"
+      },
+      "limits": {
+        "amount": {
+          "min": "0.0000100000000000000000000000",
+          "max": null
+        },
+        "price": {
+          "min": "25000.000000000000000000000000",
+          "max": null
+        },
+        "cost": {
+          "min": null,
+          "max": null
+        }
+      }
+    },
+    {
+      "symbol": "ETH/CAD",
+      "spot": true,
+      "active": true,
+      "precision": {
+        "amount": "0.0000010000000000000000000000",
+        "price": "0.0100000000000000000000000000"
+      },
+      "limits": {
+        "amount": {
+          "min": "0.0001000000000000000000000000",
+          "max": null
+        },
+        "price": {
+          "min": "0.0010000000000000000000000000",
+          "max": null
+        },
+        "cost": {
+          "min": null,
+          "max": null
+        }
+      }
+    },
+    {
+      "symbol": "XRP/CAD",
+      "spot": true,
+      "active": true,
+      "precision": {
+        "amount": "0.0010000000000000000000000000",
+        "price": "0.0001000000000000000000000000"
+      },
+      "limits": {
+        "amount": {
+          "min": "0.1000000000000000000000000000",
+          "max": null
+        },
+        "price": {
+          "min": "0.0010000000000000000000000000",
+          "max": null
+        },
+        "cost": {
+          "min": null,
+          "max": null
+        }
+      }
+    },
+    {
+      "symbol": "DOGE/CAD",
+      "spot": true,
+      "active": true,
+      "precision": {
+        "amount": "0.0100000000000000000000000000",
+        "price": "0.0000100000000000000000000000"
+      },
+      "limits": {
+        "amount": {
+          "min": "1.0000000000000000000000000000",
+          "max": null
+        },
+        "price": {
+          "min": "0.0010000000000000000000000000",
+          "max": null
+        },
+        "cost": {
+          "min": null,
+          "max": null
+        }
+      }
+    }
+  ]
+}
