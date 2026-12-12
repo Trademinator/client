@@ -20,7 +20,7 @@ final class Planner
         $currency=$side==='buy'?$quote:$base;$unit=Rules::reserveUnit($r,$side,$price);
         $available=D::value($free[$currency]??'0');
         $maximum=D::div($available,$unit);
-        $minimum=Rules::minimum($r,$price);
+        $minimum=Rules::minimum($r,$price,$side);
         if ($side==='buy') {
             $risk=D::value($candidate['risk_factor']??null,true);
             $count=$candidate['quote_markets']??null;

@@ -513,6 +513,63 @@ try {
     refuses(fn()=>$bitsoInfo->fees('bitso','XRP/USD'),'future reviewed fee convention is rejected');
     $bitsoPublished['exchanges'][0]=$bitsoFixture['server_entry'];$seconds+=301;
 
+    // M5.2.10: documented Crypto.com USD spot limit-order minimums.
+    $cryptoFixture=json_decode(file_get_contents(__DIR__.'/fixtures/m5-cryptocom-market-rules.json'),true,512,JSON_THROW_ON_ERROR);
+    $cryptoMarkets=array_column($cryptoFixture['markets'],null,'symbol');
+    $cryptoFees=['maker'=>'0.0025','taker'=>'0.005','percentage'=>true,'feeSide'=>'quote'];
+    $asks=['BTC/USD'=>'50000','ETH/USD'=>'2000','XRP/USD'=>'0.8'];
+    foreach ($cryptoMarkets as $symbol=>$definition) {
+        $r=Rules::cryptoComUsd($definition,\ccxt\TICK_SIZE,$cryptoFees,$asks[$symbol]);
+        ok($r['minimum_amount']===$definition['precision']['amount']&&$r['minimum_cost']==='1'
+            &&$r['minimum_cost_status']==='documented_usd_notional'&&$r['minimum_amount_status']==='documented_quantity_tick'
+            &&$r['missing_minimums']===[]&&$r['minimum_policy_source']===$cryptoFixture['policy_source'],
+            $symbol.' documented USD minimum and quantity tick replace unknown CCXT minimums');
+    }
+    $r=Rules::cryptoComUsd($cryptoMarkets['ETH/USD'],\ccxt\TICK_SIZE,$cryptoFees,'2000');
+    ok(D::cmp(Rules::minimum($r,'3000','buy'),'0.0005')===0
+        &&D::cmp(Rules::minimum($r,'3000','sell'),'0.0004')===0
+        &&D::cmp(Rules::minimum($r,'1000','buy'),'0.001')===0,
+        'Crypto.com buy minimum uses the lower of limit and ask; sell uses limit, rounded up');
+    ok(!Rules::valid($r,'buy','3000','0.0004')&&Rules::valid($r,'sell','3000','0.0004')
+        &&Rules::valid($r,'buy','3000','0.0005'),'effective-price minimum is enforced in order validation');
+    refuses(fn()=>Rules::minimum($r,'3000'),'Crypto.com requires explicit order side for minimum calculation');
+    $higher=$cryptoMarkets['ETH/USD'];$higher['limits']['cost']['min']='2';$higher['limits']['amount']['min']='0.002';
+    $strict=Rules::cryptoComUsd($higher,\ccxt\TICK_SIZE,$cryptoFees,'2000');
+    ok($strict['minimum_cost']==='2'&&$strict['minimum_amount']==='0.002'
+        &&D::cmp(Rules::minimum($strict,'3000','buy'),'0.002')===0,'stricter CCXT minimums are retained');
+    $other=$cryptoMarkets['ETH/USD'];$other['symbol']='ETH/BTC';
+    refuses(fn()=>Rules::cryptoComUsd($other,\ccxt\TICK_SIZE,$cryptoFees,'0.03'),'non-USD Crypto.com pair requires verified quote index conversion');
+    $inactive=$cryptoMarkets['ETH/USD'];$inactive['active']=false;
+    refuses(fn()=>Rules::cryptoComUsd($inactive,\ccxt\TICK_SIZE,$cryptoFees,'2000'),'documented policy does not override inactive market');
+    $zero=$cryptoMarkets['ETH/USD'];$zero['precision']['amount']='0';
+    refuses(fn()=>Rules::cryptoComUsd($zero,\ccxt\TICK_SIZE,$cryptoFees,'2000'),'documented policy cannot invent missing quantity precision');
+
+    $crypto=clone $ccxt;$crypto->id='cryptocom';$crypto->marketOverrides=$cryptoMarkets;
+    $crypto->accountFees=['ETH/USD'=>$cryptoFees];$crypto->fees=['trading'=>[]];
+    $crypto->book=['symbol'=>'ETH/USD','bids'=>[['1999','1']],'asks'=>[['2000','1']]];
+    $cm=['account_id'=>'crypto-fixture','exchange'=>'cryptocom','symbol'=>'ETH/USD'];
+    [$ca,$cq]=approved([$cm]);
+    $adapterCrypto=new CcxtExchange($crypto,$cm,$ca,$cq,warning:$warn,clock:$feeClock);
+    $before=count($crypto->bookRequests);
+    $one=$adapterCrypto->rules($cm);
+    ok($one['best_ask']==='2000'&&count($crypto->bookRequests)===$before+1,'Crypto.com obtains fresh best ask for initial market rules');
+    $crypto->book=['symbol'=>'ETH/USD','bids'=>[['999','1']],'asks'=>[['1000','1']]];
+    $two=$adapterCrypto->rules($cm);
+    ok($two['best_ask']==='1000'&&count($crypto->bookRequests)===$before+2,
+        'Crypto.com cached metadata never caches effective price');
+    $writes=count($crypto->calls);
+    refuses(fn()=>$adapterCrypto->submit($cm,['side'=>'buy','price'=>'3000','quantity'=>'0.0005','time_in_force'=>'GTC']),
+        'fresh lower ask blocks a formerly valid buy before exchange submission');
+    ok(count($crypto->calls)===$writes&&count($crypto->bookRequests)===$before+3,
+        'submission independently refreshes ask and sends no invalid order');
+    $crypto->book=['symbol'=>'ETH/USD','bids'=>[['1','1']],'asks'=>[]];
+    refuses(fn()=>$adapterCrypto->rules($cm),'missing ask cannot use cached quote or permit sizing');
+    $wrong=clone $crypto;$wrong->marketOverrides['ETH/BTC']=$other;
+    $wrong->accountFees=['ETH/BTC'=>$cryptoFees];
+    $cross=array_replace($cm,['symbol'=>'ETH/BTC']);
+    refuses(fn()=>(new CcxtExchange($wrong,$cross,warning:$warn,clock:$feeClock))->rules($cross),
+        'non-USD spot market is blocked even when an account fee is available');
+
     foreach (['bitso','kraken','ndax','binance','cryptocom'] as $exchange) {
         $class='\\ccxt\\'.$exchange;$instance=new $class();
         ok(($instance->features['spot']['createOrder']['timeInForce']['GTD']??false)!==true,

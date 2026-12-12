@@ -70,6 +70,43 @@ final class Rules
         return $r;
     }
 
+    /** Reviewed Crypto.com Exchange spot LIMIT rule; USD quote only.
+     * https://help.crypto.com/en/articles/10511090-crypto-com-exchange-minimum-order-size-faq
+     * Reviewed 2026-12-12. Other quote currencies require an index conversion.
+     */
+    public static function cryptoComUsd(array $market,int $mode,array $fees,string $bestAsk):array
+    {
+        if (!is_string($market['symbol']??null) || !preg_match('/^[A-Z0-9._-]{1,32}\/USD$/D',$market['symbol'])) {
+            throw new RuntimeException('Crypto.com non-USD quote requires verified minimum-notional conversion.');
+        }
+        $r=self::inspect($market,$mode)+self::feeRules($market,$fees);
+        // The documented formula uses the quantity tick and USD 1. Retain
+        // every stricter positive CCXT bound if the venue later publishes it.
+        $r['minimum_amount']=D::max($r['amount_step'],$r['minimum_amount']??'0');
+        if (($r['reported_minimum_amount']??null)===null || D::cmp($r['reported_minimum_amount'],$r['amount_step'])<0) {
+            $r['minimum_amount_status']='documented_quantity_tick';
+        }
+        if ($r['minimum_cost']===null || D::cmp($r['minimum_cost'],'1')<0) {
+            $r['minimum_cost']='1';
+            $r['minimum_cost_status']='documented_usd_notional';
+        }
+        $r['missing_minimums']=[];
+        $r['minimum_model']='quantity_and_notional';
+        $r['minimum_price_basis']='limit_or_best_ask_buy';
+        $r['minimum_policy_source']='https://help.crypto.com/en/articles/10511090-crypto-com-exchange-minimum-order-size-faq';
+        $r['minimum_policy_reviewed_at']='2026-12-12';
+        return self::refreshBestAsk($r,$bestAsk);
+    }
+
+    public static function refreshBestAsk(array $r,string $bestAsk):array
+    {
+        if (($r['minimum_price_basis']??null)!=='limit_or_best_ask_buy') {
+            throw new RuntimeException('Best ask is not part of this minimum-order rule.');
+        }
+        $r['best_ask']=D::value($bestAsk,true);
+        return $r;
+    }
+
     public static function rate(mixed $value): string
     {
         // Negative rebates never reduce the conservative fee bound.
@@ -115,22 +152,28 @@ final class Rules
         $rounded=bcadd($exact,'0',24);
         return bccomp($exact,$rounded,48)>0?bcadd($rounded,'0.000000000000000000000001',24):$rounded;
     }
-    public static function minimum(array $r,string $price): string
+    public static function minimum(array $r,string $price,?string $side=null): string
     {
         if (!isset($r['minimum_amount'],$r['minimum_cost']) || ($r['missing_minimums']??[])!==[]) {
             throw new RuntimeException('Cannot size an order with unresolved exchange minimums.');
         }
-        // Compute with 48 places, then verify actual notional to avoid division truncation.
+        if (($r['minimum_price_basis']??null)==='limit_or_best_ask_buy') {
+            if (!in_array($side,['buy','sell'],true)) {
+                throw new RuntimeException('Crypto.com minimum calculation requires an explicit order side.');
+            }
+            if ($side==='buy') { $price=D::min($price,D::value($r['best_ask']??null,true)); }
+        }
+        // Verify actual notional at 48 places to avoid division truncation.
         $minimum=D::step(D::max($r['minimum_amount'],D::div($r['minimum_cost'],$price)),$r['amount_step'],true);
         if (bccomp(bcmul($minimum,$price,48),$r['minimum_cost'],48)<0) { $minimum=D::add($minimum,$r['amount_step']); }
         return $minimum;
     }
     public static function valid(array $r,string $side,string $price,string $quantity): bool
     {
-        if (D::cmp($price,'0')<=0 || D::cmp($quantity,'0')<=0
+        if (!in_array($side,['buy','sell'],true) || D::cmp($price,'0')<=0 || D::cmp($quantity,'0')<=0
             || D::cmp($price,D::step($price,$r['tick_size']))!==0
             || D::cmp($quantity,D::step($quantity,$r['amount_step']))!==0
-            || D::cmp($quantity,self::minimum($r,$price))<0) { return false; }
+            || D::cmp($quantity,self::minimum($r,$price,$side))<0) { return false; }
         foreach (['maximum_amount'=>$quantity,'maximum_cost'=>bcmul($price,$quantity,48),'maximum_price'=>$price,'minimum_price'=>$price] as $k=>$value) {
             if (isset($r[$k]) && ($k==='minimum_price'?bccomp($value,$r[$k],48)<0:bccomp($value,$r[$k],48)>0)) { return false; }
         }

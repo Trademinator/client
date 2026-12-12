@@ -1,0 +1,75 @@
+{
+  "source": "CCXT 4.5.57 public market metadata, captured 2026-12-12; market minimum model documented by Crypto.com Exchange Minimum Order Size FAQ.",
+  "policy_source": "https://help.crypto.com/en/articles/10511090-crypto-com-exchange-minimum-order-size-faq",
+  "markets": [
+    {
+      "symbol": "BTC/USD",
+      "active": true,
+      "spot": true,
+      "precision": {
+        "price": "0.01",
+        "amount": "0.00001"
+      },
+      "limits": {
+        "amount": {
+          "min": null,
+          "max": null
+        },
+        "price": {
+          "min": null,
+          "max": null
+        },
+        "cost": {
+          "min": null,
+          "max": null
+        }
+      }
+    },
+    {
+      "symbol": "ETH/USD",
+      "active": true,
+      "spot": true,
+      "precision": {
+        "price": "0.01",
+        "amount": "0.0001"
+      },
+      "limits": {
+        "amount": {
+          "min": null,
+          "max": null
+        },
+        "price": {
+          "min": null,
+          "max": null
+        },
+        "cost": {
+          "min": null,
+          "max": null
+        }
+      }
+    },
+    {
+      "symbol": "XRP/USD",
+      "active": true,
+      "spot": true,
+      "precision": {
+        "price": "0.0001",
+        "amount": "0.1"
+      },
+      "limits": {
+        "amount": {
+          "min": null,
+          "max": null
+        },
+        "price": {
+          "min": null,
+          "max": null
+        },
+        "cost": {
+          "min": null,
+          "max": null
+        }
+      }
+    }
+  ]
+}

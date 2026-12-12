@@ -157,6 +157,12 @@ final class Execution
                     $fresh=self::free($walletNow);
                     foreach ($free as $currency=>$amount) { $free[$currency]=D::min($amount,$fresh[$currency]??'0'); }
                     if ($this->now()>=$expires) { break; }
+                    if (($rules['minimum_price_basis']??null)==='limit_or_best_ask_buy') {
+                        // Re-plan against fresh effective-price evidence; submission
+                        // independently rechecks it again before the write.
+                        $rules=$this->exchange->rules($m);
+                        if ($this->now()>=$expires) { break; }
+                    }
                     $order=Planner::make($m,$rules,$candidates[$role],$side,$role,$nextEvaluation,$free,$this->accounting,$reservedBase);
                     if ($order===null) { break; }
                     if ($role==='backup' && ($side==='buy'?D::cmp($order['price'],$mainPrice)>=0:D::cmp($order['price'],$mainPrice)<=0)) { break; }
