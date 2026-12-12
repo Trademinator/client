@@ -25,6 +25,16 @@ final class ExchangeInformation
 
     public function validUntil():int { return $this->entries===null?0:$this->until; }
 
+    private static function reviewed(mixed $e,int $now):bool
+    {
+        return is_array($e) && ($e['scope']??null)==='spot' && ($e['percentage']??null)===true
+            && is_string($e['source']??null) && filter_var($e['source'],FILTER_VALIDATE_URL)
+            && parse_url($e['source'],PHP_URL_SCHEME)==='https'
+            && is_string($e['reviewed_at']??null) && preg_match('/^\d{4}-\d{2}-\d{2}$/D',$e['reviewed_at'])
+            && checkdate((int)substr($e['reviewed_at'],5,2),(int)substr($e['reviewed_at'],8,2),(int)substr($e['reviewed_at'],0,4))
+            && $e['reviewed_at']<=gmdate('Y-m-d',$now);
+    }
+
     public function fees(string $exchange,string $symbol):array
     {
         $now=($this->clock)();
@@ -38,37 +48,59 @@ final class ExchangeInformation
             }
             $entries=[];
             foreach ($data['exchanges'] as $entry) {
+                if (!is_array($entry)) { throw new RuntimeException('Invalid Server exchange information entry.'); }
                 $class=$entry['class']??null;
                 if (!is_string($class) || !preg_match('/^[a-z][a-z0-9]{1,40}$/D',$class)
                     || array_key_exists($class,$entries) || !array_key_exists('fees',$entry)) {
                     throw new RuntimeException('Invalid or duplicate Server exchange class.');
                 }
-                $entries[$class]=$entry['fees'];
+                $entries[$class]=$entry;
             }
             $this->entries=$entries;$this->until=$now+300;
         }
-        $fees=$this->entries[$exchange]??null;
-        if (!is_array($fees) || ($fees['scope']??null)!=='spot' || ($fees['percentage']??null)!==true
-            || !is_string($fees['source']??null) || !filter_var($fees['source'],FILTER_VALIDATE_URL)
-            || parse_url($fees['source'],PHP_URL_SCHEME)!=='https'
-            || !is_string($fees['reviewed_at']??null) || !preg_match('/^\d{4}-\d{2}-\d{2}$/D',$fees['reviewed_at'])
-            || !checkdate((int)substr($fees['reviewed_at'],5,2),(int)substr($fees['reviewed_at'],8,2),(int)substr($fees['reviewed_at'],0,4))
-            || $fees['reviewed_at']>gmdate('Y-m-d',$now)) {
-            throw new RuntimeException('No applicable reviewed Server spot fee evidence.');
-        }
-        $out=['percentage'=>true];
-        foreach (['maker','taker'] as $kind) {
-            $value=$fees['published_'.$kind.'_ceiling']??null;
-            if ($value===null) { continue; }
-            if (!is_string($value) || !preg_match('/^0(?:\.\d{1,24})?$/D',$value)) {
-                throw new RuntimeException('Invalid Server fee ceiling.');
+        $entry=$this->entries[$exchange]??[];
+        $fees=$entry['fees']??null;
+        $out=[];
+        if ($fees!==null) {
+            if (!self::reviewed($fees,$now)) { throw new RuntimeException('No applicable reviewed Server spot fee evidence.'); }
+            $out['percentage']=true;
+            foreach (['maker','taker'] as $kind) {
+                $value=$fees['published_'.$kind.'_ceiling']??null;
+                if ($value===null) { continue; }
+                if (!is_string($value) || !preg_match('/^0(?:\.\d{1,24})?$/D',$value)) {
+                    throw new RuntimeException('Invalid Server fee ceiling.');
+                }
+                $out[$kind]=$value;
             }
-            $out[$kind]=$value;
+            if (!isset($out['taker'])) { throw new RuntimeException('Server taker ceiling unavailable.'); }
+            $side=$fees['fee_side']??null;$quotes=$fees['fee_side_quote_currencies']??[];
+            if (in_array($side,['base','quote','get','give'],true) && is_array($quotes)
+                && in_array(explode('/',$symbol)[1]??null,$quotes,true)) { $out['feeSide']=$side; }
         }
-        if (!isset($out['taker'])) { throw new RuntimeException('Server taker ceiling unavailable.'); }
-        $side=$fees['fee_side']??null;$quotes=$fees['fee_side_quote_currencies']??[];
-        if (in_array($side,['base','quote','get','give'],true) && is_array($quotes)
-            && in_array(explode('/',$symbol)[1]??null,$quotes,true)) { $out['feeSide']=$side; }
+
+        // An independent, exact-symbol convention can fill the denomination gap
+        // without manufacturing a maker or taker rate or changing training fees.
+        $convention=$entry['spot_fee_convention']??null;
+        if ($convention!==null) {
+            $symbols=$convention['symbols']??null;
+            $side=$convention['fee_side']??null;
+            $source=$convention['additional_source']??null;
+            if (!self::reviewed($convention,$now) || ($convention['evidence_status']??null)!=='documented_examples'
+                || !is_array($symbols) || !array_is_list($symbols) || $symbols===[]
+                || array_filter($symbols,static fn($s)=>!is_string($s)||!preg_match('/^[A-Z0-9][A-Z0-9._-]{0,31}\/[A-Z0-9][A-Z0-9._-]{0,31}$/D',$s))!==[]
+                || count(array_unique($symbols))!==count($symbols)
+                || !in_array($side,['base','quote','get','give'],true)
+                || !is_string($source) || !filter_var($source,FILTER_VALIDATE_URL) || parse_url($source,PHP_URL_SCHEME)!=='https') {
+                throw new RuntimeException('Invalid Server spot fee convention.');
+            }
+            if (in_array($symbol,$symbols,true)) {
+                if (isset($out['feeSide']) && $out['feeSide']!==$side) { throw new RuntimeException('Conflicting Server fee denominations.'); }
+                $out['percentage']=true;
+                $out['feeSide']=$side;
+                $out['fee_side_evidence']='documented_examples';
+            }
+        }
+        if ($out===[]) { throw new RuntimeException('No applicable reviewed Server spot fee evidence.'); }
         return $out;
     }
 }

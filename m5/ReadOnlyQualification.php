@@ -44,6 +44,7 @@ final class ReadOnlyQualification
         return $m+['read_only_snapshot_verified'=>true,'order_evidence_count'=>count($batch['orders']),
             'trade_evidence_count'=>count($batch['trades']),'open_order_count'=>count($open),
             'buy_gtd'=>$rules['buy_gtd'],'highest_fee'=>$rules['highest_fee'],'fee_source'=>$rules['fee_source']??null,
+            'market_status'=>$rules['market_status']??null,'fee_side_evidence'=>$rules['fee_side_evidence']??null,
             'read_only_stage'=>'requires_operator_review','controlled_live'=>'not_run','live_execution_qualified'=>false];
     }
 }

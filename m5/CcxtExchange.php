@@ -70,7 +70,7 @@ final class CcxtExchange implements ExchangePort
         $this->retryAt=($this->clock)()+self::RETRY_SECONDS;
         $this->blocked=$m+['reason'=>$reason,'ccxt_reason'=>$ccxtReason,'server_reason'=>$serverReason,
             'retry_after_seconds'=>self::RETRY_SECONDS,
-            'action'=>in_array($reason,['market_rules_incomplete','market_metadata_missing'],true)
+            'action'=>in_array($reason,['market_rules_incomplete','market_metadata_missing','market_availability_unverified'],true)
                 ?'Check CCXT market precision and limits; obtain authoritative evidence for missing restrictions. Do not substitute zero.'
                 :'Check CCXT capabilities/credentials and the Server /api/v1/client/exchanges endpoint; review config/exchange_fees.php.']+$details;
         $error=new ExchangeInformationUnavailable($this->blocked);
@@ -144,13 +144,49 @@ final class CcxtExchange implements ExchangePort
             if (!isset($coverage['maker'],$coverage['taker'])) { throw new RuntimeException('Missing published maker or taker bound.'); }
             $fees=self::mergeRates($coverage,$definition,$static);
             $fees['percentage']=$percentage??$published['percentage'];
+            if ($side!==null && isset($published['feeSide']) && $side!==$published['feeSide']) {
+                throw new RuntimeException('Conflicting CCXT and Server fee denominations.');
+            }
             $fees['feeSide']=$side??$published['feeSide']??null;
+            if ($side===null && isset($published['fee_side_evidence'])) {
+                $fees['fee_side_evidence']=$published['fee_side_evidence'];
+            }
             Rules::feeRules($metadata,$fees);
             return [$metadata,$fees,'server_published_fallback'];
         } catch (Throwable $error) {
             $serverReason=$error instanceof ServerRequestFailed?'http_'.$error->status:'incomplete_or_unavailable_published_fee_evidence';
             $this->block($m,'fee_information_missing',$ccxtReason,$serverReason);
         }
+    }
+
+    /** Bitso's pinned CCXT market metadata may omit active. Never override false. */
+    private function marketAvailability(array $m,array $definition):?string
+    {
+        $active=$definition['active']??null;
+        if (($definition['spot']??false)!==true || ($active!==true && ($active!==null || $m['exchange']!=='bitso'))) {
+            $this->block($m,'market_availability_unverified','active_spot_market_not_established','server_cannot_supply_live_market_status');
+        }
+        if ($active===true) { return null; }
+
+        // An exact, usable two-sided order book is evidence for a provisional
+        // market listing only; it is not proof that an order can be accepted.
+        try {
+            if (($this->ccxt->has['fetchOrderBook']??null)!==true) { throw new RuntimeException('Missing CCXT order book capability.'); }
+            $book=$this->ccxt->fetch_order_book($m['symbol']);
+            if (!is_array($book) || ($book['symbol']??null)!==$m['symbol']) {
+                throw new RuntimeException('Incorrect CCXT order book symbol.');
+            }
+            $bid=$book['bids'][0]??null;$ask=$book['asks'][0]??null;
+            if (!is_array($bid) || !is_array($ask)) { throw new RuntimeException('Empty CCXT order book side.'); }
+            $bp=D::value(Numbers::decimal($bid[0]??null),true);
+            $ap=D::value(Numbers::decimal($ask[0]??null),true);
+            D::value(Numbers::decimal($bid[1]??null),true);
+            D::value(Numbers::decimal($ask[1]??null),true);
+            if (D::cmp($bp,$ap)>0) { throw new RuntimeException('Crossed CCXT order book.'); }
+        } catch (Throwable $error) {
+            $this->block($m,'market_availability_unverified','provisional_order_book_unavailable_or_invalid','server_cannot_supply_live_market_status');
+        }
+        return 'provisional_order_book';
     }
 
     public function rules(array $market): array
@@ -170,16 +206,18 @@ final class CcxtExchange implements ExchangePort
         } catch (Throwable $error) {
             $this->block($m,'market_metadata_missing',get_class($error),'server_does_not_supply_market_metadata');
         }
+        $availability=$this->marketAvailability($m,$definition);
         [$definition,$fees,$source]=$this->feeEvidence($m,$definition,$this->ccxt->fees['trading']??[]);
         try {
-            $rules=Rules::from($definition,$this->ccxt->precisionMode,$fees);
+            $rules=Rules::from($definition,$this->ccxt->precisionMode,$fees,$availability);
         } catch (MarketRulesUnavailable $error) {
             $this->block($m,'market_rules_incomplete',$error->getMessage(),'server_does_not_supply_market_limits_or_precision',
-                ['market_rules'=>$error->rules+['fee_source'=>$source],'missing_minimums'=>$error->missing]);
+                ['market_rules'=>$error->rules+['fee_source'=>$source,'fee_side_evidence'=>$fees['fee_side_evidence']??null],'missing_minimums'=>$error->missing]);
         } catch (Throwable $error) {
             $this->block($m,'market_rules_incomplete',EventRecord::safeText($error->getMessage()),'server_does_not_supply_market_limits_or_precision');
         }
         $rules['fee_source']=$source;
+        $rules['fee_side_evidence']=$fees['fee_side_evidence']??null;
         // No current supported target advertises spot GTD in locked CCXT 4.5.57.
         $rules['buy_gtd']=false;
         $rules['gtd_advertised']=$this->ccxt->feature_value($symbol,'createOrder','timeInForce.GTD',false)===true;
@@ -192,13 +230,23 @@ final class CcxtExchange implements ExchangePort
     public function openOrders(array $market): array
     {
         $m=$this->scope($market);
-        // Bitso's CCXT endpoint may be account-wide. Never cancel another pair.
-        $rows=$this->ccxt->fetch_open_orders($m['exchange']==='bitso'?null:$m['symbol']);
+        // Pinned Bitso CCXT requires a symbol even though the venue API
+        // accepts an optional book. Include retail as well as Alpha orders.
+        $bitso=$m['exchange']==='bitso';
+        $rows=$bitso?$this->ccxt->fetch_open_orders($m['symbol'],null,500,['source'=>'all'])
+            :$this->ccxt->fetch_open_orders($m['symbol']);
         if (!is_array($rows) || !array_is_list($rows)) { throw new RuntimeException('Invalid CCXT open-order result.'); }
+        if ($bitso && count($rows)>=500) {
+            throw new RuntimeException('Bitso open-order list reached its limit; completeness cannot be confirmed.');
+        }
         $ids=[];
         foreach ($rows as $row) {
             $symbol=Normalize::symbol($row['symbol']??null);
-            if ($symbol!==$m['symbol']) { continue; }
+            if ($symbol!==$m['symbol']) {
+                if ($bitso) { throw new RuntimeException('Bitso open-order response contains an unexpected market.'); }
+                continue;
+            }
+            if ($bitso && ($row['status']??null)!=='open') { throw new RuntimeException('Bitso open-order response contains a non-open or unknown status.'); }
             $id=Normalize::id($row['id']??null);
             if (isset($ids[$id])) { throw new RuntimeException('Duplicate exchange order identity.'); }
             $ids[$id]=$id;

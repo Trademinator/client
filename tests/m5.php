@@ -208,14 +208,20 @@ try {
     // Simulated CCXT boundary. These doubles never call a real network.
     $ccxt=new class {
         public string $id='bitso';public int $precisionMode=\ccxt\TICK_SIZE;
-        public array $has=['createOrder'=>true,'cancelOrder'=>true,'fetchOpenOrders'=>true,'fetchOrder'=>true,'fetchMyTrades'=>true,'fetchBalance'=>true,'fetchTradingFees'=>true];
+        public array $has=['createOrder'=>true,'cancelOrder'=>true,'fetchOpenOrders'=>true,'fetchOrder'=>true,'fetchMyTrades'=>true,'fetchBalance'=>true,'fetchTradingFees'=>true,'fetchOrderBook'=>true];
         public array $fees=['trading'=>['feeSide'=>'quote','percentage'=>true]],$calls=[],$marketOverrides=[];
+        public array $accountFees=['XRP/USD'=>['maker'=>'0.03','taker'=>'0.02']],
+            $openRows=[['id'=>'manual-id','symbol'=>'XRP/USD','status'=>'open']],$openRequests=[],$bookRequests=[],
+            $book=['symbol'=>'XRP/USD','bids'=>[['2','1']],'asks'=>[['2.01','1']]];
         public function load_markets(bool $reload=false):array {return [];}
         public function market(string $symbol):array {return $this->marketOverrides[$symbol]??['symbol'=>$symbol,'spot'=>true,'active'=>true,
             'precision'=>['price'=>'0.01','amount'=>'0.1'],'limits'=>['amount'=>['min'=>'0.1'],'cost'=>['min'=>'10']]];}
-        public function fetch_trading_fees():array{return ['XRP/USD'=>['maker'=>'0.03','taker'=>'0.02']];}
+        public function fetch_trading_fees():array{return $this->accountFees;}
         public function feature_value(...$args):bool{return false;}
-        public function fetch_open_orders($symbol):array{return [['id'=>'manual-id','symbol'=>'XRP/USD'],['id'=>'other-id','symbol'=>'BTC/USD']];}
+        public function fetch_open_orders($symbol,$since=null,$limit=null,$params=[]):array{
+            $this->openRequests[]=[$symbol,$since,$limit,$params];return $this->openRows;
+        }
+        public function fetch_order_book($symbol):array{$this->bookRequests[]=$symbol;return $this->book;}
         public function amount_to_precision($s,$n):string{return (string)$n;}
         public function price_to_precision($s,$p):string{return (string)$p;}
         public function create_order(...$args):array{$this->calls[]=$args;return ['id'=>'venue-order'];}
@@ -224,7 +230,8 @@ try {
     $adapter=new CcxtExchange($ccxt,$m,$auth,$qual);
     $r=$adapter->rules($m);
     ok($r['highest_fee']==='0.03','highest account fee used even when maker is more expensive');
-    ok($adapter->openOrders($m)===['manual-id'],'account-wide CCXT order list scoped to exact pair');
+    ok($adapter->openOrders($m)===['manual-id']&&end($ccxt->openRequests)===['XRP/USD',null,500,['source'=>'all']],
+        'Bitso CCXT requires exact pair and includes all order origins');
     ok($adapter->submit($m,['side'=>'buy','price'=>'2','quantity'=>'5','time_in_force'=>'GTC'])===['id'=>'venue-order'],'CCXT returns exchange ID only');
     ok($ccxt->calls[0][1]==='limit'&&$ccxt->calls[0][5]===[],'Bitso CCXT limit GTC, no generated clientOrderId');
     $adapter->cancel($m,'manual-id');
@@ -376,6 +383,75 @@ try {
     refuses(fn()=>$diagnostic->submit($cad,['side'=>'buy','price'=>'100000','quantity'=>'0.00001','time_in_force'=>'GTC']),
         'unresolved NDAX minimum prevents submission even when authorized fixture is qualified');
     ok(count($ndax->calls)===$writesBefore,'blocked metadata never sends an exchange order');
+    // M5.2.8 — actual Bitso metadata, authenticated fee evidence and exact-pair convention.
+    $bitsoFixture=json_decode(file_get_contents(__DIR__.'/fixtures/m5-bitso-market-rules.json'),true,512,JSON_THROW_ON_ERROR);
+    $bitso=clone $ccxt;
+    $bitso->marketOverrides=['XRP/USD'=>$bitsoFixture['market']];
+    $bitso->accountFees=['XRP/USD'=>$bitsoFixture['account_fees']];
+    $bitso->fees=['trading'=>['percentage'=>null,'maker'=>null,'taker'=>null]];
+    $bitso->book=$bitsoFixture['order_book'];$bitso->openRows=[];
+    $bitsoPublished=['api_version'=>1,'exchanges'=>[$bitsoFixture['server_entry']]];
+    $bitsoInfo=new ExchangeInformation(static function()use(&$bitsoPublished):array{return $bitsoPublished;},$feeClock);
+    $bitsoAdapter=new CcxtExchange($bitso,$m,information:$bitsoInfo,warning:$warn,clock:$feeClock);
+    $convention=$bitsoInfo->fees('bitso','XRP/USD');
+    ok($convention===['percentage'=>true,'feeSide'=>'get','fee_side_evidence'=>'documented_examples'],
+        'Server convention alone provides denomination but never invents a rate');
+    refuses(fn()=>$bitsoInfo->fees('bitso','BTC/USD'),'Bitso convention is not extrapolated to other USD pairs');
+    $bitsoRules=$bitsoAdapter->rules($m);
+    ok($bitsoRules['highest_fee']==='0.0036'&&$bitsoRules['fee_asset']==='get'
+        &&$bitsoRules['fee_source']==='server_published_fallback'&&$bitsoRules['fee_side_evidence']==='documented_examples',
+        'Bitso combines actual account fees with reviewed denomination evidence');
+    ok(Rules::feeAsset($bitsoRules,'buy')==='base'&&Rules::feeAsset($bitsoRules,'sell')==='quote',
+        'Bitso provisional received-currency fees are side-specific');
+    ok($bitsoRules['market_status']==='provisional_order_book'&&end($bitso->bookRequests)==='XRP/USD'
+        &&$bitsoRules['minimum_amount']==='0.03'&&$bitsoRules['minimum_cost']==='0.5',
+        'unknown Bitso active status is provisional only after exact valid order book and limits');
+    ok($bitsoAdapter->openOrders($m)===[],'zero Bitso open orders accepted as complete below cap');
+    $bitso->openRows=array_map(static fn($i)=>['id'=>'bitso-'.$i,'symbol'=>'XRP/USD','status'=>'open'],range(1,499));
+    ok(count($bitsoAdapter->openOrders($m))===499,'Bitso list below documented cap is complete');
+    $bitso->openRows[]=['id'=>'bitso-500','symbol'=>'XRP/USD','status'=>'open'];
+    refuses(fn()=>$bitsoAdapter->openOrders($m),'Bitso capped open-order list cannot prove cancellation completeness');
+    $bitso->openRows=[['id'=>'unexpected','symbol'=>'BTC/USD','status'=>'open']];
+    refuses(fn()=>$bitsoAdapter->openOrders($m),'Bitso rejects mismatched market in filtered open-order result');
+    $bitso->openRows=[['id'=>'unexpected','symbol'=>'XRP/USD','status'=>'closed']];
+    refuses(fn()=>$bitsoAdapter->openOrders($m),'Bitso rejects non-open status in open-order result');
+    $bitso->openRows=[['id'=>'duplicate','symbol'=>'XRP/USD','status'=>'open'],['id'=>'duplicate','symbol'=>'XRP/USD','status'=>'open']];
+    refuses(fn()=>$bitsoAdapter->openOrders($m),'Bitso rejects duplicate exchange order IDs');
+    $writesBefore=count($bitso->calls);
+    refuses(fn()=>$bitsoAdapter->submit($m,['side'=>'buy','price'=>'0.78','quantity'=>'1','time_in_force'=>'GTC']),
+        'provisional market and fee evidence do not authorize live orders');
+    $unqualifiedBitso=new CcxtExchange($bitso,$m,$auth,information:$bitsoInfo,warning:$warn,clock:$feeClock);
+    refuses(fn()=>$unqualifiedBitso->submit($m,['side'=>'buy','price'=>'0.78','quantity'=>'1','time_in_force'=>'GTC']),
+        'explicit authorization without controlled qualification still blocks Bitso');
+    ok(count($bitso->calls)===$writesBefore,'no Bitso exchange write during provisional qualification');
+
+    $inactive=clone $bitso;$inactive->marketOverrides['XRP/USD']['active']=false;$n=count($inactive->bookRequests);
+    refuses(fn()=>(new CcxtExchange($inactive,$m,information:$bitsoInfo,warning:$warn,clock:$feeClock))->rules($m),
+        'explicitly inactive Bitso market is always blocked');
+    ok(count($inactive->bookRequests)===$n,'inactive status cannot be overridden by an order book');
+    foreach ([
+        ['symbol'=>'BTC/USD','bids'=>[['1','1']],'asks'=>[['2','1']]],
+        ['symbol'=>'XRP/USD','bids'=>[],'asks'=>[['2','1']]],
+        ['symbol'=>'XRP/USD','bids'=>[['3','1']],'asks'=>[['2','1']]],
+        ['symbol'=>'XRP/USD','bids'=>[['1','0']],'asks'=>[['2','1']]],
+    ] as $badBook) {
+        $bad=clone $bitso;$bad->book=$badBook;
+        refuses(fn()=>(new CcxtExchange($bad,$m,information:$bitsoInfo,warning:$warn,clock:$feeClock))->rules($m),
+            'invalid provisional Bitso book cannot establish market availability');
+    }
+    $noLimits=clone $bitso;$noLimits->marketOverrides['XRP/USD']['limits']['cost']['min']=null;
+    refuses(fn()=>(new CcxtExchange($noLimits,$m,information:$bitsoInfo,warning:$warn,clock:$feeClock))->rules($m),
+        'valid Bitso book cannot replace unknown mandatory minimums');
+    $noRates=clone $bitso;$noRates->accountFees=[];
+    refuses(fn()=>(new CcxtExchange($noRates,$m,information:$bitsoInfo,warning:$warn,clock:$feeClock))->rules($m),
+        'Bitso denomination-only fallback cannot replace missing authenticated fee rates');
+    $bitsoPublished['exchanges'][0]['spot_fee_convention']['symbols']=['*'];$seconds+=301;
+    refuses(fn()=>$bitsoInfo->fees('bitso','XRP/USD'),'malformed wildcard fee convention is rejected');
+    $bitsoPublished['exchanges'][0]=$bitsoFixture['server_entry'];$seconds+=301;
+    $bitsoPublished['exchanges'][0]['spot_fee_convention']['reviewed_at']='2099-01-01';
+    refuses(fn()=>$bitsoInfo->fees('bitso','XRP/USD'),'future reviewed fee convention is rejected');
+    $bitsoPublished['exchanges'][0]=$bitsoFixture['server_entry'];$seconds+=301;
+
     foreach (['bitso','kraken','ndax','binance','cryptocom'] as $exchange) {
         $class='\\ccxt\\'.$exchange;$instance=new $class();
         ok(($instance->features['spot']['createOrder']['timeInForce']['GTD']??false)!==true,

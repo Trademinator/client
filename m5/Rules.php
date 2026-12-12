@@ -9,18 +9,20 @@ use Trademinator\Client\M4\Decimal as D;
 /** Trading arithmetic uses exact decimal strings; CCXT conversions are boundary-only. */
 final class Rules
 {
-    public static function from(array $market,int $mode,array $fees): array
+    public static function from(array $market,int $mode,array $fees,?string $availabilityEvidence=null): array
     {
-        $r=self::inspect($market,$mode)+self::feeRules($market,$fees);
+        $r=self::inspect($market,$mode,$availabilityEvidence)+self::feeRules($market,$fees);
         if ($r['missing_minimums']!==[]) { throw new MarketRulesUnavailable($r,$r['missing_minimums']); }
         return $r;
     }
 
     /** Normalize available evidence even when a market cannot yet be traded. */
-    public static function inspect(array $market,int $mode):array
+    public static function inspect(array $market,int $mode,?string $availabilityEvidence=null):array
     {
-        if (($market['spot']??false)!==true || ($market['active']??null)!==true) {
-            throw new RuntimeException('An explicitly active spot market is required.');
+        $active=$market['active']??null;
+        $provisional=$active===null && $availabilityEvidence==='provisional_order_book';
+        if (($market['spot']??false)!==true || ($active!==true && !$provisional)) {
+            throw new RuntimeException('Active or provisionally verified spot market evidence is required.');
         }
         $step=static function(mixed $v,string $field)use($mode):string {
             if ($mode===\ccxt\TICK_SIZE && $v!==null) {
@@ -34,7 +36,8 @@ final class Rules
         };
         $r=['tick_size'=>$step($market['precision']['price']??null,'price'),
             'amount_step'=>$step($market['precision']['amount']??null,'amount'),
-            'missing_minimums'=>[]];
+            'missing_minimums'=>[],
+            'market_status'=>$provisional?'provisional_order_book':'confirmed_active'];
         foreach (['minimum_amount'=>['amount','min'],'minimum_cost'=>['cost','min'],
             'maximum_amount'=>['amount','max'],'maximum_cost'=>['cost','max'],
             'minimum_price'=>['price','min'],'maximum_price'=>['price','max']] as $field=>[$kind,$bound]) {
