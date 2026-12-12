@@ -1,0 +1,20 @@
+name: Open M5.2.8 PR
+on:
+  push:
+    branches:
+      - fix/m5-2-8-bitso-compatibility
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  open-pr:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Open exact M5.2.8 pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh pr create --repo Trademinator/client \
+            --base main --head fix/m5-2-8-bitso-compatibility \
+            --title "M5.2.8: Bitso compatibility and provisional market evidence" \
+            --body "Exact-market open orders (source=all, reject cap), scoped Server fee denomination fallback and provisional active=null handling after validated CCXT book. Explicitly inactive, missing fee/limit evidence and incomplete lists remain blocked. 127 offline checks passed. Public market/order-book probe passed with captured private fee fixture and proposed API contract. No production activation. Requires Server companion patch."
