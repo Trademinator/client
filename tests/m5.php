@@ -8,7 +8,7 @@ use Trademinator\Client\M1\{Database,Ledger,Backup};
 use Trademinator\Client\M3\{Accounting,Reconciler};
 use Trademinator\Client\M4\Decimal as D;
 use Trademinator\Client\M5\{Authorization,Qualification,Journal,Execution,ExchangePort,AccountingPort,
-    Comptability,Rules,Planner,CcxtExchange,ServerSignal,ReadOnlyQualification,ExchangeInformation,ExchangeInformationUnavailable,MarketRulesUnavailable};
+    Comptability,Rules,Planner,CcxtExchange,ServerSignal,ReadOnlyQualification,ExchangeInformation,ExchangeInformationUnavailable,MarketRulesUnavailable,CcxtSnapshot,FinancialQualification,QualificationLedger};
 
 $checks=0;
 function ok(bool $value,string $label):void {
@@ -204,6 +204,67 @@ try {
     ok(count($lots)===3&&in_array('2.02',array_column($lots,'unit_cost'),true),'actual execution fee enters Comptability acquisition cost');
     $rev=$db->revision($a);$partialBridge->reconcile($realMarket,['manual-order-id'],$now);
     ok($db->revision($a)===$rev,'exchange trade ID deduplicated by M3');
+
+    // M5.2.9: actual M3 replay on a consistent SQLite copy; no production writes.
+    $sourceBefore=$ledger->accountSnapshot($a,true);
+    $copy=new QualificationLedger($db->path());
+    $copyPath=$copy->database()->path();
+    try {
+        $probeVenue=new FakeExchange();
+        $probeVenue->wallet=wallet('97.98','9');
+        $seenContext=null;
+        $qualification=new FinancialQualification($copy,$probeVenue,
+            static function($id,$context)use($filledSnapshot,&$seenContext):array {
+                $seenContext=$context;
+                $batch=$filledSnapshot($id,$context);
+                $batch['started_at_ms']=$batch['at_ms']=(int)floor(microtime(true)*1000);
+                return $batch;
+            });
+        $report=$qualification->check($realMarket,$settings);
+        ok($report['status']==='read_only_evidence_passed'&&$report['m3_wallet_reconciled']&&$report['m3_inventory_balanced']
+            &&$report['partial_order_count']===1&&$report['market_acquisition_cost_known'],
+            'isolated financial qualification replays actual partial fill and fee via M3');
+        ok($seenContext['transfer_since_ms']===$seenContext['since_ms']&&in_array('XRP/USD',$seenContext['symbols'],true),
+            'qualification uses authoritative M3 history boundary and exact market');
+        ok($report['live_execution_qualified']===false&&$report['exchange_orders_submitted']===0
+            &&$report['exchange_orders_cancelled']===0&&$report['production_financial_preparation']==='not_qualified',
+            'isolated financial evidence never enables writes or claims production preparation');
+        ok($sourceBefore===$ledger->accountSnapshot($a,true),'qualification leaves source account, reviews and financial rows unchanged');
+        $badVenue=new FakeExchange();$badVenue->wallet=wallet('97.98','9');
+        $unstable=new FinancialQualification($copy,$badVenue,static function($id,$context)use($filledSnapshot,$badVenue):array {
+            $batch=$filledSnapshot($id,$context);
+            $batch['started_at_ms']=$batch['at_ms']=(int)floor(microtime(true)*1000);
+            $badVenue->wallet=wallet('98','9');
+            return $batch;
+        });
+        refuses(fn()=>$unstable->check($realMarket,$settings),'wallet change after history capture fails read-only qualification');
+        $mismatchVenue=new FakeExchange();$mismatchVenue->wallet=wallet('98','9');
+        $mismatch=new FinancialQualification($copy,$mismatchVenue,static function($id,$context)use($filledSnapshot,$mismatchVenue):array {
+            $batch=$filledSnapshot($id,$context);
+            $batch['started_at_ms']=$batch['at_ms']=(int)floor(microtime(true)*1000);
+            $batch['balances']=$mismatchVenue->wallet;
+            return $batch;
+        });
+        $mismatchReport=$mismatch->check($realMarket,$settings);
+        ok($mismatchReport['read_only_snapshot_verified']&&$mismatchReport['status']==='needs_review'
+            &&!$mismatchReport['m3_wallet_reconciled']&&$mismatchReport['wallet_discrepancy_count']===1,
+            'complete API history is not a pass when the M3 replay differs from actual wallet');
+        ok($sourceBefore===$ledger->accountSnapshot($a,true),'failed isolated reconciliation leaves source financial evidence intact');
+        unset($qualification,$unstable,$mismatch);
+    } finally { $copy->close(); }
+    ok(!file_exists($copyPath)&&!is_dir(dirname($copyPath)),'disposable qualification database and directory removed');
+    refuses(fn()=>new QualificationLedger($root.'/missing.sqlite'),'qualification refuses missing source ledger');
+    // Real CCXT factory creates no requests until the snapshot is invoked.
+    putenv('M5_READER_KEY=fixture-only');putenv('M5_READER_SECRET=fixture-only');
+    $readerAccount=['account_id'=>'fixture','exchange'=>'bitso','history_since_ms'=>0,
+        'api_key_env'=>'M5_READER_KEY','secret_env'=>'M5_READER_SECRET'];
+    $readerSettings=\Trademinator\Client\M3\Settings::validate(['accounts'=>[$readerAccount]]);
+    $reader=CcxtSnapshot::create('bitso',$readerSettings,$readerAccount);
+    ok($reader->readerClass()===\Trademinator\Client\M3\BitsoReadClient::class,
+        'M5 Bitso factory uses existing CCXT-backed M3 account-wide reader');
+    refuses(fn()=>$reader('wrong-account',[]),'M5 snapshot refuses a different account before requests');
+    $reader->close();
+    putenv('M5_READER_KEY');putenv('M5_READER_SECRET');
 
     // Simulated CCXT boundary. These doubles never call a real network.
     $ccxt=new class {

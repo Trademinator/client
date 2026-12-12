@@ -24,8 +24,10 @@ final class ReadOnlyQualification
         }
         $wallet=$this->exchange->balances($m);
         $batch=($this->snapshot)($m['account_id'],$context);
-        if (($batch['complete']??null)!==true || ($batch['started_at_ms']??0)<$started
-            || !isset($batch['orders'],$batch['trades'],$batch['balances']) || $batch['balances']!==$wallet) {
+        if (($batch['complete']??null)!==true || !is_int($batch['started_at_ms']??null) || $batch['started_at_ms']<$started
+            || !is_int($batch['at_ms']??null) || $batch['at_ms']<$batch['started_at_ms']
+            || !is_array($batch['orders']??null) || !is_array($batch['trades']??null)
+            || ($batch['balances']??null)!==$wallet) {
             throw new RuntimeException('Read-only account history/balance evidence incomplete or changed.');
         }
         $known=array_column($batch['orders'],'id');
@@ -37,6 +39,10 @@ final class ReadOnlyQualification
         }
         sort($open,SORT_STRING);sort($snapshotOpen,SORT_STRING);
         if ($open!==$snapshotOpen) { throw new RuntimeException('Market open-order evidence changed during read-only qualification.'); }
+        $confirmedOpen=$this->exchange->openOrders($m);sort($confirmedOpen,SORT_STRING);
+        if ($confirmedOpen!==$open || $this->exchange->balances($m)!==$wallet) {
+            throw new RuntimeException('Market orders or wallet changed after the account snapshot.');
+        }
         foreach ($open as $id) {
             if (!in_array($id,$known,true)) { throw new RuntimeException('Read-only history omitted an observed order.'); }
         }
