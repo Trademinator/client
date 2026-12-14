@@ -63,6 +63,7 @@ final class SyncDiagnostics
         'Invalid Kraken history scope.',
         'Invalid Kraken history cursor.',
         'Invalid Kraken history page.',
+        'Invalid Kraken history count.',
         'Kraken history pagination is incomplete.',
         'Kraken history pagination made no progress.',
         'Invalid Kraken history identity.',
