@@ -34,6 +34,20 @@ final class FinancialQualification
         $progress?->__invoke('market_rules_and_wallet');
         $report=$probe->check($m,$context);
         if (!is_array($batch['operations']??null)) { throw new RuntimeException('Account transfer evidence is incomplete.'); }
+        // Surface ALL ambiguous Kraken ledger rows before M3's deliberate
+        // fail-closed unclassified-movement gate. No partial financial replay.
+        if ($m['exchange']==='kraken' && ($batch['kraken_ledger_review_count']??0)>0) {
+            (new MovementReviews($db))->observeLedgerMovements($id,$batch);
+            return $report+['status'=>'needs_review','stage'=>'kraken_ledger_review',
+                'source_ledger_modified'=>false,'isolated_replay'=>false,
+                'm3_wallet_reconciled'=>false,'m3_inventory_balanced'=>null,
+                'pending_movement_reviews'=>(new MovementReviews($db))->pending($id,1)['count'],
+                'history_boundary_ms'=>$context['since_ms'],
+                'transfer_evidence_count'=>count(array_filter($batch['operations'],static fn($op)=>!isset($op['income']))),
+                'financial_replay'=>'not_run_unclassified_ledger_movements',
+                'pricing_policy'=>'existing_ledger_basis_only','production_financial_preparation'=>'not_qualified',
+                'exchange_orders_submitted'=>0,'exchange_orders_cancelled'=>0];
+        }
         // Existing deposit basis and links are retained in the copy. New price or
         // cross-account transfer evidence is deliberately NOT invented or fetched
         // by this diagnostic; production preparation is still a separate gate.
@@ -57,7 +71,7 @@ final class FinancialQualification
             'status'=>$ready?'read_only_evidence_passed':'needs_review',
             'source_ledger_modified'=>false,'isolated_replay'=>true,
             'history_boundary_ms'=>$context['since_ms'],
-            'transfer_evidence_count'=>count($batch['operations']),
+            'transfer_evidence_count'=>count(array_filter($batch['operations'],static fn($op)=>!isset($op['income']))),
             'historical_orders_count'=>$batch['history_only_orders']??0,
             'partial_order_count'=>count(array_filter($batch['orders'],static fn($o)=>isset($o['amount'],$o['filled'])
                 && bccomp($o['filled'],'0',24)>0 && bccomp($o['filled'],$o['amount'],24)<0)),

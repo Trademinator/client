@@ -148,6 +148,12 @@ final class Accounting
                 'metadata' => $meta]);
         }
         foreach ($batch['operations'] as $op) {
+            $income=$op['income']??null;
+            if ($income!==null || str_starts_with($op['id'],'deposit:kraken-income:')) {
+                $exchange=$this->rows('SELECT exchange FROM exchange_accounts WHERE id=?',[$account])[0]['exchange']??null;
+                if ($exchange!=='kraken') { throw new RuntimeException('Invalid Kraken income evidence.'); }
+                KrakenMovements::validateIncome($op);
+            }
             if (($op['fee_evidence']['source'] ?? null) === 'operator_bitso_lightning_invoice'
                 && ($op['fee_evidence']['operator_confirmation']['account_id'] ?? null) !== $account) {
                 throw new RuntimeException('Bitso Lightning operator confirmation belongs to another account.');
@@ -156,6 +162,9 @@ final class Accounting
             if ($existing !== null) {
                 $meta = Numbers::decode($existing['metadata_json']);
                 $previous = $meta['m3']['evidence'] ?? null;
+                if (($previous['income']??null)!==$income) {
+                    throw new RuntimeException('Conflicting acquisition income provenance.');
+                }
                 if ($previous !== null && $previous !== $op) {
                     // Exchanges can enrich hash/address after completion, but never silently rewrite money.
                     foreach (['id','kind','currency','amount','fees','timestamp'] as $key) {
@@ -170,10 +179,24 @@ final class Accounting
                     $this->execute('UPDATE operations SET metadata_json=? WHERE id=?', [Numbers::json($meta),$existing['id']]);
                     $this->touch($account, $existing['market_id']);
                 }
+                // A first valuation can be unavailable. Retry income basis
+                // until historical evidence exists; never overwrite an
+                // existing estimated or operator-confirmed price.
+                if ($income!==null && $existing['price_basis']===null && $existing['market_id']!==null
+                    && isset($batch['prices'][$op['id']])) {
+                    $owner=$this->rows('SELECT * FROM markets WHERE account_id=? AND id=?',
+                        [$account,$existing['market_id']])[0];
+                    $basis=self::incomeBasis($batch['prices'][$op['id']],$op,$owner);
+                    $meta['m3']['basis']=$basis;
+                    $this->execute('UPDATE operations SET price_basis=?,metadata_json=? WHERE id=?',
+                        [$basis['price'],Numbers::json($meta),$existing['id']]);
+                    $this->touch($account,$existing['market_id']);
+                }
                 continue;
             }
             $market = $this->currencyMarket($account, $op['currency'], $settings);
             $basis = $batch['prices'][$op['id']] ?? null;
+            if ($income!==null && $basis!==null) { $basis=self::incomeBasis($basis,$op,$market); }
             $this->ledger->recordOperation(['account_id' => $account,'market_id' => $market['id'] ?? null,'exchange_operation_id' => $op['id'],
                 'kind' => $op['kind'],'currency' => $op['currency'],'amount' => $op['amount'],'price_basis' => $basis['price'] ?? null,
                 'occurred_at' => Numbers::iso($op['timestamp']),
@@ -184,7 +207,7 @@ final class Accounting
             $op = $this->rows("SELECT * FROM operations WHERE account_id=? AND exchange_operation_id=? AND kind='deposit'", [$account,(string)$exchangeId])[0] ?? null;
             if ($op === null) { continue; }
             $meta = Numbers::decode($op['metadata_json']);
-            if (isset($meta['m3']['transfer'])) { continue; }
+            if (isset($meta['m3']['transfer']) || isset($meta['m3']['evidence']['income'])) { continue; }
             $changed = false;
             foreach ($rates as $currency => $rate) {
                 if ($rate !== null && !isset($meta['m3']['fx_rates'][$currency])) {
@@ -199,6 +222,17 @@ final class Accounting
         }
         $this->bindCashOperations($account, $settings);
         $this->bindQuoteMarkets($account, $settings);
+    }
+    private static function incomeBasis(array $basis,array $op,?array $market):array
+    {
+        if ($market===null || ($basis['quote']??null)!==$market['quote_currency']
+            || ($basis['at_ms']??null)!==$op['timestamp'] || ($basis['estimated']??null)!==true
+            || !is_string($basis['source']??null)
+            || !preg_match('/^(?:ccxt:[a-z0-9_]+|coingecko:[a-z0-9_-]+|quote_currency)$/D',$basis['source'])) {
+            throw new RuntimeException('Invalid historical income valuation evidence.');
+        }
+        $basis['price']=Ledger::decimal($basis['price']??null,true);
+        return $basis;
     }
     /** Older cash rows can predate the snapshot that first introduces an inventory role. */
     private function bindCashOperations(string $account, ?array $settings = null): void

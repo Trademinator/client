@@ -6,7 +6,7 @@ require_once dirname(__DIR__).'/m1/bootstrap.php';
 
 use React\Promise\PromiseInterface;
 use Trademinator\Client\M1\{Database,Ledger};
-use Trademinator\Client\M3\{Accounting,CcxtAccount,KrakenReadClient,Reconciler,Settings,SyncDiagnostics};
+use Trademinator\Client\M3\{Accounting,CcxtAccount,KrakenReadClient,KrakenMovements,Reconciler,Settings,SyncDiagnostics,Transfers};
 use Trademinator\Client\M5\CcxtSnapshot;
 use function React\Promise\resolve;
 use function React\Async\await;
@@ -38,7 +38,7 @@ function rawOrder(string $side,string $amount,string $filled,string $price,strin
 
 final class KrakenFixture extends KrakenReadClient
 {
-    public array $calls=[],$tradePages=[],$ledgerPages=[],$fixtureOrders=[],$fixtureOpen=[];
+    public array $calls=[],$tradePages=[],$ledgerPages=[],$fixtureOrders=[],$fixtureOpen=[],$fixtureDeposits=[],$fixtureWithdrawals=[];
     public array $fixtureWallet=['total'=>['USD'=>'96.96','XRP'=>'1.98'],'free'=>['USD'=>'96.96','XRP'=>'1.98'],'used'=>['USD'=>'0','XRP'=>'0']];
     public function __construct() {
         parent::__construct(['apiKey'=>'fixture-only','secret'=>base64_encode('fixture-only-secret'),'number'=>'strval','enableRateLimit'=>false]);
@@ -86,8 +86,8 @@ final class KrakenFixture extends KrakenReadClient
         return resolve($this->parse_json(json_encode(['error'=>[],'result'=>$result],JSON_THROW_ON_ERROR)));
     }
     public function fetch_balance($params=[]):PromiseInterface { return resolve($this->fixtureWallet); }
-    public function fetch_deposits(?string $code=null,?int $since=null,?int $limit=null,$params=[]):PromiseInterface { return resolve([]); }
-    public function fetch_withdrawals(?string $code=null,?int $since=null,?int $limit=null,$params=[]):PromiseInterface { return resolve([]); }
+    public function fetch_deposits(?string $code=null,?int $since=null,?int $limit=null,$params=[]):PromiseInterface { return resolve($this->fixtureDeposits); }
+    public function fetch_withdrawals(?string $code=null,?int $since=null,?int $limit=null,$params=[]):PromiseInterface { return resolve($this->fixtureWithdrawals); }
 }
 
 function settings(int $pages=20):array {
@@ -103,7 +103,7 @@ $client=new KrakenFixture();
 $decoded=$client->parse_json('{"error":[],"result":{"trades":{},"count":0}}');
 check($decoded['result']['count']==='0','real CCXT strval JSON decoder quotes numeric Kraken count');
 $batch=snapshot($client,20,3500000,0);
-check($batch['complete']&&$batch['kraken_trade_ledger_verified']===true&&$batch['kraken_transfer_history_verified']===false
+check($batch['complete']&&$batch['kraken_trade_ledger_verified']===true&&$batch['kraken_transfer_history_verified']===true
     &&count($batch['trades'])===3&&count($batch['orders'])===2,
     'Kraken account-wide capture traverses all cursor pages from configured boundary');
 $byId=array_column($batch['trades'],null,'id');
@@ -117,6 +117,8 @@ check(count(array_filter($calls,fn($c)=>$c[0]==='TradesHistory'))===2
     &&count(array_filter($calls,fn($c)=>$c[0]==='Ledgers'))===2,'one account scan, not one scan per market');
 check(count(array_filter($calls,fn($c)=>$c[0]==='OpenOrders'))===2,'complete open-order list reconfirmed');
 check(!array_filter($calls,fn($c)=>isset($c[1]['pair'],$c[1]['asset'])||isset($c[1]['ofs'])),'account history has no market filter or offset cursor');
+check(count(array_filter($calls,fn($c)=>$c[0]==='Ledgers'&&($c[1]['type']??null)==='all'))===2,
+    'Kraken requests full ledger including rewards and transfers, not only trades');
 check(isset($calls[0][1]['with_cursor'])&&($calls[0][1]['consolidate_taker']??null)!==true
     &&(string)$calls[1][1]['cursor']==='trade-next','CCXT transmits opaque cursor and disables taker consolidation');
 $db=new Database(':memory:');$ledger=new Ledger($db);
@@ -182,5 +184,105 @@ foreach (['0.0','-1','1e2','9223372036854775808',true] as $invalid) {
         'malformed or out-of-range count cannot authorize completion','Invalid Kraken history count.');
     $badCount->close();
 }
-foreach ([$missing,$bad,$fee,$extra,$partial,$margin,$repeat,$budget,$legacy,$empty,$full] as $c) {$c->close();}
+function movement(string $ref,string $asset,string $amount,string $fee,int $at,string $type,string $subtype=''):array {
+    return array_replace(rawLedger($ref,$asset,$amount,$fee,$at),['type'=>$type,'subtype'=>$subtype]);
+}
+function funding(string $id,string $currency,string $amount,string $fee,int $at):array {
+    return ['id'=>$id,'currency'=>$currency,'amount'=>$amount,'timestamp'=>$at,'status'=>'ok',
+        'fee'=>['currency'=>$currency,'cost'=>$fee],'txid'=>'fixture-funding-hash'];
+}
+$reward=new KrakenFixture();
+$reward->ledgerPages['']['ledger'] += [
+    'L-REWARD-1'=>movement('R1','XXRP','0.11','0.01',5000,'staking'),
+    'L-REWARD-2'=>movement('R2','USDC','0.5','0',6000,'earn','reward'),
+    'L-DEPOSIT'=>movement('D1','ZUSD','2','0',1000,'deposit'),
+    'L-WITHDRAW'=>movement('W1','ZUSD','-1','0.1',7000,'withdrawal'),
+];
+$reward->fixtureDeposits=[funding('D1','USD','2','0',1000000)];
+$reward->fixtureWithdrawals=[funding('W1','USD','1','0.1',7000000)];
+$reward->fixtureWallet=['total'=>['USD'=>'97.86','XRP'=>'2.08','USDC'=>'0.5'],
+    'free'=>['USD'=>'97.86','XRP'=>'2.08','USDC'=>'0.5'],'used'=>['USD'=>'0','XRP'=>'0','USDC'=>'0']];
+$incomeBatch=snapshot($reward);
+check($incomeBatch['kraken_ledger_entry_count']===10 && $incomeBatch['kraken_income_credit_count']===2
+    && $incomeBatch['kraken_funding_ledger_verified']===true && $incomeBatch['kraken_transfer_history_verified']===true
+    && $incomeBatch['kraken_ledger_review_count']===0 && count($incomeBatch['operations'])===4,
+    'full ledger audits both funding directions and imports two independent staking reward credits');
+$ops=array_column($incomeBatch['operations'],null,'id');
+$rid='deposit:kraken-income:L-REWARD-1';$uid='deposit:kraken-income:L-REWARD-2';
+check($ops[$rid]['income']['kind']==='staking_reward' && $ops[$rid]['fees']===[['currency'=>'XRP','cost'=>'0.01']]
+    && $ops[$rid]['timestamp']===5000000 && $ops[$rid]['txid']===null
+    && $ops['deposit:D1']['txid']==='fixture-funding-hash',
+    'reward retains receipt time, gross quantity, actual fee, immutable income provenance; funding IDs unchanged');
+$incomeDb=new Database(':memory:');$incomeLedger=new Ledger($incomeDb);
+$incomeAccount=$incomeLedger->createAccount('kraken','income-fixture',null,['USD'=>'100']);
+$incomeAcct=new Accounting($incomeDb);
+$incomePolicy=settings()['accounts'][0];$incomePolicy['account_id']=$incomeAccount;
+$incomeRecon=new Reconciler($incomeDb);
+$incomeBatch['prices'][$rid]=['price'=>'0.5','source'=>'ccxt:kraken','quote'=>'USD','at_ms'=>5000000,'estimated'=>true];
+$incomeRecon->validateInventory($incomeAccount,$incomeBatch,$incomePolicy);
+check($incomeRecon->apply($incomeAccount,$incomeBatch,$incomePolicy)['reconciled'],
+    'ordinary funding and staking reward gross credit minus actual fee reconcile through M3');
+$xrpMarket=$incomeAcct->rows("SELECT id FROM markets WHERE account_id=? AND symbol='XRP/USD'",[$incomeAccount])[0]['id'];
+$incomeLots=array_values(array_filter($incomeLedger->marketLots($xrpMarket,false),fn($lot)=>($lot['origin']['kind']??null)==='staking_reward'));
+check(count($incomeLots)===1 && $incomeLots[0]['unit_cost']==='0.5' && bccomp($incomeLots[0]['quantity'],'0.1',24)===0
+    && $incomeLots[0]['origin']['income']['basis_policy']==='market_value_at_receipt',
+    'income lot uses receipt-time value, net reward quantity and explicit provenance');
+$storedIncome=array_column($incomeAcct->rows('SELECT * FROM operations WHERE account_id=?',[$incomeAccount]),null,'exchange_operation_id');
+check($storedIncome[$uid]['price_basis']===null,'missing historical price remains unknown, never zero or current spot price');
+$wrong=$incomeBatch;$wrong['prices'][$uid]=['price'=>'1','source'=>'ccxt:kraken','quote'=>'USD','at_ms'=>6000001,'estimated'=>true];
+refuses(fn()=>$incomeRecon->apply($incomeAccount,$wrong,$incomePolicy),'wrong-date reward valuation is rejected','Invalid historical income valuation evidence.');
+$incomeBatch['prices'][$uid]=['price'=>'1','source'=>'ccxt:kraken','quote'=>'USD','at_ms'=>6000000,'estimated'=>true];
+$incomeBatch['prices'][$rid]['price']='99';
+check($incomeRecon->apply($incomeAccount,$incomeBatch,$incomePolicy)['reconciled'],
+    'late historical price fills previously unknown basis without breaking reconciliation');
+$storedAfter=array_column($incomeAcct->rows('SELECT * FROM operations WHERE account_id=?',[$incomeAccount]),null,'exchange_operation_id');
+check(count($storedAfter)===4 && $storedAfter[$uid]['price_basis']==='1' && $storedAfter[$rid]['price_basis']==='0.5',
+    'replay is idempotent; existing income basis is never silently replaced');
+$sourceAccount=$incomeLedger->createAccount('bitso','transfer-fixture',null,['XRP'=>'1']);
+$sourceMarket=$incomeAcct->market($sourceAccount,'XRP/USD');
+$withdrawal=$incomeLedger->recordOperation(['account_id'=>$sourceAccount,'market_id'=>$sourceMarket['id'],
+    'kind'=>'withdrawal','currency'=>'XRP','amount'=>'0.1','exchange_operation_id'=>'withdrawal:fixture',
+    'occurred_at'=>gmdate('Y-m-d\TH:i:s',5000).'Z','metadata'=>['m3'=>['origin'=>'exchange']]]);
+refuses(fn()=>(new Transfers($incomeDb,settings()))->link($withdrawal,$storedAfter[$rid]['id'],true),
+    'even an explicitly requested cross-exchange link cannot replace income provenance','Income acquisitions cannot be linked as external transfers.');
+$ambiguous=new KrakenFixture();
+$ambiguous->ledgerPages['']['ledger'] += [
+    'L-BARE'=>movement('FORK1','BCH','1','0',5000,'transfer'),
+    'L-FUTURES'=>movement('FUT1','ETHW','1','0',6000,'transfer','spotfromfutures'),
+    'L-ALLOC'=>movement('ALLOC1','XETH.S','1','0',7000,'earn','allocation'),
+    'L-REVERSAL'=>movement('ST1','XXRP','-0.1','0',8000,'staking'),
+    'L-PAIR-A'=>movement('PAIR','XXRP','1','0',9000,'staking'),
+    'L-PAIR-B'=>movement('PAIR','XXRP','-1','0',9000,'transfer'),
+];
+$unknown=snapshot($ambiguous);
+check($unknown['kraken_income_credit_count']===0 && $unknown['kraken_ledger_review_count']===6
+    && $unknown['kraken_transfer_history_verified']===false,
+    'ambiguous fork, futures return, allocation, reversal and paired credit remain unresolved');
+$reviews=$unknown['kraken_ledger_reviews'];
+check(count($reviews)===6 && count(array_filter($reviews,fn($r)=>$r['reference_group_size']===2))===2
+    && !isset($reviews[0]['amount'],$reviews[0]['id'],$reviews[0]['timestamp']),
+    'review projection exposes dates, direction and grouped references but not quantities or raw IDs');
+check(count(array_filter($reviews,fn($r)=>$r['reason']==='futures_wallet_basis_required'))===1,
+    'futures-wallet credit explicitly requires original cost provenance');
+$ambiguousDb=new Database(':memory:');$ambiguousLedger=new Ledger($ambiguousDb);
+$ambiguousAccount=$ambiguousLedger->createAccount('kraken','unresolved-fixture',null,['USD'=>'100']);
+$ambiguousPolicy=$incomePolicy;$ambiguousPolicy['account_id']=$ambiguousAccount;
+refuses(fn()=>(new Reconciler($ambiguousDb))->apply($ambiguousAccount,$unknown,$ambiguousPolicy),
+    'unclassified Kraken movements block M3 before partial financial replay',
+    'Kraken ledger movement requires origin or funding evidence; reconciliation blocked.');
+check((new Accounting($ambiguousDb))->rows('SELECT * FROM operations')===[],
+    'unresolved movement review cannot invent or partially commit acquisition inventory');
+$badFunding=new KrakenFixture();
+$badFunding->ledgerPages['']['ledger']['L-DEP']=movement('D2','ZUSD','2','0',1000,'deposit');
+$badFunding->fixtureDeposits=[funding('D2','USD','3','0',1000000)];
+$badFundingBatch=snapshot($badFunding);
+check($badFundingBatch['kraken_funding_ledger_verified']===false && $badFundingBatch['kraken_ledger_review_count']===1
+    && $badFundingBatch['kraken_ledger_reviews'][0]['reason']==='funding_financial_mismatch',
+    'funding status amount must agree with the authoritative wallet posting');
+$badFunding->fixtureDeposits=[];
+$missingFunding=snapshot($badFunding);
+check($missingFunding['kraken_funding_ledger_verified']===false
+    && $missingFunding['kraken_ledger_reviews'][0]['reason']==='funding_status_missing',
+    'missing funding status evidence is not treated as complete history');
+foreach ([$missing,$bad,$fee,$extra,$partial,$margin,$repeat,$budget,$legacy,$empty,$full,$reward,$ambiguous,$badFunding] as $c) {$c->close();}
 echo json_encode(['suite'=>'m3-kraken-history','status'=>'passed','checks'=>$checks,'network_requests'=>0,'exchange_orders_submitted'=>0],JSON_THROW_ON_ERROR).PHP_EOL;

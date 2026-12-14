@@ -187,7 +187,9 @@ final class Runtime
                         $rejected ? 'exchange_movement_rejected' : 'exchange_user_deposit_review_pending',
                         ['account_id' => $id] + $review,
                         $rejected
-                            ? 'Unclassified ledger movement was rejected and red-flagged: inter-user transfer support is not established for this exchange.'
+                            ? (($review['reason']??null)==='kraken_ledger_origin_requires_review'
+                                ? 'Kraken ledger movement requires origin or funding evidence; reconciliation blocked.'
+                                : 'Unclassified ledger movement was rejected and red-flagged: inter-user transfer support is not established for this exchange.')
                             : 'Unclassified ledger movement was soft-labeled user_deposit; confirmation or an explanation is pending.');
                 }
                 $previousReviews = $this->transferReviews->pending($id, 1)['count'];
@@ -239,9 +241,13 @@ final class Runtime
                                     ? $this->accounting->rows('SELECT * FROM markets WHERE id=? AND account_id=?', [$existing['market_id'],$id])[0]
                                     : $this->accounting->currencyMarket($id, $op['currency'], $account);
                                 if ($market === null) { continue; }
-                                if ($existing === null) {
+                                $income=isset($op['income']) || isset($meta['evidence']['income']);
+                                if ($existing === null || ($income && $existing['price_basis']===null)) {
                                     $batch['prices'][$op['id']] = await($prices->estimate($op['currency'], $market['quote_currency'], $op['timestamp']));
                                 }
+                                // Income has its own receipt-time basis. It
+                                // never needs a source-wallet FX transfer rate.
+                                if ($income) { continue; }
                                 $otherAccounts = array_filter($this->settings['accounts'], static fn ($a) => $a['account_id'] !== $id);
                                 $sourceQuotes = array_merge(array_column($otherAccounts, 'valuation_quote'),
                                     array_column($this->accounting->rows('SELECT DISTINCT quote_currency FROM markets WHERE base_currency=? AND account_id<>?', [$op['currency'],$id]), 'quote_currency'));
