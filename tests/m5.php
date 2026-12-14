@@ -254,6 +254,43 @@ try {
     } finally { $copy->close(); }
     ok(!file_exists($copyPath)&&!is_dir(dirname($copyPath)),'disposable qualification database and directory removed');
     refuses(fn()=>new QualificationLedger($root.'/missing.sqlite'),'qualification refuses missing source ledger');
+    // Kraken's full-ledger audit must disclose unresolved entries without
+    // replaying a partial financial history, even on the disposable copy.
+    $krakenDb=new Database($root.'/kraken-qualification.sqlite');$krakenLedger=new Ledger($krakenDb);
+    $krakenId=$krakenLedger->createAccount('kraken','fixture');
+    $krakenMarketReview=['account_id'=>$krakenId,'exchange'=>'kraken','symbol'=>'XRP/USD'];
+    $krakenPolicy=array_replace($settings,['account_id'=>$krakenId]);
+    $krakenSource=$krakenLedger->accountSnapshot($krakenId,true);
+    $krakenCopy=new QualificationLedger($krakenDb->path());
+    try {
+        $krakenVenue=new FakeExchange();$krakenVenue->wallet=wallet('0','0');
+        $krakenReview=new FinancialQualification($krakenCopy,$krakenVenue,
+            static function($id,$context)use($krakenVenue):array {
+                $now=(int)floor(microtime(true)*1000);
+                $movement=['source_ref'=>hash('sha256','fixture-fork'),'kind'=>'transfer','currency'=>'BCH',
+                    'amount'=>'1','timestamp'=>1000,'direction'=>'in','ledger_type'=>'transfer',
+                    'ledger_subtype'=>'','asset'=>'BCH','reference_group'=>null,'reference_group_size'=>1,
+                    'fee_present'=>false,'reason'=>'transfer_origin_unresolved'];
+                return ['complete'=>true,'started_at_ms'=>$now,'at_ms'=>$now,'orders'=>[],'trades'=>[],
+                    'operations'=>[],'balances'=>$krakenVenue->wallet,'unclassified_movements'=>[$movement],
+                    'kraken_trade_ledger_verified'=>true,'kraken_funding_ledger_verified'=>true,
+                    'kraken_transfer_history_verified'=>false,'kraken_ledger_entry_count'=>1,
+                    'kraken_ledger_summary'=>['transfer | - | BCH | in'=>1],'kraken_income_credit_count'=>0,
+                    'kraken_ledger_review_count'=>1,'kraken_ledger_reviews'=>[
+                        \Trademinator\Client\M3\KrakenMovements::project($movement)]];
+            });
+        $krakenReport=$krakenReview->check($krakenMarketReview,$krakenPolicy);
+        ok($krakenReport['status']==='needs_review' && $krakenReport['stage']==='kraken_ledger_review'
+            && $krakenReport['read_only_snapshot_verified'] && $krakenReport['pending_movement_reviews']===1
+            && !$krakenReport['isolated_replay'] && $krakenReport['m3_inventory_balanced']===null
+            && $krakenReport['kraken_ledger_reviews'][0]['reason']==='transfer_origin_unresolved',
+            'Kraken qualification reports all unresolved postings without partially replaying money');
+        ok(!isset($krakenReport['kraken_ledger_reviews'][0]['amount'])
+            && $krakenSource===$krakenLedger->accountSnapshot($krakenId,true)
+            && $krakenReport['exchange_orders_submitted']===0,'Kraken review preserves source ledger and redacts actual amounts');
+        unset($krakenReview);
+    } finally { $krakenCopy->close(); }
+    unset($krakenCopy,$krakenLedger,$krakenDb);
     // Real CCXT factory creates no requests until the snapshot is invoked.
     putenv('M5_READER_KEY=fixture-only');putenv('M5_READER_SECRET=fixture-only');
     $readerAccount=['account_id'=>'fixture','exchange'=>'bitso','history_since_ms'=>0,

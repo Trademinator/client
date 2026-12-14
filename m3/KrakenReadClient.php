@@ -35,7 +35,7 @@ class KrakenReadClient extends \ccxt\async\kraken
             }
             $response=$kind==='trades'
                 ?await($this->privatePostTradesHistory($request+['type'=>'all','consolidate_taker'=>false,'limit'=>$limit]))
-                :await($this->privatePostLedgers($request+['type'=>'trade']));
+                :await($this->privatePostLedgers($request+['type'=>'all']));
             $result=$response['result']??null;
             $rows=is_array($result)?($result[$kind]??null):null;
             if (!is_array($rows) || count($rows)>$limit) {
@@ -92,18 +92,26 @@ class KrakenReadClient extends \ccxt\async\kraken
                     $entry=Normalize::trade($trade);
                     $entry['quoted_fee']=Numbers::decimal($row['fee']);
                 } else {
-                    if (($row['type']??null)!=='trade' || !isset($row['fee'],$row['amount'],$row['refid'])) {
-                        throw new RuntimeException('Kraken trade ledger evidence is incomplete.');
+                    $type=$row['type']??null;
+                    $subtype=$row['subtype']??'';
+                    $asset=Normalize::currency($row['asset']??null);
+                    if (!is_string($type) || !preg_match('/^[a-z][a-z0-9_ -]{0,47}$/D',$type)
+                        || !is_string($subtype) || !preg_match('/^[a-z0-9_ -]{0,48}$/D',$subtype)
+                        || !isset($row['fee'],$row['amount']) || ($row['aclass']??null)!=='currency') {
+                        throw new RuntimeException('Kraken wallet ledger evidence is incomplete.');
                     }
                     $ledger=$this->parse_ledger_entry($row);
+                    $ref=$ledger['referenceId']??null;
                     $entry=['id'=>Normalize::id($ledger['id']??null),
-                        'referenceId'=>Normalize::id($ledger['referenceId']??null),
+                        'referenceId'=>$ref===null||$ref===''?null:Normalize::id($ref),
                         'currency'=>Normalize::currency($ledger['currency']??null),
                         'direction'=>$ledger['direction']??null,'timestamp'=>Normalize::timestamp($ledger),
                         'amount'=>Numbers::decimal($ledger['amount']??null),
-                        'fee'=>Numbers::decimal($row['fee'])];
-                    if (!in_array($entry['direction'],['in','out'],true)) {
-                        throw new RuntimeException('Kraken trade ledger evidence is incomplete.');
+                        'fee'=>Numbers::decimal($row['fee']),'type'=>$type,'subtype'=>$subtype,'asset'=>$asset];
+                    if (!in_array($entry['direction'],['in','out'],true)
+                        || ($type==='trade' && ($entry['referenceId']===null || str_contains($asset,'.')
+                            || !in_array($subtype,['','tradespot'],true)))) {
+                        throw new RuntimeException('Kraken wallet ledger evidence is incomplete.');
                     }
                 }
                 if ($entry['id']!==$id) { throw new RuntimeException('Invalid Kraken history identity.'); }

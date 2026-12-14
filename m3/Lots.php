@@ -36,7 +36,9 @@ final class Lots
         if ($parts === null) {
             $parts = [['id' => 'deposit','quantity' => Numbers::sub($row['amount'], self::fee($row, $market['base_currency'])),
                 'unit_cost' => $row['price_basis'],'acquired_at' => $row['occurred_at'],
-                'origin' => ['kind' => 'deposit','operation_id' => $row['id'],'estimated' => true,'basis' => $m['basis'] ?? null]]];
+                'origin' => ['kind' => $m['evidence']['income']['kind'] ?? 'deposit','operation_id' => $row['id'],
+                    'estimated' => true,'basis' => $m['basis'] ?? null]
+                    + (isset($m['evidence']['income']) ? ['income'=>$m['evidence']['income']] : [])]];
         }
         foreach ($parts as $part) {
             if ($isOrder) {

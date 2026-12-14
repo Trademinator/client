@@ -37,6 +37,7 @@ final class Transfers
                 if ($d['kind'] !== 'deposit' || $d['account_id'] === $w['account_id'] || $d['currency'] !== $w['currency'] || isset(Numbers::decode($d['metadata_json'])['m3']['transfer'])) {
                     continue;
                 }
+                if (isset(Numbers::decode($d['metadata_json'])['m3']['evidence']['income'])) { continue; }
                 $score = $this->score($w, $d);
                 if ($score >= $this->settings['transfer_medium_score']) {
                     $pairs[] = ['withdrawal' => $w['id'],'deposit' => $d['id'],'score' => $score];
@@ -140,6 +141,7 @@ final class Transfers
             }
             $wm = Numbers::decode($w['metadata_json']);
             $dm = Numbers::decode($d['metadata_json']);
+            if (isset($dm['m3']['evidence']['income'])) { throw new RuntimeException('Income acquisitions cannot be linked as external transfers.'); }
             $alreadyLinked = ($wm['m3']['transfer']['counterpart'] ?? null) === $deposit && ($dm['m3']['transfer']['counterpart'] ?? null) === $withdrawal;
             if ($alreadyLinked && !$refresh) {
                 return ['linked' => true,'idempotent' => true];

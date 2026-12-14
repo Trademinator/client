@@ -14,6 +14,8 @@ final class UnclassifiedMovementError extends \RuntimeException
         $this->diagnostic = ['reason' => 'unclassified_movement_rejected', 'red_flag' => true,
             'movement_ref' => $review['ref'], 'source_kind' => $review['source_kind'],
             'currency' => $review['currency'], 'amount' => $review['amount']];
-        parent::__construct('Unclassified movement was rejected: inter-user transfer support is not established for this exchange.');
+        parent::__construct(($review['reason']??null)==='kraken_ledger_origin_requires_review'
+            ? 'Kraken ledger movement requires origin or funding evidence; reconciliation blocked.'
+            : 'Unclassified movement was rejected: inter-user transfer support is not established for this exchange.');
     }
 }

@@ -97,6 +97,11 @@ final class MovementReviews
         $classification = MovementClassifier::classify($exchange, $kind);
         $decision = $classification['decision'] ?? null;
         $reason = $classification['reason'] ?? null;
+        if ($exchange==='kraken' && $source['source_kind']==='ledger_movement' && $decision==='reject') {
+            // Kraken wallet transfers, income and other ledger postings have
+            // several meanings. Do not imply that all are inter-user payments.
+            $reason='kraken_ledger_origin_requires_review';
+        }
         if (!in_array($decision, ['soft_label', 'reject'], true)
             || !is_string($reason) || !preg_match('/^[a-z][a-z0-9_]{0,99}$/D', $reason)) {
             throw new RuntimeException('Invalid unresolved-movement classification.');

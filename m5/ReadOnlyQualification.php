@@ -57,6 +57,10 @@ final class ReadOnlyQualification
             'fee_rounding_status'=>$rules['fee_rounding_status']??null,'live_fee_policy_ready'=>$rules['live_fee_policy_ready']??true,
             'trade_ledger_fee_verified'=>$batch['kraken_trade_ledger_verified']??null,
             'transfer_history_verified'=>$batch['kraken_transfer_history_verified']??null,
-            'read_only_stage'=>'requires_operator_review','controlled_live'=>'not_run','live_execution_qualified'=>false];
+            'read_only_stage'=>'requires_operator_review','controlled_live'=>'not_run','live_execution_qualified'=>false]
+            + ($m['exchange']==='kraken'?array_intersect_key($batch,array_flip([
+                'kraken_funding_ledger_verified','kraken_ledger_entry_count','kraken_ledger_summary',
+                'kraken_income_credit_count','kraken_ledger_review_count','kraken_ledger_reviews',
+            ])):[]);
     }
 }

@@ -96,7 +96,8 @@ final class CcxtAccount
                 // Do not silently substitute the incremental overlap cursor.
                 $tradeSince = $context['transfer_since_ms'] ?? $since;
                 $rawTrades = $this->krakenHistory('trades', $tradeSince, $started);
-                $feeLedger = $this->krakenHistory('ledger', $tradeSince, $started);
+                $walletLedger = $this->krakenHistory('ledger', $tradeSince, $started);
+                $feeLedger = array_values(array_filter($walletLedger,static fn($row)=>$row['type']==='trade'));
                 $this->requestContext = ['operation'=>'kraken_fee_matching','phase'=>'ledger_reconciliation'];
                 foreach (KrakenReadClient::actualFees($rawTrades, $feeLedger) as $trade) {
                     $trades[$trade['symbol'].'|'.$trade['id']] = $trade;
@@ -257,7 +258,7 @@ final class CcxtAccount
             } else {
                 // Transfer status may settle long after its creation timestamp.
                 // Re-read from the configured/Hard H0 boundary, not the trade cursor.
-                $transferSince = $this->rest instanceof BitsoReadClient ? ($context['transfer_since_ms'] ?? $since) : $since;
+                $transferSince = $this->rest instanceof BitsoReadClient || $kraken ? ($context['transfer_since_ms'] ?? $since) : $since;
                 foreach (['fetch_deposits' => 'deposit','fetch_withdrawals' => 'withdrawal'] as $method => $kind) {
                     foreach ($this->history($method, null, $transferSince) as $row) {
                         $op = Normalize::operation($row, $kind);
@@ -274,6 +275,12 @@ final class CcxtAccount
                 }
             }
             if ($kraken) {
+                $this->requestContext=['operation'=>'kraken_ledger_audit','phase'=>'ledger_reconciliation'];
+                $audit=KrakenMovements::audit($walletLedger,$operations);
+                $operations+=$audit['credits'];
+                foreach ($audit['reviews'] as $movement) {
+                    $unclassifiedMovements[$movement['source_ref']]=$movement;
+                }
                 $confirmed = $this->read('fetch_open_orders', [null,null,null,['trades'=>true]],
                     ['phase'=>'kraken_confirm_open_orders']);
                 if (!is_array($confirmed) || !array_is_list($confirmed)) {
@@ -308,7 +315,13 @@ final class CcxtAccount
                 'operations' => array_values($operations),'transfer_labels' => $transferLabels,
                 'unclassified_movements' => array_values($unclassifiedMovements),
                 'markets' => $loaded,'quotes' => $quotes,'complete' => true,'prices' => [],'history_only_orders' => $historyOnlyCount]
-                + ($kraken ? ['kraken_trade_ledger_verified'=>true,'kraken_transfer_history_verified'=>false] : []);
+                + ($kraken ? ['kraken_trade_ledger_verified'=>true,
+                    'kraken_transfer_history_verified'=>$audit['funding_verified'] && $audit['reviews']===[],
+                    'kraken_funding_ledger_verified'=>$audit['funding_verified'],
+                    'kraken_ledger_entry_count'=>$audit['entry_count'],'kraken_ledger_summary'=>$audit['summary'],
+                    'kraken_income_credit_count'=>count($audit['credits']),
+                    'kraken_ledger_review_count'=>count($audit['reviews']),
+                    'kraken_ledger_reviews'=>array_map(KrakenMovements::project(...),array_slice($audit['reviews'],0,100))] : []);
         })()->then(null, function (\Throwable $error): never {
             $this->failureContexts ??= new \WeakMap();
             $this->failureContexts[$error] = array_merge($this->requestContext,
@@ -356,7 +369,7 @@ final class CcxtAccount
         }
         for ($page=1;$page<=$this->settings['history_max_pages'];++$page) {
             $batch=$this->read('kraken_history_page',[$kind,$since,$until,$cursor],
-                ['phase'=>$kind==='trades'?'kraken_trades':'kraken_trade_ledger','page'=>$page,
+                ['phase'=>$kind==='trades'?'kraken_trades':'kraken_wallet_ledger','page'=>$page,
                     'limit'=>$kind==='trades'?KrakenReadClient::TRADE_LIMIT:KrakenReadClient::LEDGER_LIMIT,
                     'pagination_mode'=>'cursor','cursor_present'=>$cursor!==null]);
             $new=0;
