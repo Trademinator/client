@@ -266,6 +266,122 @@ try {
     $reader->close();
     putenv('M5_READER_KEY');putenv('M5_READER_SECRET');
 
+    // M5.2.11: actual stock CCXT NDAX API-key credential initialization.
+    $ndaxLogin=$root.'/ndax.login';
+    file_put_contents($ndaxLogin,"fixture-ndax-login@example.invalid\n");chmod($ndaxLogin,0600);
+    $ndaxEnv=['M5_NDAX_KEY'=>'fixture-ndax-key','M5_NDAX_SECRET'=>'fixture-ndax-secret','M5_NDAX_UID'=>'987654321',
+        'M5_NDAX_LOGIN'=>'fixture-ndax-login@example.invalid','M5_NDAX_SERVER_FIXTURE'=>'fixture-only-server-key'];
+    foreach ($ndaxEnv as $key=>$value) { putenv($key.'='.$value); }
+    try {
+        $ndaxAccount=['account_id'=>'ndax-fixture','exchange'=>'ndax','api_key_env'=>'M5_NDAX_KEY',
+            'secret_env'=>'M5_NDAX_SECRET','uid_env'=>'M5_NDAX_UID','login_file'=>'ndax.login','history_since_ms'=>0,
+            // Old password references must not be read by the NDAX API-key path.
+            'password_file'=>$root.'/nonexistent-personal-password'];
+        $ndaxSettings=\Trademinator\Client\M3\Settings::validate(['accounts'=>[$ndaxAccount]],$root);
+        $ndaxAccount=$ndaxSettings['accounts'][0];
+        ok($ndaxAccount['login_file']===$ndaxLogin,'NDAX login file is accepted and resolved relative to config');
+        $credentialOptions=\Trademinator\Client\M3\Settings::ccxtCredentials('ndax',$ndaxAccount);
+        ok($credentialOptions['login']===$ndaxEnv['M5_NDAX_LOGIN']&&$credentialOptions['uid']===$ndaxEnv['M5_NDAX_UID']
+            &&!isset($credentialOptions['password'])&&$credentialOptions['requiredCredentials']===['password'=>false],
+            'NDAX loads API credentials and login without reading personal password');
+        $envAccount=$ndaxAccount;unset($envAccount['login_file']);$envAccount['login_env']='M5_NDAX_LOGIN';
+        ok(\Trademinator\Client\M3\Settings::ccxtCredentials('ndax',$envAccount)===$credentialOptions,
+            'NDAX login environment reference uses same private credential loader');
+        ok(\Trademinator\Client\M1\EventRecord::safeText($ndaxEnv['M5_NDAX_LOGIN'])==='[REDACTED]',
+            'NDAX login value is redacted from event text');
+        foreach (['login','uid'] as $field) {
+            $missing=$ndaxAccount;unset($missing[$field.'_file'],$missing[$field.'_env']);
+            try {
+                \Trademinator\Client\M3\Settings::ccxtCredentials('ndax',$missing);
+                ok(false,'NDAX missing credential must be rejected');
+            } catch (\Trademinator\Client\M3\CredentialError $e) {
+                ok($e->diagnostic['reason']==='credential_reference_missing'&&$e->diagnostic['credential_field']===$field,
+                    'NDAX missing '.$field.' has a local account-scoped diagnostic');
+            }
+        }
+        putenv('M5_NDAX_UID=invalid-fixture-uid');
+        refuses(fn()=>\Trademinator\Client\M3\Settings::ccxtCredentials('ndax',$ndaxAccount),'NDAX rejects nonnumeric UID before network');
+        putenv('M5_NDAX_UID='.$ndaxEnv['M5_NDAX_UID']);
+        if (PHP_OS_FAMILY!=='Windows') {
+            chmod($ndaxLogin,0644);
+            try {
+                \Trademinator\Client\M3\Settings::ccxtCredentials('ndax',$ndaxAccount);
+                ok(false,'NDAX insecure login file must be rejected');
+            } catch (\Trademinator\Client\M3\CredentialError $e) {
+                ok($e->diagnostic['reason']==='credential_file_permissions'&&$e->diagnostic['credential_field']==='login',
+                    'NDAX login file enforces existing owner-only permissions');
+            }
+            chmod($ndaxLogin,0600);
+        }
+        $otherAccount=$envAccount;unset($otherAccount['password_file']);
+        $otherOptions=\Trademinator\Client\M3\Settings::ccxtCredentials('kraken',$otherAccount);
+        ok(!isset($otherOptions['requiredCredentials'])&&$otherOptions===\Trademinator\Client\M3\Settings::credentials($otherAccount),
+            'other exchanges retain normal credential handling');
+
+        // Exercise real CCXT fetch_accounts, with only the transport intercepted.
+        $sync=new class($credentialOptions+['enableRateLimit'=>false]) extends \ccxt\ndax {
+            public int $reads=0;
+            public function fetch($url,$method='GET',$headers=null,$body=null) {
+                if ($method!=='GET' || !str_ends_with(parse_url($url,PHP_URL_PATH),'/GetUserAccounts') || $body!==null) {
+                    throw new RuntimeException('Unexpected NDAX fixture request.');
+                }
+                parse_str(parse_url($url,PHP_URL_QUERY)??'',$query);
+                if (($query['UserId']??null)!==$this->uid || ($query['UserName']??null)!==$this->login
+                    || ($headers['APIKey']??null)!==$this->apiKey || ($headers['UserId']??null)!==$this->uid
+                    || !isset($headers['Nonce'],$headers['Signature']) || isset($headers['Authorization']) || isset($headers['APToken'])
+                    || $headers['Signature']!==hash_hmac('sha256',$headers['Nonce'].$this->uid.$this->apiKey,$this->secret)) {
+                    throw new RuntimeException('Incorrect NDAX API-key signed request.');
+                }
+                ++$this->reads;
+                return [449];
+            }
+        };
+        ok($sync->check_required_credentials(false)&&($sync->requiredCredentials['password']??true)===false
+            &&$sync->requiredCredentials['apiKey']&&$sync->requiredCredentials['secret']&&$sync->requiredCredentials['uid']&&$sync->requiredCredentials['login'],
+            'CCXT merges password override while retaining all required API credentials');
+        ok($sync->fetch_accounts()[0]['id']==='449'&&$sync->reads===1,
+            'real synchronous CCXT account discovery signs API-key GET without password');
+        $async=new class($credentialOptions+['enableRateLimit'=>false]) extends \ccxt\async\ndax {
+            public int $reads=0;
+            public function fetch($url,$method='GET',$headers=null,$body=null) {
+                if ($method!=='GET' || !str_ends_with(parse_url($url,PHP_URL_PATH),'/GetUserAccounts') || $body!==null) {
+                    throw new RuntimeException('Unexpected NDAX async fixture request.');
+                }
+                parse_str(parse_url($url,PHP_URL_QUERY)??'',$query);
+                if (($query['UserId']??null)!==$this->uid || ($query['UserName']??null)!==$this->login
+                    || ($headers['APIKey']??null)!==$this->apiKey || ($headers['UserId']??null)!==$this->uid
+                    || !isset($headers['Nonce'],$headers['Signature']) || isset($headers['Authorization']) || isset($headers['APToken'])
+                    || $headers['Signature']!==hash_hmac('sha256',$headers['Nonce'].$this->uid.$this->apiKey,$this->secret)) {
+                    throw new RuntimeException('Incorrect NDAX async API-key signed request.');
+                }
+                ++$this->reads;
+                return \React\Promise\resolve([449]);
+            }
+        };
+        ok(\React\Async\await($async->fetch_accounts())[0]['id']==='449'&&$async->reads===1,
+            'real asynchronous CCXT account discovery signs API-key GET without password');
+        $async->close();
+        $m3Reader=new \Trademinator\Client\M3\CcxtAccount('ndax',$ndaxSettings,$ndaxAccount);
+        ok($m3Reader->publicClient()->check_required_credentials(false)&&$m3Reader->publicClient()->password===null,
+            'M3 actual factory initializes NDAX API-key transport without password');
+        $m3Reader->close();
+        $m5Reader=CcxtSnapshot::create('ndax',$ndaxSettings,$ndaxAccount);
+        $m5ReaderInner=(new ReflectionProperty(CcxtSnapshot::class,'reader'))->getValue($m5Reader);
+        ok($m5ReaderInner->publicClient()->check_required_credentials(false)&&$m5ReaderInner->publicClient()->password===null,
+            'M5 snapshot factory initializes NDAX API-key transport without password');
+        $m5Reader->close();
+        $ndaxConfig=new \Trademinator\Client\M1\Config(['data_dir'=>$root.'/ndax-server','server_url'=>'https://example.invalid','server_api_key_env'=>'M5_NDAX_SERVER_FIXTURE']);
+        $m5Adapter=CcxtExchange::create($ndaxAccount,15000,new Authorization(),new Qualification(),new \Trademinator\Client\M4\Server($ndaxConfig));
+        $m5Inner=(new ReflectionProperty(CcxtExchange::class,'ccxt'))->getValue($m5Adapter);
+        ok($m5Inner->check_required_credentials(false)&&$m5Inner->password===null,'M5 execution factory initializes NDAX API-key transport without password');
+        refuses(fn()=>$m5Adapter->submit(['account_id'=>'ndax-fixture','exchange'=>'ndax','symbol'=>'BTC/CAD'],
+            ['side'=>'buy','price'=>'50000','quantity'=>'0.001','time_in_force'=>'GTC']),
+            'NDAX authentication compatibility does not grant execution authorization');
+    } finally {
+        foreach (array_keys($ndaxEnv) as $key) { putenv($key); }
+        @unlink($ndaxLogin);
+    }
+
     // Simulated CCXT boundary. These doubles never call a real network.
     $ccxt=new class {
         public string $id='bitso';public int $precisionMode=\ccxt\TICK_SIZE;

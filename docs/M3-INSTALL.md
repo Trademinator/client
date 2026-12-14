@@ -49,10 +49,32 @@ php bin/client.php stop --config=config.m2.local.json
 Copy `config.m3.example.json` to `config.m3.local.json`. Replace the account UUID
 and retain your existing Server settings. Set `BITSO_API_KEY`, `BITSO_API_SECRET`,
 and `TRADEMINATOR_API_KEY` in your service environment. Private `api_key_file`,
-`secret_file`, `password_file`, and `uid_file` references are also supported; Unix
+`secret_file`, `password_file`, `uid_file`, and `login_file` references are also supported; Unix
 files must be mode 0600. Credentials stay local and are excluded from status,
 financial evidence, and event output. Use exchange read permissions for this
 milestone. Unsupported account/permission configurations are `AUTH_BLOCKED`.
+
+NDAX uses API key, secret, numerical user ID, and login email for CCXT's
+account discovery. Supply the last two through uid_file / uid_env and
+login_file / login_env. For example:
+
+    {
+        "exchange": "ndax",
+        "api_key_file": "/home/user/.config/trademinator/keys/ndax.key",
+        "secret_file": "/home/user/.config/trademinator/keys/ndax.secret",
+        "uid_file": "/home/user/.config/trademinator/keys/ndax.uid",
+        "login_file": "/home/user/.config/trademinator/keys/ndax.login",
+        "history_since_ms": 0,
+        "valuation_quote": "CAD"
+    }
+
+The login file contains the account login email only. Do not store a personal
+NDAX password: the shared API-key credential path does not read or pass
+password references for NDAX. CCXT 4.5.57's password-required flag is disabled
+for that path only; the key, secret, UID, login and exchange signature remain
+required. This does not enable password-based sign-in, withdrawals or trading
+permissions. The authenticated account must still pass reconciliation.
+
 
 `history_since_ms` is explicit. Zero requests all accessible history; an older
 Hard H0 raises the lower bound automatically. Do not move it forward to conceal

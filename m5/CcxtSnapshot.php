@@ -26,7 +26,7 @@ final class CcxtSnapshot
         }
         $class=$exchange==='bitso'?BitsoReadClient::class:'\\ccxt\\async\\'.$exchange;
         if (!class_exists($class)) { throw new RuntimeException('Stock CCXT async adapter unavailable.'); }
-        $rest=new $class(Settings::credentials($account)+['enableRateLimit'=>true,'timeout'=>$settings['timeout_ms'],
+        $rest=new $class(Settings::ccxtCredentials($exchange, $account)+['enableRateLimit'=>true,'timeout'=>$settings['timeout_ms'],
             'number'=>'strval','options'=>['defaultType'=>'spot','maxRetriesOnFailure'=>0]]);
         return new self(new CcxtAccount($exchange,$settings,$account,$rest),$account['account_id']);
     }
