@@ -60,6 +60,7 @@
             "@php tests/m3-bitso-transfers.php",
             "@php tests/m3-bitso-account-history.php",
             "@php tests/m3-bitso-history-probe.php",
+            "@php tests/m3-kraken-history.php",
             "@php tests/m4.php",
             "@php tests/m4-config.php",
             "@php tests/m4-discovery.php",
@@ -105,7 +106,8 @@
             "@php tests/m3-coingecko-mappings.php",
             "@php tests/m3-bitso-transfers.php",
             "@php tests/m3-bitso-account-history.php",
-            "@php tests/m3-bitso-history-probe.php"
+            "@php tests/m3-bitso-history-probe.php",
+            "@php tests/m3-kraken-history.php"
         ],
         "test:m4": [
             "@php tests/m4.php",
@@ -126,7 +128,10 @@
             "@php tests/m4-timing-live.php",
             "@php tests/m4-operational-status.php"
         ],
-        "test:m5": "@php tests/m5.php"
+        "test:m5": [
+            "@php tests/m5.php",
+            "@php tests/m3-kraken-history.php"
+        ]
     },
     "config": {
         "sort-packages": true,

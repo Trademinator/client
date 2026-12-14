@@ -26,7 +26,7 @@ final class CcxtAccount
         }
         $this->options = ['enableRateLimit' => true,'timeout' => $settings['timeout_ms'],'newUpdates' => true,'number' => 'strval','options' => ['defaultType' => 'spot']];
         if ($rest === null) {
-            $class = $exchange === 'bitso' ? BitsoReadClient::class : '\\ccxt\\async\\'.$exchange;
+            $class = match ($exchange) { 'bitso' => BitsoReadClient::class, 'kraken' => KrakenReadClient::class, default => '\\ccxt\\async\\'.$exchange };
             if (!class_exists($class)) {
                 throw new RuntimeException('Exchange is unavailable in installed CCXT.');
             }
@@ -88,17 +88,48 @@ final class CcxtAccount
             $transferLabels = [];
             $unclassifiedMovements = [];
             $since = $context['since_ms'];
-            $accountWide = $this->rest instanceof BitsoReadClient;
-            $historySymbols = $accountWide ? [null] : $symbols;
-            foreach ($historySymbols as $symbol) {
-                foreach ($this->history('fetch_my_trades', $symbol, $since) as $row) {
-                    $trade = Normalize::trade($row);
+            $kraken = $this->rest instanceof KrakenReadClient;
+            $accountWide = $this->rest instanceof BitsoReadClient || $kraken;
+            if ($kraken) {
+                // Complete trade identities are needed to verify every order's
+                // fills. Keep the original H0/configured boundary for both scans.
+                // Do not silently substitute the incremental overlap cursor.
+                $tradeSince = $context['transfer_since_ms'] ?? $since;
+                $rawTrades = $this->krakenHistory('trades', $tradeSince, $started);
+                $feeLedger = $this->krakenHistory('ledger', $tradeSince, $started);
+                $this->requestContext = ['operation'=>'kraken_fee_matching','phase'=>'ledger_reconciliation'];
+                foreach (KrakenReadClient::actualFees($rawTrades, $feeLedger) as $trade) {
                     $trades[$trade['symbol'].'|'.$trade['id']] = $trade;
                 }
-                foreach ($this->history('fetch_open_orders', $symbol, null) as $row) {
+                $rawOrders = $this->read('fetch_open_orders', [null,null,null,['trades'=>true]],
+                    ['phase'=>'kraken_account_open_orders']);
+                if (!is_array($rawOrders) || !array_is_list($rawOrders)) {
+                    throw new RuntimeException('Invalid Kraken open-order list.');
+                }
+                foreach ($rawOrders as $row) {
+                    $row['cost']=null;
                     $o = Normalize::order($row);
+                    if (isset($orders[$o['id']]) || !in_array($o['status'],['open','partially_filled'],true)) {
+                        throw new RuntimeException('Invalid Kraken open-order list.');
+                    }
+                    // CCXT derives order cost from average price; the verified
+                    // ledger gross quote movements are authoritative instead.
+                    $o['cost'] = null;
                     $orders[$o['id']] = $o;
-                    $open[$o['id']] = true;
+                    $open[$o['id']] = $row;
+                }
+            } else {
+                $historySymbols = $accountWide ? [null] : $symbols;
+                foreach ($historySymbols as $symbol) {
+                    foreach ($this->history('fetch_my_trades', $symbol, $since) as $row) {
+                        $trade = Normalize::trade($row);
+                        $trades[$trade['symbol'].'|'.$trade['id']] = $trade;
+                    }
+                    foreach ($this->history('fetch_open_orders', $symbol, null) as $row) {
+                        $o = Normalize::order($row);
+                        $orders[$o['id']] = $o;
+                        $open[$o['id']] = true;
+                    }
                 }
             }
             $historicalSymbols = [];
@@ -116,7 +147,13 @@ final class CcxtAccount
                 // Absence from open-orders never means filled or cancelled.
                 if (!isset($orders[$id])) {
                     try {
-                        $orders[$id] = Normalize::order($this->read('fetch_order', [(string)$id, $symbol], ['symbol' => $symbol]));
+                        $rawOrder = $this->read('fetch_order', [(string)$id, $symbol], ['symbol' => $symbol]);
+                        if ($kraken) { $rawOrder['cost']=null; }
+                        $orders[$id] = Normalize::order($rawOrder);
+                        if ($kraken) {
+                            $orders[$id]['cost'] = null;
+                            KrakenReadClient::verifyOrder($rawOrder, $orders[$id], $observedByOrder[$id] ?? []);
+                        }
                     } catch (\Throwable $error) {
                         // Bitso removes terminal order details after about one hour. Verify
                         // ownership and amounts using full order trades; never invent FILLED.
@@ -146,6 +183,12 @@ final class CcxtAccount
                     throw new RuntimeException('Trade/order identity mismatch.');
                 }
                 if ($o['status'] === 'history_only') { continue; }
+                if ($kraken) {
+                    if (isset($open[$id])) {
+                        KrakenReadClient::verifyOrder($open[$id], $o, $observedByOrder[$id] ?? []);
+                    }
+                    continue;
+                }
                 if (bccomp($o['filled'], '0', 24) > 0 && $this->supports('fetchOrderTrades')) {
                     foreach ($this->history('fetch_order_trades', $symbol, null, (string)$id) as $row) {
                         $trade = Normalize::trade($row);
@@ -230,6 +273,23 @@ final class CcxtAccount
                     }
                 }
             }
+            if ($kraken) {
+                $confirmed = $this->read('fetch_open_orders', [null,null,null,['trades'=>true]],
+                    ['phase'=>'kraken_confirm_open_orders']);
+                if (!is_array($confirmed) || !array_is_list($confirmed)) {
+                    throw new RuntimeException('Invalid Kraken open-order list.');
+                }
+                $afterOpen=[];
+                foreach ($confirmed as $raw) {
+                    $raw['cost']=null;$order=Normalize::order($raw);
+                    if (isset($afterOpen[$order['id']])) { throw new RuntimeException('Invalid Kraken open-order list.'); }
+                    KrakenReadClient::verifyOrder($raw,$order,$observedByOrder[$order['id']]??[]);
+                    $afterOpen[$order['id']]=$order;
+                }
+                $beforeOpen=array_intersect_key($orders,$open);
+                ksort($beforeOpen);ksort($afterOpen);
+                if ($beforeOpen!==$afterOpen) { throw new RuntimeException('Kraken open orders changed during reconciliation.'); }
+            }
             $balance = Normalize::balances($this->read('fetch_balance', [], ['phase' => 'closing_balance']));
             if ($balanceBefore !== $balance) {
                 throw new RuntimeException('Wallet changed during reconciliation; repeat the account snapshot.');
@@ -247,7 +307,8 @@ final class CcxtAccount
             return ['at_ms' => $at,'started_at_ms' => $started,'since_ms' => $since,'balances' => $balance,'orders' => array_values($orders),'trades' => array_values($trades),
                 'operations' => array_values($operations),'transfer_labels' => $transferLabels,
                 'unclassified_movements' => array_values($unclassifiedMovements),
-                'markets' => $loaded,'quotes' => $quotes,'complete' => true,'prices' => [],'history_only_orders' => $historyOnlyCount];
+                'markets' => $loaded,'quotes' => $quotes,'complete' => true,'prices' => [],'history_only_orders' => $historyOnlyCount]
+                + ($kraken ? ['kraken_trade_ledger_verified'=>true,'kraken_transfer_history_verified'=>false] : []);
         })()->then(null, function (\Throwable $error): never {
             $this->failureContexts ??= new \WeakMap();
             $this->failureContexts[$error] = array_merge($this->requestContext,
@@ -285,6 +346,41 @@ final class CcxtAccount
     {
         return $this->failureContexts[$error] ?? [];
     }
+    private function krakenHistory(string $kind,int $since,int $until):array
+    {
+        $cursor=null;$cursors=[];$seen=[];$result=[];
+        // No custom filters or legacy cursors may narrow account history.
+        $method=$kind==='trades'?'fetch_my_trades':'fetch_ledger';
+        if (($this->account['history_params'][$method]??[])!==[]) {
+            throw new RuntimeException('Kraken account history requires the built-in cursor policy.');
+        }
+        for ($page=1;$page<=$this->settings['history_max_pages'];++$page) {
+            $batch=$this->read('kraken_history_page',[$kind,$since,$until,$cursor],
+                ['phase'=>$kind==='trades'?'kraken_trades':'kraken_trade_ledger','page'=>$page,
+                    'limit'=>$kind==='trades'?KrakenReadClient::TRADE_LIMIT:KrakenReadClient::LEDGER_LIMIT,
+                    'pagination_mode'=>'cursor','cursor_present'=>$cursor!==null]);
+            $new=0;
+            foreach ($batch['rows'] as $row) {
+                $id=$row['id'];
+                if (isset($seen[$id])) {
+                    if ($seen[$id]!==$row) { throw new RuntimeException('Conflicting Kraken history identity.'); }
+                    // Cursor pages must be disjoint. A repeated identity means
+                    // a changing snapshot or a broken cursor, not a safe skip.
+                    throw new RuntimeException('Kraken history pagination repeated an identity.');
+                }
+                $seen[$id]=$row;++$new;
+                if ($row['timestamp']>=$since) { $result[]=$row; }
+            }
+            $next=$batch['next'];
+            if ($next===null) { return $result; }
+            if ($new===0 || isset($cursors[$next]) || $next===$cursor) {
+                throw new RuntimeException('Kraken history pagination made no progress.');
+            }
+            $cursors[$next]=true;$cursor=$next;
+        }
+        throw new RuntimeException('History page budget exhausted; history is incomplete.');
+    }
+
     /** Bounded overlapping pagination; full or non-progressing pages never become a complete history. */
     private function history(string $method, ?string $symbol, ?int $since, ?string $orderId = null): array
     {

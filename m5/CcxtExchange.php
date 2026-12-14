@@ -125,6 +125,26 @@ final class CcxtExchange implements ExchangePort
         $metadata=$definition;
         $metadata['feeSide']??=$static['feeSide']??null;
         $metadata['percentage']??=$static['percentage']??null;
+        // Kraken is a documented variable-denomination venue. Its fee API
+        // has complete percentages but no guaranteed fee currency. Require
+        // the authenticated rates AND the existing reviewed Server ceiling.
+        if ($m['exchange']==='kraken') {
+            try {
+                Rules::feeRules($metadata,array_replace($accountFees,['feeSide'=>'quote']));
+                if (($accountFees['feeSide']??$metadata['feeSide']??null)!==null
+                    && !in_array($accountFees['feeSide']??$metadata['feeSide'],['base','quote','get','give'],true)) {
+                    throw new RuntimeException('Unsupported Kraken fee denomination.');
+                }
+                if ($this->information===null) { throw new RuntimeException('Missing reviewed Kraken fee ceiling.'); }
+                $published=$this->information->fees($m['exchange'],$m['symbol']);
+                $fees=self::mergeRates($accountFees,$definition,$static,$published);
+                $fees['percentage']=true;
+                return [$metadata,$fees,'server_published_fallback'];
+            } catch (Throwable $error) {
+                $reason=$error instanceof ServerRequestFailed?'http_'.$error->status:'incomplete_or_unavailable_published_fee_evidence';
+                $this->block($m,'fee_information_missing',$ccxtReason,$reason);
+            }
+        }
         // A complete account fee response needs no additional Server request.
         try {
             Rules::feeRules($metadata,$accountFees);
@@ -230,8 +250,9 @@ final class CcxtExchange implements ExchangePort
         }
         $ask=$m['exchange']==='cryptocom'?$this->bestAsk($m):null;
         try {
-            $rules=$ask!==null?Rules::cryptoComUsd($definition,$this->ccxt->precisionMode,$fees,$ask)
-                :Rules::from($definition,$this->ccxt->precisionMode,$fees,$availability);
+            $rules=$m['exchange']==='kraken'?Rules::krakenSpot($definition,$this->ccxt->precisionMode,$fees)
+                :($ask!==null?Rules::cryptoComUsd($definition,$this->ccxt->precisionMode,$fees,$ask)
+                :Rules::from($definition,$this->ccxt->precisionMode,$fees,$availability));
         } catch (MarketRulesUnavailable $error) {
             $this->block($m,'market_rules_incomplete',$error->getMessage(),'server_does_not_supply_market_limits_or_precision',
                 ['market_rules'=>$error->rules+['fee_source'=>$source,'fee_side_evidence'=>$fees['fee_side_evidence']??null],'missing_minimums'=>$error->missing]);
@@ -239,7 +260,7 @@ final class CcxtExchange implements ExchangePort
             $this->block($m,'market_rules_incomplete',EventRecord::safeText($error->getMessage()),'server_does_not_supply_market_limits_or_precision');
         }
         $rules['fee_source']=$source;
-        $rules['fee_side_evidence']=$fees['fee_side_evidence']??null;
+        $rules['fee_side_evidence']=$rules['fee_side_evidence']??$fees['fee_side_evidence']??null;
         // No current supported target advertises spot GTD in locked CCXT 4.5.57.
         $rules['buy_gtd']=false;
         $rules['gtd_advertised']=$this->ccxt->feature_value($symbol,'createOrder','timeInForce.GTD',false)===true;
@@ -295,6 +316,9 @@ final class CcxtExchange implements ExchangePort
     public function submit(array $market,array $order): array
     {
         $m=$this->writeScope($market);$r=$this->rules($m);
+        if (($r['live_fee_policy_ready']??true)!==true) {
+            throw new RuntimeException('Live fee policy is not fully qualified for this exchange.');
+        }
         $symbol=$m['symbol'];$side=$order['side'];$price=D::value($order['price'],true);$qty=D::value($order['quantity'],true);
         if (!Rules::valid($r,$side,$price,$qty)) { throw new RuntimeException('Order does not satisfy current CCXT limits.'); }
         if (($order['time_in_force']??null)!=='GTC') {

@@ -74,6 +74,10 @@ try {
     $exit=$report['status']==='read_only_evidence_passed'?0:1;
 } catch (Throwable $e) {
     $report['status']='needs_review';$report['stage']=$stage;
+    if ($stage==='account_history' && $snapshot!==null) {
+        $request=$snapshot->failureContext($e);
+        if ($request!==[]) { $report['failed_request']=$request; }
+    }
     if (in_array($stage,['m3_inventory_validation','m3_ledger_replay'],true)) {
         $report['read_only_snapshot_verified']=true;
     }

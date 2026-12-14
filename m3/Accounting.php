@@ -251,7 +251,7 @@ final class Accounting
             ?? throw new RuntimeException('Unknown Comptability market.');
         $price=Ledger::decimal($price,true);$highestFee=Ledger::decimal($highestFee);
         $minimumProfit=Ledger::decimal($minimumProfit);$reservedBase=Ledger::decimal($reservedBase);
-        if (bccomp($highestFee,'1',24)>=0 || !in_array($feeAsset,['base','quote'],true)) {
+        if (bccomp($highestFee,'1',24)>=0 || !in_array($feeAsset,['base','quote','either'],true)) {
             throw new RuntimeException('Unsupported conservative SELL fee.');
         }
         // An outstanding order in another market can consume the same LIFO
@@ -273,8 +273,10 @@ final class Accounting
         }
         // Exactly the ordering used by Accounting::rebuild().
         uasort($pool,static fn($a,$b)=>[$b['acquired_at'],$b['source_key']]<=>[$a['acquired_at'],$a['source_key']]);
-        $unit=$feeAsset==='base'?bcadd('1',$highestFee,24):'1';
-        $proceeds=$feeAsset==='quote'?bcmul($price,bcsub('1',$highestFee,24),48):$price;
+        // For variable fees, independently protect the maximum base debit
+        // and minimum quote proceeds. This also covers mixed-currency fills.
+        $unit=in_array($feeAsset,['base','either'],true)?bcadd('1',$highestFee,24):'1';
+        $proceeds=in_array($feeAsset,['quote','either'],true)?bcmul($price,bcsub('1',$highestFee,24),48):$price;
         $profit=bcadd('1',$minimumProfit,24);
         $eligible='0';
         foreach ($pool as $lot) {
