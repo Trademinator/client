@@ -107,6 +107,51 @@ final class Rules
         return $r;
     }
 
+    /**
+     * Kraken documents base/quote preferences, not guarantees. For read-only
+     * qualification retain authenticated percentage fees and a conservative
+     * provisional aggregate rounding buffer. Per-fill rounding and fee
+     * credits must still be qualified before any live order is allowed.
+     */
+    public static function krakenSpot(array $market,int $mode,array $fees):array
+    {
+        $r=self::inspect($market,$mode);
+        $r+=self::feeRules($market,array_replace($fees,['feeSide'=>'quote']));
+        if ($r['missing_minimums']!==[]) { throw new MarketRulesUnavailable($r,$r['missing_minimums']); }
+        $r['fee_asset']='either';
+        $r['fee_side_evidence']='documented_preference_not_guarantee';
+        $r['fee_policy_source']='https://support.kraken.com/articles/201893638-how-trading-fees-work-on-kraken';
+        $r['fee_rounding_status']='per_fill_unverified';
+        $r['live_fee_policy_ready']=false;
+        foreach (['base'=>'lot_decimals','quote'=>'cost_decimals'] as $currency=>$field) {
+            $places=$market['info'][$field]??null;
+            // CCXT strval mode returns the public decimal counts as strings.
+            if (is_string($places) && preg_match('/^(?:0|[1-9][0-9]?)$/D',$places)) { $places=(int)$places; }
+            if (!is_int($places) || $places<0 || $places>24) {
+                throw new RuntimeException('Kraken fee precision evidence is missing.');
+            }
+            $r['fee_'.$currency.'_step']=$places===0?'1':'0.'.str_repeat('0',$places-1).'1';
+        }
+        return $r;
+    }
+
+    /** An aggregate rounding allowance for offline sizing only. Never a
+     * verified bound for an arbitrarily fragmented execution. */
+    public static function sizingFee(array $r):string
+    {
+        if (($r['fee_asset']??null)!=='either') { return $r['highest_fee']; }
+        $baseMin=D::value($r['minimum_amount']??null,true);
+        $quoteMin=D::value($r['minimum_cost']??null,true);
+        $base=bcdiv($r['fee_base_step'],$baseMin,48);
+        $quote=bcdiv($r['fee_quote_step'],$quoteMin,48);
+        $extra=bccomp($base,$quote,48)>=0?$base:$quote;
+        $exact=bcadd($r['highest_fee'],$extra,48);
+        $fee=bcadd($exact,'0',24);
+        if (bccomp($exact,$fee,48)>0) { $fee=bcadd($fee,'0.000000000000000000000001',24); }
+        if (D::cmp($fee,'1')>=0) { throw new RuntimeException('Kraken aggregate fee bound is too large for sizing.'); }
+        return $fee;
+    }
+
     public static function rate(mixed $value): string
     {
         // Negative rebates never reduce the conservative fee bound.
@@ -135,7 +180,7 @@ final class Rules
     {
         return match($r['fee_asset']) {
             'get'=>$side==='buy'?'base':'quote',
-            'give'=>$side==='buy'?'quote':'base',
+            'give','either'=>$side==='buy'?'quote':'base',
             'base','quote'=>$r['fee_asset'],
             default=>throw new RuntimeException('Unsupported fee asset.'),
         };
@@ -146,9 +191,9 @@ final class Rules
     }
     public static function reserveUnit(array $r,string $side,string $price): string
     {
-        $fee=self::feeAsset($r,$side);
-        if ($side==='sell') { return $fee==='base'?D::add('1',$r['highest_fee']):'1'; }
-        $exact=bcmul($price,$fee==='quote'?D::add('1',$r['highest_fee']):'1',48);
+        $fee=self::feeAsset($r,$side);$rate=self::sizingFee($r);
+        if ($side==='sell') { return $fee==='base'?D::add('1',$rate):'1'; }
+        $exact=bcmul($price,$fee==='quote'?D::add('1',$rate):'1',48);
         $rounded=bcadd($exact,'0',24);
         return bccomp($exact,$rounded,48)>0?bcadd($rounded,'0.000000000000000000000001',24):$rounded;
     }

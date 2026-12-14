@@ -30,11 +30,11 @@ function wallet(string $usd='100',string $xrp='10'):array {
 }
 final class FakeExchange implements ExchangePort
 {
-    public array $log=[],$orders=[],$submitted=[],$wallet;
+    public array $log=[],$orders=[],$submitted=[],$wallet,$rulesOverride=[];
     public bool $loseSubmit=false,$loseCancel=false,$gtd=false,$unverifiable=false;
     public int $sequence=0;
     public function __construct() { $this->wallet=wallet(); }
-    public function rules(array $market):array { $this->log[]='rules';return rules($this->gtd); }
+    public function rules(array $market):array { $this->log[]='rules';return array_replace(rules($this->gtd),$this->rulesOverride); }
     public function openOrders(array $market):array {
         $this->log[]='open';
         return array_values(array_map(fn($o)=>$o['id'],array_filter($this->orders,
@@ -735,6 +735,79 @@ try {
             'Crypto.com private IP rejection cannot be bypassed with public fee fallback');
     }
 
+    // Kraken account fee rates are authenticated; currency preference is
+    // not a guarantee. Aggregate rounding is a conservative offline preview.
+    $krakenMarket=['symbol'=>'BTC/USD','spot'=>true,'active'=>true,
+        'precision'=>['price'=>'0.1','amount'=>'0.00000001'],
+        'limits'=>['amount'=>['min'=>'0.00006'],'cost'=>['min'=>'0.5']],
+        'info'=>['lot_decimals'=>'8','cost_decimals'=>'5']];
+    $krakenFees=['maker'=>'0.004','taker'=>'0.008','percentage'=>true,'tierBased'=>true];
+    $k=Rules::krakenSpot($krakenMarket,\ccxt\TICK_SIZE,$krakenFees);
+    ok($k['fee_asset']==='either'&&$k['highest_fee']==='0.008'
+        &&Rules::feeAsset($k,'buy')==='quote'&&Rules::feeAsset($k,'sell')==='base',
+        'Kraken variable fee policy reserves the currency being spent');
+    ok($k['fee_base_step']==='0.00000001'&&$k['fee_quote_step']==='0.00001'
+        &&D::cmp(Rules::sizingFee($k),'0.008')>0&&$k['fee_rounding_status']==='per_fill_unverified'
+        &&$k['live_fee_policy_ready']===false,
+        'Kraken aggregate rounding allowance comes from documented precision, not a live fee guarantee');
+    ok(D::cmp(Rules::reserveUnit($k,'buy','50000'),'50400')>0
+        &&D::cmp(Rules::reserveUnit($k,'sell','50000'),'1.008')>0,
+        'Kraken previews reserve a rounded conservative fee for either spending asset');
+    $noKrakenPrecision=$krakenMarket;unset($noKrakenPrecision['info']['cost_decimals']);
+    refuses(fn()=>Rules::krakenSpot($noKrakenPrecision,\ccxt\TICK_SIZE,$krakenFees),
+        'Kraken does not guess missing fee precision');
+    // Actual M3 LIFO calculation protects both dimensions at once; a mixture
+    // of base and quote deductions cannot overstate the profitable prefix.
+    $kfee='0.02';
+    $baseCapacity=$math->profitableSellCapacity($a,$mid,'4',$kfee,'base','0');
+    $quoteCapacity=$math->profitableSellCapacity($a,$mid,'4',$kfee,'quote','0');
+    $eitherCapacity=$math->profitableSellCapacity($a,$mid,'4',$kfee,'either','0');
+    ok(D::cmp($eitherCapacity,$baseCapacity)<=0&&D::cmp($eitherCapacity,$quoteCapacity)<=0,
+        'Kraken conservative Comptability capacity cannot exceed either single-currency outcome');
+    // Profit threshold where the combined adverse reserve matters.
+    ok($math->profitableSellCapacity($a,$mid,'3.08','0.02','either','0')==='0',
+        'mixed fee allowance can reject marginal LIFO sale rather than skip a lot');
+
+    $kraken=clone $ccxt;$kraken->id='kraken';$kraken->marketOverrides=['BTC/USD'=>$krakenMarket];
+    $kraken->accountFees=['BTC/USD'=>$krakenFees];
+    $kraken->fees=['trading'=>['maker'=>'0.0016','taker'=>'0.0026','percentage'=>true]];
+    $km=['account_id'=>'kraken-fixture','exchange'=>'kraken','symbol'=>'BTC/USD'];
+    [$ka,$kq]=approved([$km]);
+    $kinfo=new ExchangeInformation(static fn()=>['api_version'=>1,'exchanges'=>[['class'=>'kraken','name'=>'Kraken',
+        'fees'=>['scope'=>'spot','percentage'=>true,'published_taker_ceiling'=>'0.008','published_maker_ceiling'=>null,
+            'fee_side'=>null,'fee_side_quote_currencies'=>[],'reviewed_at'=>'2026-10-02',
+            'source'=>'https://www.kraken.com/features/fee-schedule']]]],$feeClock);
+    $kAdapter=new CcxtExchange($kraken,$km,$ka,$kq,$kinfo,$warn,$feeClock);
+    $kr=$kAdapter->rules($km);
+    ok($kr['highest_fee']==='0.008'&&$kr['fee_asset']==='either'
+        &&$kr['fee_side_evidence']==='documented_preference_not_guarantee'
+        &&$kr['live_fee_policy_ready']===false,'Kraken actual fee response and reviewed Server ceiling produce provisional market rules');
+    $writes=count($kraken->calls);
+    refuses(fn()=>$kAdapter->submit($km,['side'=>'buy','price'=>'50000','quantity'=>'0.001','time_in_force'=>'GTC']),
+        'Kraken unverified per-fill rounding independently blocks submission even with fixture authorization');
+    ok(count($kraken->calls)===$writes,'Kraken fee-policy gate prevents CCXT transmission');
+    $blockedVenue=new FakeExchange();$blockedVenue->rulesOverride=['live_fee_policy_ready'=>false];
+    $blockedAcct=new FakeAccounting($blockedVenue,$clock);
+    $blockedJournal=new Journal($root.'/kraken-fee-gate');
+    $blockedExec=new Execution($blockedJournal,$blockedVenue,$blockedAcct,$ka,$kq,$clock);
+    $blockedResult=$blockedExec->evaluate($km,$now,$now+60000,
+        static function(){throw new RuntimeException('Server signal must not be requested');},
+        static function(){throw new RuntimeException('Strategy must not be requested');});
+    ok($blockedResult['status']==='blocked_fee_policy'&&$blockedVenue->submitted===[],
+        'unverified fee policy blocks evaluation before the Server signal and any order');
+    $kraken->accountFees=['BTC/USD'=>['maker'=>'0.004','percentage'=>true]];
+    refuses(fn()=>(new CcxtExchange($kraken,$km,information:$kinfo,warning:$warn,clock:$feeClock))->rules($km),
+        'Kraken cannot substitute a public fee ceiling for missing authenticated rates');
+    // Factory selects shared actual-fee reader for M5.
+    putenv('M5_KRAKEN_KEY=fixture-only');putenv('M5_KRAKEN_SECRET=fixture-only');
+    $kAccount=['account_id'=>'fixture','exchange'=>'kraken','history_since_ms'=>0,
+        'api_key_env'=>'M5_KRAKEN_KEY','secret_env'=>'M5_KRAKEN_SECRET'];
+    $kSettings=\Trademinator\Client\M3\Settings::validate(['accounts'=>[$kAccount]]);
+    $reader=CcxtSnapshot::create('kraken',$kSettings,$kAccount);
+    ok($reader->readerClass()===\Trademinator\Client\M3\KrakenReadClient::class,
+        'M5 Kraken snapshot uses same actual-fee reader as M3');
+    $reader->close();putenv('M5_KRAKEN_KEY');putenv('M5_KRAKEN_SECRET');
+
     foreach (['bitso','kraken','ndax','binance','cryptocom'] as $exchange) {
         $class='\\ccxt\\'.$exchange;$instance=new $class();
         ok(($instance->features['spot']['createOrder']['timeInForce']['GTD']??false)!==true,
@@ -742,6 +815,6 @@ try {
     }
     echo json_encode(['milestone'=>'M5.2','status'=>'passed','checks'=>$checks,'network_requests'=>0,'exchange_orders_submitted'=>0],JSON_THROW_ON_ERROR).PHP_EOL;
 } finally {
-    unset($bridge,$math,$db,$ledger,$journal,$reopened,$restored,$service,$off,$notQualified);
+    unset($bridge,$math,$db,$ledger,$journal,$reopened,$restored,$service,$off,$notQualified,$blockedExec,$blockedJournal);
     gc_collect_cycles();Backup::removeTree($root);
 }

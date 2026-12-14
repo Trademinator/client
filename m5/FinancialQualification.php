@@ -51,7 +51,8 @@ final class FinancialQualification
         $pendingTransfers=(new TransferReviews($db))->pending($id,1)['count'];
         $pendingMovements=(new MovementReviews($db))->pending($id,1)['count'];
         $ready=$reconciled && ($registered['state']??null)==='ACTIVE' && $costKnown && $noUnmatched
-            && $pendingMovements===0 && $pendingTransfers===0 && $unpriced===0;
+            && $pendingMovements===0 && $pendingTransfers===0 && $unpriced===0
+            && ($m['exchange']!=='kraken' || ($batch['kraken_transfer_history_verified']??null)===true);
         return $report+[
             'status'=>$ready?'read_only_evidence_passed':'needs_review',
             'source_ledger_modified'=>false,'isolated_replay'=>true,

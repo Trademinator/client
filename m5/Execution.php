@@ -125,6 +125,10 @@ final class Execution
                     $this->mark($m,$slot,'complete',[]);
                     return ['status'=>'blocked_exchange_information','orders'=>[],'warning'=>$unavailable->context];
                 }
+                if (($rules['live_fee_policy_ready']??true)!==true) {
+                    $this->mark($m,$slot,'complete',[]);
+                    return ['status'=>'blocked_fee_policy','orders'=>[]];
+                }
                 if ($this->now()>=$nextEvaluation) {
                     $this->mark($m,$slot,'complete',[]);return ['status'=>'expired_slot','orders'=>[]];
                 }

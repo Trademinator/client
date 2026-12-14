@@ -53,6 +53,10 @@ final class Comptability implements AccountingPort
             || !is_array($batch['orders']??null)) {
             throw new RuntimeException('Fresh complete M3 account snapshot required after cancellation.');
         }
+        if ($market['exchange']==='kraken' && (($batch['kraken_trade_ledger_verified']??null)!==true
+            || ($batch['kraken_transfer_history_verified']??null)!==true)) {
+            throw new RuntimeException('Kraken requires verified trade ledger fees and transfer history for live reconciliation.');
+        }
         $terminal=[];
         foreach ($batch['orders'] as $order) {
             if (($order['symbol']??null)!==$m['symbol']) { continue; }
@@ -92,7 +96,7 @@ final class Comptability implements AccountingPort
     {
         $this->assertCurrent($market);
         $m=$this->market($market);
-        return $this->accounting->profitableSellCapacity($m['account_id'],$m['id'],$price,$rules['highest_fee'],
-            Rules::feeAsset($rules,'sell'),$minimumProfit,$reservedBase);
+        return $this->accounting->profitableSellCapacity($m['account_id'],$m['id'],$price,Rules::sizingFee($rules),
+            $rules['fee_asset']==='either'?'either':Rules::feeAsset($rules,'sell'),$minimumProfit,$reservedBase);
     }
 }
