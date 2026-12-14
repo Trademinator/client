@@ -406,6 +406,11 @@ final class Runtime
             default => ['reason' => 'authentication_rejected', 'detail' => 'Exchange rejected authentication. Check the API key/secret pair, key validity, IP restrictions, and system clock.'],
         };
         $exchange = $this->accounting->rows('SELECT exchange FROM exchange_accounts WHERE id=?', [$id])[0]['exchange'];
+        $specific = SyncDiagnostics::describe($error, $exchange);
+        if (($specific['reason'] ?? null) === 'ip_not_whitelisted') {
+            $diagnostic = $specific;
+            $this->states[$id]['warning'] = 'ip_not_whitelisted';
+        }
         $diagnostic = array_merge(['account_id' => $id, 'exchange' => $exchange, 'stage' => $stage], $diagnostic);
         $this->states[$id]['auth_error'] = $diagnostic;
         $this->emit('error', 'exchange_auth_blocked', $diagnostic,
