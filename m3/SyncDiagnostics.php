@@ -276,6 +276,17 @@ final class SyncDiagnostics
                 }
             }
         }
+        // Crypto.com's legacy 10003 and current 40103 both mean IP_ILLEGAL.
+        // Never expose the raw response (it may echo the original signed request).
+        if ($exchange === 'cryptocom' && is_a($error, 'ccxt\\BaseError')
+            && strlen($message) <= 65536 && str_starts_with($message, 'cryptocom ')) {
+            $body = json_decode(substr($message, 10), true, 16);
+            $code = is_array($body) ? ($body['code'] ?? null) : null;
+            if ((is_string($code) || is_int($code)) && in_array((string)$code, ['10003','40103'], true)) {
+                return ['reason' => 'ip_not_whitelisted', 'exchange_code' => (string)$code,
+                    'detail' => 'Crypto.com rejected the current IP address. Update the API key IP allowlist and reload the account.'];
+            }
+        }
         // Pinned CCXT's handle_http_status_code() formats errors as
         // "id id URL METHOD STATUS BODY". Extract only the numeric status from
         // that anchored prefix. URLs, headers and response text remain private.

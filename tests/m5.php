@@ -686,6 +686,55 @@ try {
     refuses(fn()=>(new CcxtExchange($wrong,$cross,warning:$warn,clock:$feeClock))->rules($cross),
         'non-USD spot market is blocked even when an account fee is available');
 
+    // M5.2.12A: real authenticated response shape with missing metadata.
+    $seconds=strtotime('2026-12-14T12:00:00Z');
+    $cryptoPublished=['api_version'=>1,'exchanges'=>[['class'=>'cryptocom','name'=>'Crypto.com',
+        'fees'=>['scope'=>'spot','percentage'=>true,'published_taker_ceiling'=>'0.005','published_maker_ceiling'=>null,
+            'fee_side'=>null,'fee_side_quote_currencies'=>[],'reviewed_at'=>'2026-10-01','source'=>'https://crypto.com/exchange/document/fees-limits'],
+        'spot_fee_convention'=>['scope'=>'spot','symbols'=>['ETH/USD'],'percentage'=>true,'fee_side'=>'get',
+            'evidence_status'=>'documented_examples','reviewed_at'=>'2026-12-14',
+            'source'=>'https://help.crypto.com/en/articles/9755982-arbitrage-trading-bot',
+            'additional_source'=>'https://exchange-docs.crypto.com/exchange/v1/rest-ws/index-insto-8556ea5c-4dbb-44d4-beb0-20a4d31f63a7.html']]]];
+    $cryptoInfo=new ExchangeInformation(static fn()=> $cryptoPublished,$feeClock);
+    $actual=clone $crypto;$actual->book=['symbol'=>'ETH/USD','bids'=>[['1999','1']],'asks'=>[['2000','1']]];
+    $actual->accountFees=['ETH/USD'=>['maker'=>'0.0025','taker'=>'0.005','percentage'=>null,'tierBased'=>null]];
+    $actual->marketOverrides['ETH/USD']+=['baseId'=>'ETH','quoteId'=>'USD'];
+    $actualAdapter=new CcxtExchange($actual,$cm,$ca,$cq,$cryptoInfo,$warn,$feeClock);
+    $r=$actualAdapter->rules($cm);
+    ok($r['fee_asset']==='get' && $r['fee_source']==='server_published_fallback'
+        && D::cmp($r['highest_fee'],'0.005')===0 && $r['minimum_cost']==='1'
+        && $r['fee_side_evidence']==='documented_examples',
+        'Crypto.com actual rate shape plus scoped reviewed denomination resolves market rules');
+    $actualAdapter->submit($cm,['side'=>'buy','price'=>'2000','quantity'=>'0.001','time_in_force'=>'GTC']);
+    ok(end($actual->calls)[5]===['timeInForce'=>'GTC','fee_instrument_name'=>'ETH'],
+        'Crypto.com BUY requests exact received currency through CCXT');
+    $actualAdapter->submit($cm,['side'=>'sell','price'=>'2000','quantity'=>'0.001','time_in_force'=>'GTC']);
+    ok(end($actual->calls)[5]===['timeInForce'=>'GTC','fee_instrument_name'=>'USD'],
+        'Crypto.com SELL requests exact received currency through CCXT');
+    $outside=array_replace($cm,['symbol'=>'BTC/USD']);
+    $actual->accountFees['BTC/USD']=$actual->accountFees['ETH/USD'];
+    refuses(fn()=>$actualAdapter->rules($outside),'Crypto.com reviewed ETH/USD denomination not assumed for unrelated market');
+    $missing=clone $actual;$missing->accountFees=[];
+    refuses(fn()=>(new CcxtExchange($missing,$cm,information:$cryptoInfo,warning:$warn,clock:$feeClock))->rules($cm),
+        'Crypto.com denomination and taker ceiling cannot replace missing maker evidence');
+    $denied=new class($actual) {
+        public string $id='cryptocom';
+        public array $has,$fees;
+        public int $precisionMode;
+        public function __construct(private object $actual){$this->has=$actual->has;$this->fees=$actual->fees;$this->precisionMode=$actual->precisionMode;}
+        public function fetch_trading_fees():array{throw new \ccxt\PermissionDenied('cryptocom {"code":10003,"original":"PRIVATE_SIGNATURE"}');}
+        public function __call($method,$args){return $this->actual->$method(...$args);}
+    };
+    $before=count($warnings);
+    try {
+        (new CcxtExchange($denied,$cm,information:$cryptoInfo,warning:$warn,clock:$feeClock))->rules($cm);
+        ok(false,'Crypto.com IP failure must block private access');
+    } catch(ExchangeInformationUnavailable $e) {
+        ok($e->context['reason']==='ip_not_whitelisted'&&$e->context['exchange_code']==='10003'
+            && !str_contains(json_encode($e->context),'PRIVATE_SIGNATURE') && count($warnings)===$before+1,
+            'Crypto.com private IP rejection cannot be bypassed with public fee fallback');
+    }
+
     foreach (['bitso','kraken','ndax','binance','cryptocom'] as $exchange) {
         $class='\\ccxt\\'.$exchange;$instance=new $class();
         ok(($instance->features['spot']['createOrder']['timeInForce']['GTD']??false)!==true,

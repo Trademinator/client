@@ -11,6 +11,7 @@ use Trademinator\Client\M4\ServerRequestFailed;
 use Trademinator\Client\M3\Normalize;
 use Trademinator\Client\M3\Numbers;
 use Trademinator\Client\M3\Settings;
+use Trademinator\Client\M3\SyncDiagnostics;
 use Trademinator\Client\M4\Decimal as D;
 
 /** No native endpoints, raw signed requests, generated order IDs, or polling loop. */
@@ -70,9 +71,9 @@ final class CcxtExchange implements ExchangePort
         $this->retryAt=($this->clock)()+self::RETRY_SECONDS;
         $this->blocked=$m+['reason'=>$reason,'ccxt_reason'=>$ccxtReason,'server_reason'=>$serverReason,
             'retry_after_seconds'=>self::RETRY_SECONDS,
-            'action'=>in_array($reason,['market_rules_incomplete','market_metadata_missing','market_availability_unverified'],true)
+            'action'=>$reason==='ip_not_whitelisted'?'Update the Crypto.com API key IP allowlist and reload the account.':(in_array($reason,['market_rules_incomplete','market_metadata_missing','market_availability_unverified'],true)
                 ?'Check CCXT market precision and limits; obtain authoritative evidence for missing restrictions. Do not substitute zero.'
-                :'Check CCXT capabilities/credentials and the Server /api/v1/client/exchanges endpoint; review config/exchange_fees.php.']+$details;
+                :'Check CCXT capabilities/credentials and the Server /api/v1/client/exchanges endpoint; review config/exchange_fees.php.')]+$details;
         $error=new ExchangeInformationUnavailable($this->blocked);
         try {
             if ($this->warning!==null) {
@@ -112,6 +113,12 @@ final class CcxtExchange implements ExchangePort
                 $ccxtReason='incomplete_authenticated_fee_evidence';
             }
         } catch (Throwable $error) {
+            $specific=SyncDiagnostics::describe($error,$m['exchange']);
+            if (($specific['reason']??null)==='ip_not_whitelisted') {
+                // A public fee fallback is not proof of private API access.
+                $this->block($m,'ip_not_whitelisted',$specific['reason'],'private_api_access_required',
+                    ['exchange_code'=>$specific['exchange_code'],'detail'=>$specific['detail']]);
+            }
             $accountFees=[];$ccxtReason='authenticated_fee_request_failed:'.get_class($error);
         }
         if (!is_array($accountFees)) { $accountFees=[]; }
@@ -305,6 +312,16 @@ final class CcxtExchange implements ExchangePort
         // Bitso and NDAX use their CCXT default GTC; other current adapters
         // accept the unified timeInForce parameter. Never add clientOrderId.
         $params=in_array($m['exchange'],['bitso','ndax'],true)?[]:['timeInForce'=>'GTC'];
+        if ($m['exchange']==='cryptocom' && $r['fee_asset']==='get') {
+            // Explicitly request the received token (the documented spot default).
+            // Use the exact CCXT market currency ID, not an assumed ticker alias.
+            $definition=$this->ccxt->market($symbol);
+            $feeId=$definition[$side==='buy'?'baseId':'quoteId']??null;
+            if (!is_string($feeId) || !preg_match('/^[A-Z0-9][A-Z0-9._-]{0,31}$/D',$feeId)) {
+                throw new RuntimeException('Crypto.com received fee instrument ID is unavailable.');
+            }
+            $params['fee_instrument_name']=$feeId;
+        }
         $ack=$this->ccxt->create_order($symbol,'limit',$side,$amount,$p,$params);
         $id=Normalize::id($ack['id']??null);
         // A successful create response may contain only the ID (e.g. Bitso).

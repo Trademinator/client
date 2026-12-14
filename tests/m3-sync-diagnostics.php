@@ -76,6 +76,26 @@ check(SyncDiagnostics::describe(new RuntimeException('Same-timestamp history has
 $malformed = new ccxt\ExchangeError('bitso {"success":false,"error":{"code":"PRIVATE_CODE","message":"PRIVATE_MESSAGE"}}');
 check(!str_contains(json_encode(SyncDiagnostics::describe($malformed, 'bitso')), 'PRIVATE_'), 'non-numeric response codes are not published');
 
+// Crypto.com legacy/current IP restrictions retain only a safe diagnosis.
+foreach ([10003,40103] as $code) {
+    $error=new ccxt\PermissionDenied('cryptocom '.json_encode(['code'=>$code,'message'=>'PRIVATE_MESSAGE','original'=>'PRIVATE_SIGNATURE']));
+    $diagnostic=SyncDiagnostics::describe($error,'cryptocom');
+    check($diagnostic['reason']==='ip_not_whitelisted' && $diagnostic['exchange_code']===(string)$code
+        && !str_contains(json_encode($diagnostic),'PRIVATE_'),'Crypto.com IP restriction '.$code.' is actionable and redacted');
+    $cryptoDb=new Database(':memory:');
+    $cryptoId=(new Ledger($cryptoDb))->createAccount('cryptocom','fixture');
+    $cryptoSettings=Settings::validate(['accounts'=>[['account_id'=>$cryptoId,'api_key_env'=>'UNUSED_KEY',
+        'secret_env'=>'UNUSED_SECRET','history_since_ms'=>0]]]);
+    $runtime=new Runtime($cryptoDb,$cryptoSettings,fn()=>throw $error);
+    $state=$runtime->status()['accounts'][$cryptoId];
+    check($state['state']==='AUTH_BLOCKED' && $state['warning']==='ip_not_whitelisted'
+        && $state['auth_error']['reason']==='ip_not_whitelisted' && !$state['rest_ok'],
+        'Crypto.com runtime blocks affected account and reports IP allowlist remedy');
+    $runtime->close();
+}
+check(SyncDiagnostics::describe(new RuntimeException('cryptocom {"code":10003}'),'cryptocom')['reason']!=='ip_not_whitelisted',
+    'local exception cannot impersonate Crypto.com response');
+
 // The actual pinned HTTP handler includes private URL/body text in its error.
 // The public diagnostic must retain only the status and a local explanation.
 $httpErrors = [];
