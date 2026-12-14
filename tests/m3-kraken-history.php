@@ -81,7 +81,9 @@ final class KrakenFixture extends KrakenReadClient
             'QueryOrders'=>array_intersect_key($this->fixtureOrders,array_flip(explode(',',(string)($params['txid']??'')))),
             default=>throw new RuntimeException('Unexpected Kraken fixture request.'),
         };
-        return resolve(['error'=>[],'result'=>$result]);
+        // Match CCXT's actual decoding boundary, including quoteJsonNumbers
+        // under strval. Returning the fixture array directly hid numeric types.
+        return resolve($this->parse_json(json_encode(['error'=>[],'result'=>$result],JSON_THROW_ON_ERROR)));
     }
     public function fetch_balance($params=[]):PromiseInterface { return resolve($this->fixtureWallet); }
     public function fetch_deposits(?string $code=null,?int $since=null,?int $limit=null,$params=[]):PromiseInterface { return resolve([]); }
@@ -98,6 +100,8 @@ function snapshot(KrakenFixture $client,int $pages=20,int $since=0,int $original
     return await($reader->snapshot(['symbols'=>['XRP/USD'],'since_ms'=>$since,'transfer_since_ms'=>$original,'known_orders'=>[]]));
 }
 $client=new KrakenFixture();
+$decoded=$client->parse_json('{"error":[],"result":{"trades":{},"count":0}}');
+check($decoded['result']['count']==='0','real CCXT strval JSON decoder quotes numeric Kraken count');
 $batch=snapshot($client,20,3500000,0);
 check($batch['complete']&&$batch['kraken_trade_ledger_verified']===true&&$batch['kraken_transfer_history_verified']===false
     &&count($batch['trades'])===3&&count($batch['orders'])===2,
@@ -152,5 +156,31 @@ $budget=new KrakenFixture();
 refuses(fn()=>snapshot($budget,1),'bounded page exhaustion fails closed','History page budget exhausted; history is incomplete.');
 $legacy=new KrakenFixture();unset($legacy->tradePages['']['cursor']);$legacy->tradePages['']['count']=3;
 refuses(fn()=>snapshot($legacy),'legacy truncated response without next cursor is rejected','Kraken history pagination is incomplete.');
-foreach ([$missing,$bad,$fee,$extra,$partial,$margin,$repeat,$budget,$legacy] as $c) {$c->close();}
+$empty=new KrakenFixture();
+$empty->tradePages=[''=>['trades'=>[],'count'=>'0']];
+$empty->ledgerPages=[''=>['ledger'=>[],'count'=>null]];
+$empty->fixtureOrders=[];
+$emptyBatch=snapshot($empty);
+check($emptyBatch['complete'] && $emptyBatch['trades']===[] && $emptyBatch['kraken_trade_ledger_verified'],
+    'empty final trade page with quoted zero and ledger null remains valid');
+$full=new KrakenFixture();
+$rows=[];
+for ($i=0;$i<KrakenReadClient::TRADE_LIMIT;$i++) {
+    $rows['T-FULL-'.$i]=rawTrade('O-FULL','buy','1','2','2','0',2000);
+}
+$full->tradePages=[''=>['trades'=>$rows,'count'=>'0']];
+$terminal=await($full->kraken_history_page('trades',0,3000000));
+check(count($terminal['rows'])===KrakenReadClient::TRADE_LIMIT && $terminal['next']===null,
+    'full terminal cursor page with quoted zero accepted without another request');
+$full->tradePages['']['count']='101';
+refuses(fn()=>await($full->kraken_history_page('trades',0,3000000)),
+    'quoted legacy count above returned rows still blocks incomplete history','Kraken history pagination is incomplete.');
+foreach (['0.0','-1','1e2','9223372036854775808',true] as $invalid) {
+    $badCount=new KrakenFixture();
+    $badCount->tradePages=[''=>['trades'=>[],'count'=>$invalid]];
+    refuses(fn()=>await($badCount->kraken_history_page('trades',0,3000000)),
+        'malformed or out-of-range count cannot authorize completion','Invalid Kraken history count.');
+    $badCount->close();
+}
+foreach ([$missing,$bad,$fee,$extra,$partial,$margin,$repeat,$budget,$legacy,$empty,$full] as $c) {$c->close();}
 echo json_encode(['suite'=>'m3-kraken-history','status'=>'passed','checks'=>$checks,'network_requests'=>0,'exchange_orders_submitted'=>0],JSON_THROW_ON_ERROR).PHP_EOL;

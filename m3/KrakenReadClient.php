@@ -47,14 +47,25 @@ class KrakenReadClient extends \ccxt\async\kraken
             if ($next!==null && (!is_string($next) || $next==='' || strlen($next)>8192)) {
                 throw new RuntimeException('Invalid Kraken history cursor.');
             }
-            // On old API deployments a silently ignored with_cursor could
-            // otherwise turn a capped legacy page into complete history.
-            if ($next===null && ($result['count']??null)!==null
-                && (!is_int($result['count']) || $result['count']>count($rows))) {
+            // CCXT's quoteJsonNumbers/strval mode quotes JSON integers before
+            // decoding. Normalize only exact, nonnegative integer counts.
+            // Do not coerce fractional, signed, or overflowing values to zero.
+            $count=$result['count']??null;
+            if (is_string($count) && preg_match('/^(?:0|[1-9][0-9]{0,18})$/D',$count)
+                && bccomp($count,(string)PHP_INT_MAX,0)<=0) {
+                $count=(int)$count;
+            }
+            if ($count!==null && (!is_int($count) || $count<0)) {
+                throw new RuntimeException('Invalid Kraken history count.');
+            }
+            // In cursor mode the documented count is 0 for trades and null
+            // for ledgers. Keep the old-server truncation guard; a positive
+            // count beyond the rows received is not evidence of completeness.
+            if ($next===null && $count!==null && $count>count($rows)) {
                 throw new RuntimeException('Kraken history pagination is incomplete.');
             }
             if ($next===null && count($rows)===$limit && !array_key_exists('cursor',$result)
-                && (!array_key_exists('count',$result) || ($kind==='trades'?$result['count']!==0:$result['count']!==null))) {
+                && (!array_key_exists('count',$result) || ($kind==='trades'?$count!==0:$count!==null))) {
                 throw new RuntimeException('Kraken history pagination is incomplete.');
             }
             if ($next!==null && $rows===[]) { throw new RuntimeException('Kraken history pagination made no progress.'); }
