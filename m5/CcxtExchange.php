@@ -42,7 +42,7 @@ final class CcxtExchange implements ExchangePort
         if (!in_array($exchange,self::TARGETS,true)) { throw new RuntimeException('Unsupported execution exchange.'); }
         $class='\\ccxt\\'.$exchange;
         if (!class_exists($class)) { throw new RuntimeException('CCXT exchange unavailable.'); }
-        return new self(new $class(Settings::credentials($account)+[
+        return new self(new $class(Settings::ccxtCredentials($exchange, $account)+[
             'enableRateLimit'=>true,'timeout'=>$timeout,'number'=>'strval',
             'options'=>['defaultType'=>'spot','maxRetriesOnFailure'=>0,'defaultTimeInForce'=>'GTC'],
         ]),$account,$authorization,$qualification,ExchangeInformation::fromServer($server),$warning);

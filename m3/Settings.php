@@ -39,7 +39,7 @@ final class Settings
         }
         $ids = [];
         foreach ($s['accounts'] as &$a) {
-            if (!is_array($a) || array_diff(array_keys($a), ['exchange','account_id','api_key_env','secret_env','password_env','uid_env','api_key_file','secret_file','password_file','uid_file','history_since_ms','valuation_quote','currency_markets','public_price_exchanges','coingecko_ids','coingecko_api_key_env','history_params','bitso_lightning_payment_hashes'])) {
+            if (!is_array($a) || array_diff(array_keys($a), ['exchange','account_id','api_key_env','secret_env','password_env','uid_env','login_env','api_key_file','secret_file','password_file','uid_file','login_file','history_since_ms','valuation_quote','currency_markets','public_price_exchanges','coingecko_ids','coingecko_api_key_env','history_params','bitso_lightning_payment_hashes'])) {
                 throw new InvalidArgumentException('Invalid exchange account configuration.');
             }
             if (!isset($a['account_id'])) {
@@ -56,7 +56,7 @@ final class Settings
             unset($a['bitso_lightning_payment_hashes']);
             // CoinGecko identities now come exclusively from the Server.
             unset($a['coingecko_ids']);
-            foreach (['api_key','secret','password','uid'] as $key) {
+            foreach (['api_key','secret','password','uid','login'] as $key) {
                 foreach (['env','file'] as $kind) {
                     $field = $key.'_'.$kind;
                     if (!isset($a[$field])) {
@@ -112,10 +112,51 @@ final class Settings
         unset($a);
         return $s;
     }
+    /**
+     * Account-bound CCXT credentials and narrowly scoped compatibility options.
+     * NDAX's API-key REST path signs with API key, secret, UID and nonce;
+     * GetUserAccounts also requires the login name. CCXT 4.5.57 marks the
+     * personal password required even on this path. Never read or pass it
+     * for NDAX. Password-based sign-in and withdrawals are not used here.
+     */
+    public static function ccxtCredentials(string $exchange, array $account): array
+    {
+        if ($exchange !== 'ndax') {
+            return self::credentials($account);
+        }
+        // Keep old configurations containing password references compatible,
+        // but never consume those references in the NDAX API-key path.
+        unset($account['password_env'], $account['password_file']);
+        foreach (['uid', 'login'] as $field) {
+            if (!isset($account[$field.'_file']) && !isset($account[$field.'_env'])) {
+                throw new CredentialError([
+                    'reason' => 'credential_reference_missing',
+                    'credential_field' => $field,
+                    'config_field' => $field.'_file',
+                    'detail' => $field === 'uid'
+                        ? 'NDAX requires a user ID reference (uid_file or uid_env).'
+                        : 'NDAX requires a login email reference (login_file or login_env).',
+                ]);
+            }
+        }
+        $credentials = self::credentials($account);
+        if (!preg_match('/^[0-9]+$/D', $credentials['uid']) || ltrim($credentials['uid'], '0') === '') {
+            throw new CredentialError([
+                'reason' => 'credential_empty_or_invalid',
+                'credential_field' => 'uid',
+                'config_field' => isset($account['uid_file']) ? 'uid_file' : 'uid_env',
+                'detail' => 'NDAX user ID must be a positive decimal integer.',
+            ]);
+        }
+        // The constructor deep-merges requiredCredentials with the exchange
+        // descriptor. Only password is relaxed, not key/secret/UID/login.
+        return $credentials + ['requiredCredentials' => ['password' => false]];
+    }
+
     public static function credentials(array $account): array
     {
         $result = [];
-        foreach (['api_key' => 'apiKey','secret' => 'secret','password' => 'password','uid' => 'uid'] as $field => $ccxt) {
+        foreach (['api_key' => 'apiKey','secret' => 'secret','password' => 'password','uid' => 'uid','login' => 'login'] as $field => $ccxt) {
             if (!isset($account[$field.'_env']) && !isset($account[$field.'_file'])) {
                 continue;
             }

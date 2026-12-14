@@ -30,7 +30,7 @@ final class CcxtAccount
             if (!class_exists($class)) {
                 throw new RuntimeException('Exchange is unavailable in installed CCXT.');
             }
-            $this->options += Settings::credentials($account);
+            $this->options += Settings::ccxtCredentials($exchange, $account);
             $rest = new $class($this->options);
             $class = '\\ccxt\\pro\\'.$exchange;
             if (class_exists($class)) {
