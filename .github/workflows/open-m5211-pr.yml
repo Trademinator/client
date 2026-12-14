@@ -1,0 +1,20 @@
+name: Open M5.2.11 PR
+on:
+  push:
+    branches:
+      - fix/m5-2-11-ndax-authentication
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  open-pr:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Open exact M5.2.11 pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh pr create --repo Trademinator/client \
+            --base main --head fix/m5-2-11-ndax-authentication \
+            --title "M5.2.11: NDAX API-key authentication without personal password" \
+            --body "Adds private login_file and login_env references and shares NDAX API-key credential initialization across M3 and M5. The CCXT password requirement is relaxed only for NDAX API-key authentication; key, secret, UID, login and signed requests remain required. Synthetic signed account discovery tests passed in synchronous and asynchronous CCXT. 170 M5, 26 M3 runtime, 8 M3 transport, 53 M4 checks, Composer validation and PHP lint passed. No live orders or Server changes. Real account access and minimum notional evidence remain pending."
