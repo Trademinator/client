@@ -1,0 +1,211 @@
+<?php
+declare(strict_types=1);
+namespace Trademinator\Client\M5;
+
+use Closure;
+use RuntimeException;
+use Trademinator\Client\M1\Database;
+use Trademinator\Client\M2\{Intelligence,ServerApi};
+use Trademinator\Client\M3\Numbers;
+use Trademinator\Client\M4\{Application,Decimal as D,PaperConfig,Server};
+
+/** Fresh read-only inputs for the versioned strategy. Does not size or authorize orders. */
+final class StrategyProvider
+{
+    private readonly Closure $clock;
+    private readonly array $scope;
+    private readonly array $policy;
+    private readonly int $periodMs;
+    private ?array $captured=null;
+
+    /** $read receives book/candles/risk, exact market identity, and fixed candle period. */
+    public function __construct(private readonly StrategyLedger $ledger,array $market,
+        private readonly string $subscription,private readonly string $period,private readonly Closure $read,
+        ?Closure $clock=null,array $policy=[])
+    {
+        $this->scope=Journal::market($market);
+        $this->clock=$clock??static fn():int=>(int)floor(microtime(true)*1000);
+        if (!ServerApi::identifier($subscription) || !preg_match('/^[1-9][0-9]{0,5}[mhdw]$/D',$period)) {
+            throw new RuntimeException('Strategy requires an exact subscription and fixed candle period.');
+        }
+        $this->periodMs=Application::periodMs($period);
+        if ($this->periodMs<1000 || $this->periodMs>2592000000) { throw new RuntimeException('Unsupported strategy candle period.'); }
+        if (array_diff(array_keys($policy),['policy','stale_ms','volume_participation','minimum_profit'])) {
+            throw new RuntimeException('Unknown strategy policy field.');
+        }
+        $policy+=['policy'=>'two_order','stale_ms'=>30000,'volume_participation'=>'0.01','minimum_profit'=>'0'];
+        if (!in_array($policy['policy'],['two_order','main_only'],true)
+            || !is_int($policy['stale_ms']) || $policy['stale_ms']<1 || $policy['stale_ms']>86400000) {
+            throw new RuntimeException('Invalid strategy policy.');
+        }
+        $policy['volume_participation']=D::value($policy['volume_participation'],true);
+        $policy['minimum_profit']=D::value($policy['minimum_profit']);
+        if (D::cmp($policy['volume_participation'],'1')>=0 || D::cmp($policy['minimum_profit'],'1')>=0) {
+            throw new RuntimeException('Invalid strategy participation or minimum profit.');
+        }
+        $this->policy=$policy;
+    }
+
+    /** Deliberately dormant: no daemon registration, exchange credentials, or execution grant. */
+    public static function create(Database $db,array $market,string $subscription,string $period,Server $server,
+        int $timeout=15000,array $policy=[]):self
+    {
+        $m=Journal::market($market);
+        if (!in_array($m['exchange'],['bitso','kraken','ndax','binance','cryptocom'],true)
+            || $timeout<1 || $timeout>300000) { throw new RuntimeException('Unsupported strategy feed.'); }
+        $class='\\ccxt\\'.$m['exchange'];
+        $ccxt=new $class(['enableRateLimit'=>true,'timeout'=>$timeout,'number'=>'strval',
+            'options'=>['defaultType'=>'spot','maxRetriesOnFailure'=>0]]);
+        return self::fromServer(new StrategyLedger($db),$m,$subscription,$period,$ccxt,$server,$policy);
+    }
+
+    public static function fromServer(StrategyLedger $ledger,array $market,string $subscription,string $period,
+        object $ccxt,Server $server,array $policy=[]):self
+    {
+        $m=Journal::market($market);
+        if (($ccxt->id??null)!==$m['exchange']) { throw new RuntimeException('Strategy public feed exchange mismatch.'); }
+        return new self($ledger,$m,$subscription,$period,static function(string $kind,array $scope,string $period)use($ccxt,$server):array {
+            return match($kind) {
+                'risk'=>$server->request('','risk-factor'),
+                'candles'=>$ccxt->fetch_ohlcv($scope['symbol'],$period,null,4),
+                'book'=>$ccxt->fetch_order_book($scope['symbol']),
+                default=>throw new RuntimeException('Unsupported strategy input read.'),
+            };
+        },policy:$policy);
+    }
+
+    public function assertAccountingScope(AccountingPort $accounting):void
+    {
+        if (!$accounting instanceof StrategyAccountingPort) {
+            throw new RuntimeException('Strategy requires accounting with a verifiable ledger scope.');
+        }
+        $accounting->assertStrategyScope($this->ledger);
+    }
+
+    private function signal(array $market,array $signal,int $now):array
+    {
+        $detail=$signal['evidence']['detail']??null;
+        if (!is_array($detail)) { throw new RuntimeException('Validated Server signal evidence is required by the strategy.'); }
+        $valid=Intelligence::validate($detail,$this->subscription,$this->period,$now,
+            exchange:$market['exchange'],symbol:$market['symbol']);
+        if ($valid['eligible']!==true || ($signal['eligible']??null)!==true
+            || $valid['action']!==($signal['action']??null)
+            || $valid['signal']['expires_at_ms']!==($signal['expires_at_ms']??null)) {
+            throw new RuntimeException('Strategy signal is unavailable, changed, or expired.');
+        }
+        return $valid;
+    }
+
+    private static function milliseconds(mixed $value):int
+    {
+        if (is_string($value) && preg_match('/^[0-9]{1,16}$/D',$value)
+            && bccomp($value,(string)PHP_INT_MAX,0)<=0) { $value=(int)$value; }
+        if (!is_int($value) || $value<0) { throw new RuntimeException('Invalid strategy observation timestamp.'); }
+        return $value;
+    }
+
+    private function fetch(string $kind,array $market):array
+    {
+        try {
+            $value=($this->read)($kind,$market,$this->period);
+            if (!is_array($value)) { throw new RuntimeException('Invalid input shape.'); }
+            return $value;
+        } catch (\Throwable $error) {
+            throw new RuntimeException('Strategy '.$kind.' evidence could not be read.',0,$error);
+        }
+    }
+
+    public function __invoke(array $market,array $signal,array $rules,array $balances,array $cycle=[]):array
+    {
+        $this->captured=null;$m=Journal::market($market);
+        if ($m!=$this->scope) { throw new RuntimeException('Strategy provider account or market mismatch.'); }
+        $started=($this->clock)();
+        foreach (['slot_ms','next_evaluation_ms','expires_at_ms'] as $field) {
+            if (!is_int($cycle[$field]??null)) { throw new RuntimeException('Strategy evaluation context is required.'); }
+        }
+        if ($cycle['slot_ms']<0 || $cycle['slot_ms']>$started || $cycle['next_evaluation_ms']<=$started
+            || $cycle['expires_at_ms']!==min($cycle['next_evaluation_ms'],$signal['expires_at_ms']??0)) {
+            throw new RuntimeException('Strategy evaluation context does not match the signal.');
+        }
+        $this->signal($m,$signal,$started);
+        $local=$this->ledger->snapshot($m);
+        if (($local['subscription_id']??null)!==$this->subscription) {
+            throw new RuntimeException('Strategy subscription does not match the active local market.');
+        }
+        // The same authenticated risk contract used by automatic M4 setup. No local default R.
+        $risk=ServerApi::validateRisk($this->fetch('risk',$m));
+        $rows=$this->fetch('candles',$m);
+        $bookStarted=($this->clock)();$raw=$this->fetch('book',$m);$now=($this->clock)();
+        if ($now<$bookStarted || $bookStarted<$started) { throw new RuntimeException('Strategy clock moved backwards.'); }
+        $this->signal($m,$signal,$now);
+        if (isset($raw['symbol']) && $raw['symbol']!==$m['symbol']) { throw new RuntimeException('Strategy order book symbol mismatch.'); }
+        $observed=array_key_exists('timestamp',$raw)&&$raw['timestamp']!==null
+            ? self::milliseconds($raw['timestamp']):$bookStarted;
+        $book=['observed_at_ms'=>$observed];
+        foreach (['bids','asks'] as $side) {
+            if (!is_array($raw[$side]??null) || count($raw[$side])>1000) { throw new RuntimeException('Invalid strategy order book.'); }
+            $book[$side]=[];
+            foreach ($raw[$side] as $level) {
+                if (!is_array($level) || count($level)<2) { throw new RuntimeException('Invalid strategy order book level.'); }
+                $book[$side][]=[Numbers::decimal($level[0]),Numbers::decimal($level[1])];
+            }
+        }
+        if (!array_is_list($rows) || count($rows)>1000) { throw new RuntimeException('Invalid strategy candle response.'); }
+        $closed=[];$last=-1;
+        foreach ($rows as $row) {
+            if (!is_array($row) || !array_is_list($row) || count($row)!==6) { throw new RuntimeException('Invalid strategy candle row.'); }
+            $at=self::milliseconds($row[0]);
+            if ($at<=$last || $at>$now) { throw new RuntimeException('Strategy candles are unordered or future dated.'); }
+            $last=$at;
+            if ($at+$this->periodMs>$now) { continue; }
+            $closed[]=[$at,...array_map(static fn($v):string=>Numbers::decimal($v),array_slice($row,1))];
+        }
+        $evidence=['book'=>$book,'candles'=>array_slice($closed,-3),'risk'=>$risk,
+            'quote_markets'=>$local['quote_markets'],'campaign'=>$local['campaign'],'period_ms'=>$this->periodMs,
+            'volume_participation'=>$this->policy['volume_participation'],'minimum_profit'=>$this->policy['minimum_profit'],
+            'policy'=>$this->policy['policy'],'local_fingerprint'=>$local['fingerprint']];
+        $context=$cycle+['now_ms'=>$now,'stale_ms'=>$this->policy['stale_ms']];
+        // The provider owns observation time and age policy, never caller-supplied overrides.
+        $context['now_ms']=$now;$context['stale_ms']=$this->policy['stale_ms'];
+        $candidates=Strategy::candidates($m,$signal,$rules,$evidence,$context);
+        $this->ledger->assertCurrent($m,$local);
+        $lastClosed=$evidence['candles'][count($evidence['candles'])-1][0];
+        $validUntil=min($cycle['expires_at_ms'],$observed+$this->policy['stale_ms'],
+            $started+$this->policy['stale_ms'],$lastClosed+2*$this->periodMs);
+        if ($now>=$validUntil) { throw new RuntimeException('Strategy evidence expired during capture.'); }
+        $inputs=['strategy_version'=>Strategy::VERSION,'market'=>$m,'subscription'=>$this->subscription,
+            'period'=>$this->period,'signal'=>$signal,'rules'=>$rules,'balances'=>$balances,'evidence'=>$evidence,'context'=>$context];
+        $digest=$inputs;unset($digest['subscription'],$digest['period']);
+        $this->captured=['inputs'=>$inputs,'ledger'=>$local,'valid_until_ms'=>$validUntil,
+            'input_sha256'=>PaperConfig::fingerprint($digest)];
+        return $candidates;
+    }
+
+    /** Called after asynchronous reads, including inside the adapter immediately before a write. */
+    public function assertCurrent(array $market,?string $expectedDigest=null):void
+    {
+        $m=Journal::market($market);$c=$this->captured;$now=($this->clock)();
+        if ($c===null || $m!=$this->scope || $now<$c['inputs']['context']['now_ms'] || $now>=$c['valid_until_ms']
+            || ($expectedDigest!==null && !hash_equals($c['input_sha256'],$expectedDigest))) {
+            throw new RuntimeException('Strategy evidence is absent, expired, or out of scope.');
+        }
+        $this->signal($m,$c['inputs']['signal'],$now);
+        $this->ledger->assertCurrent($m,$c['ledger']);
+    }
+
+    /** Private immutable-by-value inputs for an explicitly scoped offline decision replay. */
+    public function snapshot():array
+    {
+        $this->assertCurrent($this->scope);
+        return $this->captured['inputs']+['input_sha256'=>$this->captured['input_sha256']];
+    }
+
+    /** Redacted provenance only; neither balances nor candle/price/risk payloads are reported. */
+    public function report():array
+    {
+        if ($this->captured===null) { throw new RuntimeException('Strategy has no captured decision.'); }
+        return ['strategy_version'=>Strategy::VERSION,'input_sha256'=>$this->captured['input_sha256'],
+            'scope'=>'decision_planning','expires_at_ms'=>$this->captured['valid_until_ms'],
+            'legacy_paper_engine'=>'m4-paper-v1','legacy_equivalence'=>false];
+    }
+}

@@ -14,6 +14,10 @@ the dormant M5 coordinator, with exclusive financial ownership and generation
 checks through the final CCXT write boundary. The new
 `tools/m5-prepare-read-only.php` verifies the shared path in a disposable ledger
 and archive copy; it creates no exchange orders or execution permissions.
+M5.2.14 connects the existing strategy through a versioned, read-only input
+provider and compares its order plans with a separate paper decision adapter.
+Risk, market selection, actual-fill campaigns, candles and book freshness are
+verified before submission. The frozen `m4-paper-v1` simulator is unchanged.
 See [M5.2 design, limitations and offline acceptance](docs/M5.2.md).
 [M5.1](docs/M5.1.md) is retained as historical design evidence.
 
