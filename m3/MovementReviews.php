@@ -96,7 +96,8 @@ final class MovementReviews
                     throw new RuntimeException('Conflicting unclassified movement financial evidence.');
                 }
                 if ($prior['status']==='superseded') { continue; }
-                if ($prior['status']!=='rejected' || $prior['decision']!=='reject'
+                if (isset(Numbers::decode($prior['evidence_json'])['exchange_event'])
+                    || $prior['status']!=='rejected' || $prior['decision']!=='reject'
                     || $prior['reason']!=='kraken_ledger_origin_requires_review') {
                     throw new RuntimeException('Conflicting acquisition income provenance.');
                 }
@@ -159,7 +160,8 @@ final class MovementReviews
                 }
             }
             // A repeated observation cannot overwrite a future human decision.
-            if (in_array($previous['status'], ['confirmed', 'explained'], true)) {
+            if (in_array($previous['status'], ['confirmed', 'explained'], true)
+                || isset(Numbers::decode($previous['evidence_json'])['exchange_event'])) {
                 return self::project($previous) + ['changed' => false];
             }
             $changed = false;

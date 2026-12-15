@@ -5,7 +5,8 @@ namespace Trademinator\Client\M5;
 use PDO;
 use RuntimeException;
 use Throwable;
-use Trademinator\Client\M1\{Backup,Control,Database};
+use Trademinator\Client\M1\{Backup,Config,Control,Database};
+use Trademinator\Client\M3\AccountSetup;
 
 /** Consistent SQLite copy for qualification only; never open the live ledger as a writer. */
 final class QualificationLedger
@@ -49,6 +50,35 @@ final class QualificationLedger
     public function database():Database
     {
         return $this->copy??throw new RuntimeException('Qualification copy is closed.');
+    }
+
+    /** Resolve automatic bindings on this copy only. Never register an account on the source. */
+    public function resolveAccount(Config $config,string $exchange,?string $accountId=null):array
+    {
+        $db=$this->database();
+        $rows=$db->pdo()->query('SELECT id,exchange FROM exchange_accounts')->fetchAll();
+        $existing=array_column($rows,'exchange','id');
+        $settings=$config->exchange;
+        // Resolve using the same binding rules as M3, but only on the disposable copy.
+        $settings['accounts']=array_values(array_filter($settings['accounts'],static fn($a)=>
+            ($a['exchange']??$existing[$a['account_id']??'']??null)===$exchange));
+        if ($settings['accounts']===[]) { throw new RuntimeException('No configured account for selected exchange.'); }
+        $binding=$config->dataDir.'/exchange-account-bindings.json';
+        $scratch=dirname($db->path());
+        if (is_file($binding)) {
+            if (is_link($binding) || !copy($binding,$scratch.'/exchange-account-bindings.json')) {
+                throw new RuntimeException('Unable to copy existing account bindings.');
+            }
+            if (PHP_OS_FAMILY!=='Windows') { chmod($scratch.'/exchange-account-bindings.json',0600); }
+        }
+        $settings=AccountSetup::resolve($db,$settings,$scratch);
+        $accounts=array_values(array_filter($settings['accounts'],static fn($a)=>
+            $accountId===null || $a['account_id']===$accountId));
+        if (count($accounts)!==1 || ($existing[$accounts[0]['account_id']]??null)!==$exchange) {
+            throw new RuntimeException('Qualification requires one existing configured account; use --account if ambiguous.');
+        }
+        $account=$accounts[0];$account['exchange']=$exchange;
+        return [$settings,$account];
     }
 
     public function close():void

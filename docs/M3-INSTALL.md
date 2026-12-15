@@ -117,6 +117,89 @@ same-time funding dependencies remain blocked with
 
 ## Transport and history
 
+### Operator review of exchange movements
+
+Use this workflow when a complete account snapshot contains actual ledger
+postings that may be an exchange conversion, a forced liquidation or a fork
+distribution. A missing acquisition (`exchange_history_gap`) has no posting
+to approve. It needs further account history.
+
+Run these commands from the Client directory. Add `--account=UUID` whenever
+multiple accounts could match. The default report omits amounts, raw IDs,
+approval tokens and audit reasons.
+
+~~~sh
+php -d memory_limit=512M bin/client.php movement-review \
+    --config=config.local.json --exchange=kraken
+~~~
+
+Review uses the configured exchange's read-only credentials and a private
+copy of the existing ledger. It needs no running daemon. `unresolved_postings`
+counts individual ledger rows. A single proposal can cover two rows. Some
+rows may have no safe candidate. `no_unresolved_postings` describes the
+current capture only and grants no trading permissions.
+
+For a local inspection of the actual quantities, UTC timestamps and separate
+action tokens, run the following command. Keep its output private.
+
+~~~sh
+php -d memory_limit=512M bin/client.php movement-review \
+    --config=config.local.json --exchange=kraken --details=yes
+~~~
+
+Check the proposed event against the exchange statement or other independent
+account evidence. For a proposed conversion verify both legs and the net
+proceeds. For ETHW verify that the receipt was a new fork allocation. An
+actual movement from another wallet requires its original cost history.
+Leave the proposal pending if unsure. Rejecting a proposal disputes its
+classification and keeps the underlying postings unresolved.
+
+**Only when ready to record a decision**, stop the Client daemon, select
+one action below, replace the token placeholder and supply a short reason.
+Do not include secrets, account numbers or transaction IDs in the reason.
+The local shell may retain command arguments.
+
+~~~sh
+php -d memory_limit=512M bin/client.php movement-confirm \
+    --config=config.local.json --exchange=kraken \
+    --approve=CONFIRM_TOKEN --reason='Describe the evidence for this classification'
+~~~
+
+~~~sh
+php -d memory_limit=512M bin/client.php movement-reject \
+    --config=config.local.json --exchange=kraken \
+    --approve=REJECT_TOKEN --reason='Describe why the proposed classification is incorrect'
+~~~
+
+The Client takes the local daemon lock, captures fresh evidence and verifies
+the exact action, account, proposal, quantities, references, timing and prior
+decision history. One action covers every leg in its proposal. A rejection
+can be reconsidered with a fresh confirmation token. A confirmed event is
+immutable through these commands. Changed or missing evidence blocks replay.
+A prior decision cannot be silently replaced by a different one.
+
+Decisions persist in the local SQLite review records. The source account
+requires fresh reconciliation. The commands never submit orders, initiate
+transfers, create manual balancing entries or write source financial operations.
+While any posting remains unresolved, the Client withholds the proposed
+financial operations. Before saving the last confirmation it runs M3 inventory
+validation, Comptability and wallet reconciliation in the private copy.
+If this fails, the last decision remains unsaved. Earlier decisions remain
+auditable.
+
+Inspect the decision history locally, even without exchange access.
+
+~~~sh
+php bin/client.php movement-history --config=config.local.json --exchange=kraken
+~~~
+
+Use `--details=yes` locally to include reasons, timestamps and quantities.
+Rerun `tools/m5-qualify-read-only.php` to inspect the isolated replay.
+Normal M3 synchronization revalidates the original postings and applies
+confirmed events to the source ledger together with the other account
+history. Historical pricing may remain incomplete. A successful quantity
+replay alone does not qualify the account for live trading.
+
 ### Inspect a missing Bitso conversion
 
 When a Bitso receipt shows a deposit, conversion or transfer that does not appear

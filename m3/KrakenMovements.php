@@ -147,6 +147,8 @@ final class KrakenMovements
             'ledger_type'=>$row['type'],'ledger_subtype'=>$row['subtype'],'asset'=>$row['asset'],
             'reference_group'=>$row['referenceId']===null?null:substr(hash('sha256',$row['referenceId']),0,16),
             'reference_group_size'=>$row['referenceId']===null?1:count($groups[$row['referenceId']]??[]),
+            'reference_hash'=>$row['referenceId']===null?null:hash('sha256',$row['referenceId']),
+            'balance_cleared'=>isset($row['balance_after'])?bccomp($row['balance_after'],'0',24)===0:null,
             'fee_present'=>bccomp($row['fee'],'0',24)>0,'reason'=>$reason];
     }
 

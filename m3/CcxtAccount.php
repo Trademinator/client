@@ -213,7 +213,16 @@ final class CcxtAccount
                 throw new RuntimeException('CCXT lacks complete transfer history for this exchange.');
             }
             if ($ledgerFallback) {
-                foreach ($this->history('fetch_ledger', null, $since) as $row) {
+                $ledgerSince=$context['transfer_since_ms']??$since;
+                $ledgerRows=$this->history('fetch_ledger', null, $ledgerSince);
+                $referenceCounts=[];
+                foreach ($ledgerRows as $row) {
+                    if (is_string($row['referenceId']??null) && $row['referenceId']!=='') {
+                        $ref=hash('sha256',$row['referenceId']);
+                        $referenceCounts[$ref]=($referenceCounts[$ref]??0)+1;
+                    }
+                }
+                foreach ($ledgerRows as $row) {
                     $kind = MovementClassifier::safeKind($row['type'] ?? null);
                     if (!in_array($kind, ['transaction','deposit','withdrawal'], true)) {
                         if (($row['status'] ?? null) === 'ok'
@@ -228,6 +237,15 @@ final class CcxtAccount
                                 'currency' => Normalize::currency($row['currency'] ?? null), 'amount' => $amount,
                                 'timestamp' => Normalize::timestamp($row),
                                 'direction' => in_array($row['direction'] ?? null, ['in','out'], true) ? $row['direction'] : null];
+                            // A missing fee is unknown. Only an explicitly fee-free
+                            // pair with one authoritative reference can be proposed.
+                            if ($kind==='transfer' && is_string($row['referenceId']??null) && $row['referenceId']!==''
+                                && isset($row['fee']['cost']) && Numbers::decimal($row['fee']['cost'])==='0'
+                                && Normalize::fees($row)===[]) {
+                                $group=hash('sha256',$row['referenceId']);
+                                $movement+=['reference_hash'=>$group,'reference_group_size'=>$referenceCounts[$group],
+                                    'fee_present'=>false];
+                            }
                             if (isset($unclassifiedMovements[$ref]) && $unclassifiedMovements[$ref] !== $movement) {
                                 throw new RuntimeException('Conflicting unclassified movement financial evidence.');
                             }
@@ -314,6 +332,8 @@ final class CcxtAccount
             return ['at_ms' => $at,'started_at_ms' => $started,'since_ms' => $since,'balances' => $balance,'orders' => array_values($orders),'trades' => array_values($trades),
                 'operations' => array_values($operations),'transfer_labels' => $transferLabels,
                 'unclassified_movements' => array_values($unclassifiedMovements),
+                'movement_scope'=>['account'=>$this->account['account_id']??null,'exchange'=>$this->exchange,
+                    'since_ms'=>$kraken?$tradeSince:($ledgerSince??$since)],
                 'markets' => $loaded,'quotes' => $quotes,'complete' => true,'prices' => [],'history_only_orders' => $historyOnlyCount]
                 + ($kraken ? $audit['report']
                     + ['kraken_trade_ledger_verified'=>true,

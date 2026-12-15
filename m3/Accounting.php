@@ -68,6 +68,10 @@ final class Accounting
     /** Call inside one account reconciliation transaction after all pages have been fetched. */
     public function ingest(string $account, array $batch, array $settings): void
     {
+        if (isset($batch['movement_input'])) {
+            $verified=(new MovementDecisions($this->db))->prepare($account,$batch);
+            if ($verified['unclassified_movements']!==[]) { throw new RuntimeException('Operator movement review is incomplete.'); }
+        }
         $this->prepareMarkets($account, $batch);
         $groups = [];
         foreach ($batch['trades'] as $trade) {
@@ -149,6 +153,11 @@ final class Accounting
         }
         foreach ($batch['operations'] as $op) {
             $income=$op['income']??null;
+            $event=$op['exchange_event']??null;
+            if (($event!==null || preg_match('/^(deposit|withdrawal):exchange-event:/D',$op['id']))
+                && !isset($batch['movement_input'])) {
+                throw new RuntimeException('Movement decision conflicts with ledger evidence.');
+            }
             if ($income!==null || str_starts_with($op['id'],'deposit:kraken-income:')) {
                 $exchange=$this->rows('SELECT exchange FROM exchange_accounts WHERE id=?',[$account])[0]['exchange']??null;
                 if ($exchange!=='kraken') { throw new RuntimeException('Invalid Kraken income evidence.'); }
@@ -174,6 +183,9 @@ final class Accounting
             if ($existing !== null) {
                 $meta = Numbers::decode($existing['metadata_json']);
                 $previous = $meta['m3']['evidence'] ?? null;
+                if (($previous['exchange_event']??null)!==$event || ($event!==null && $previous!==$op)) {
+                    throw new RuntimeException('Movement decision conflicts with ledger evidence.');
+                }
                 if (($previous['income']??null)!==$income) {
                     throw new RuntimeException('Conflicting acquisition income provenance.');
                 }
@@ -194,11 +206,12 @@ final class Accounting
                 // A first valuation can be unavailable. Retry income basis
                 // until historical evidence exists; never overwrite an
                 // existing estimated or operator-confirmed price.
-                if ($income!==null && $existing['price_basis']===null && $existing['market_id']!==null
-                    && isset($batch['prices'][$op['id']])) {
+                if (($income!==null || $event!==null) && $op['kind']==='deposit'
+                    && $existing['price_basis']===null && $existing['market_id']!==null) {
                     $owner=$this->rows('SELECT * FROM markets WHERE account_id=? AND id=?',
                         [$account,$existing['market_id']])[0];
-                    $basis=self::incomeBasis($batch['prices'][$op['id']],$op,$owner);
+                    $basis=self::acquisitionBasis($batch,$op,$owner);
+                    if ($basis===null) { continue; }
                     $meta['m3']['basis']=$basis;
                     $this->execute('UPDATE operations SET price_basis=?,metadata_json=? WHERE id=?',
                         [$basis['price'],Numbers::json($meta),$existing['id']]);
@@ -207,8 +220,7 @@ final class Accounting
                 continue;
             }
             $market = $this->currencyMarket($account, $op['currency'], $settings);
-            $basis = $batch['prices'][$op['id']] ?? null;
-            if ($income!==null && $basis!==null) { $basis=self::incomeBasis($basis,$op,$market); }
+            $basis=self::acquisitionBasis($batch,$op,$market);
             $this->ledger->recordOperation(['account_id' => $account,'market_id' => $market['id'] ?? null,'exchange_operation_id' => $op['id'],
                 'kind' => $op['kind'],'currency' => $op['currency'],'amount' => $op['amount'],'price_basis' => $basis['price'] ?? null,
                 'occurred_at' => Numbers::iso($op['timestamp']),
@@ -219,7 +231,8 @@ final class Accounting
             $op = $this->rows("SELECT * FROM operations WHERE account_id=? AND exchange_operation_id=? AND kind='deposit'", [$account,(string)$exchangeId])[0] ?? null;
             if ($op === null) { continue; }
             $meta = Numbers::decode($op['metadata_json']);
-            if (isset($meta['m3']['transfer']) || isset($meta['m3']['evidence']['income'])) { continue; }
+            if (isset($meta['m3']['transfer']) || isset($meta['m3']['evidence']['income'])
+                || isset($meta['m3']['evidence']['exchange_event'])) { continue; }
             $changed = false;
             foreach ($rates as $currency => $rate) {
                 if ($rate !== null && !isset($meta['m3']['fx_rates'][$currency])) {
@@ -234,6 +247,35 @@ final class Accounting
         }
         $this->bindCashOperations($account, $settings);
         $this->bindQuoteMarkets($account, $settings);
+    }
+    private static function acquisitionBasis(array $batch,array $op,?array $market):?array
+    {
+        $basis=$batch['prices'][$op['id']]??null;
+        if (!isset($op['income']) && !isset($op['exchange_event'])) { return $basis; }
+        $debit=$op['exchange_event']['debit']??null;
+        if ($op['kind']==='withdrawal' || $debit!==null) {
+            if ($basis!==null) { throw new RuntimeException('Unexpected price for reviewed conversion.'); }
+            if ($op['kind']==='withdrawal' || $market===null) { return null; }
+            $quote=$market['quote_currency'];
+            $rate=$batch['movement_rates'][$op['id']]??null;
+            if ($debit['currency']===$quote) {
+                $rate=['source'=>'quote_currency','price'=>'1','quote'=>$quote,'at_ms'=>$debit['timestamp'],
+                    'estimated'=>true,'asset'=>$quote];
+            } elseif ($rate===null) { return null; }
+            if (($rate['asset']??null)!==$debit['currency'] || (($rate['source']??null)==='quote_currency'
+                && $debit['currency']!==$quote)) { throw new RuntimeException('Invalid historical conversion evidence.'); }
+            $rate=self::incomeBasis($rate,$debit,$market);
+            // Use the actual debit and net proceeds. Round an indivisible unit
+            // cost up at ledger scale, never infer or subtract an embedded fee.
+            $cost=bcmul($debit['amount'],$rate['price'],48);
+            $price=bcdiv($cost,$op['amount'],24);
+            if (bccomp(bcmul($price,$op['amount'],48),$cost,48)<0) {
+                $price=bcadd($price,'0.000000000000000000000001',24);
+            }
+            return ['price'=>Ledger::decimal($price,true),'source'=>'exchange_conversion','rate'=>$rate,
+                'quote'=>$quote,'at_ms'=>$op['timestamp'],'estimated'=>$debit['currency']!==$quote];
+        }
+        return $basis===null?null:self::incomeBasis($basis,$op,$market);
     }
     private static function incomeBasis(array $basis,array $op,?array $market):array
     {
@@ -384,6 +426,9 @@ final class Accounting
                         $tradeId = $origin['trade_id'] ?? 'legacy:'.$origin['exchange_order_id'];
                         $lot['execution'] = 'order:'.$origin['order_id'].':'.$tradeId;
                     }
+                    if (isset($origin['exchange_event']['debit']) && $lot['source_type']==='operation') {
+                        $lot['execution']='exchange-event:'.$origin['exchange_event']['id'];
+                    }
                     $pool[$lot['source_key']] = $lot;
                 }
             }
@@ -421,6 +466,8 @@ final class Accounting
                 $event = ['at' => $op['occurred_at'], 'sequence' => [$op['exchange_operation_id']],
                     'priority' => 2, 'table' => 'operations', 'row' => $op];
                 if ($op['kind'] === 'withdrawal') {
+                    $economicEvent=Numbers::decode($op['metadata_json'])['m3']['evidence']['exchange_event']??null;
+                    if ($economicEvent!==null) { $event['execution']='exchange-event:'.$economicEvent['id']; }
                     $events[] = $event + ['key' => 'withdrawal:'.$op['id'], 'kind' => 'withdrawal',
                         'currency' => $op['currency'], 'quantity' => Numbers::add($op['amount'], Lots::fee($op, $op['currency']))];
                 }

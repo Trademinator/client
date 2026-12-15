@@ -30,7 +30,8 @@ final class Transfers
         $rows = $this->operations();
         $pairs = [];
         foreach ($rows as $w) {
-            if ($w['kind'] !== 'withdrawal' || isset(Numbers::decode($w['metadata_json'])['m3']['transfer'])) {
+            if ($w['kind'] !== 'withdrawal' || isset(Numbers::decode($w['metadata_json'])['m3']['transfer'])
+                || isset(Numbers::decode($w['metadata_json'])['m3']['evidence']['exchange_event'])) {
                 continue;
             }
             foreach ($rows as $d) {
@@ -38,6 +39,7 @@ final class Transfers
                     continue;
                 }
                 if (isset(Numbers::decode($d['metadata_json'])['m3']['evidence']['income'])) { continue; }
+                if (isset(Numbers::decode($d['metadata_json'])['m3']['evidence']['exchange_event'])) { continue; }
                 $score = $this->score($w, $d);
                 if ($score >= $this->settings['transfer_medium_score']) {
                     $pairs[] = ['withdrawal' => $w['id'],'deposit' => $d['id'],'score' => $score];
@@ -141,6 +143,9 @@ final class Transfers
             }
             $wm = Numbers::decode($w['metadata_json']);
             $dm = Numbers::decode($d['metadata_json']);
+            if (isset($wm['m3']['evidence']['exchange_event']) || isset($dm['m3']['evidence']['exchange_event'])) {
+                throw new RuntimeException('Exchange events cannot be linked as wallet transfers.');
+            }
             if (isset($dm['m3']['evidence']['income'])) { throw new RuntimeException('Income acquisitions cannot be linked as external transfers.'); }
             $alreadyLinked = ($wm['m3']['transfer']['counterpart'] ?? null) === $deposit && ($dm['m3']['transfer']['counterpart'] ?? null) === $withdrawal;
             if ($alreadyLinked && !$refresh) {

@@ -638,6 +638,11 @@ final class Ledger
             } }
             foreach ($labels as $row) { $this->insert('transfer_labels', $row); }
             foreach ($movementReviews as $row) { $this->insert('movement_reviews', $row); }
+            // Cross-posting decisions must restore as a complete event. Verify
+            // before committing the replacement, including archived audit rows.
+            if ($movementReviews!==[]) {
+                (new \Trademinator\Client\M3\MovementDecisions($this->database))->history($id);
+            }
             if (!$this->database->integrityCheck()['ok']) { throw new RuntimeException('Restored snapshot failed database integrity checks.'); }
             // Validate arithmetic/lot links; unknown acquisition cost is deliberately retained.
             $this->accountState($id);
@@ -716,6 +721,22 @@ final class Ledger
                     if (($archived[$field] ?? null) !== $current[$field]) {
                         throw new RuntimeException('Movement review snapshot conflicts with observed financial identity.');
                     }
+                }
+                $saved=self::decode($archived['evidence_json'])['exchange_event']??null;
+                $active=self::decode($current['evidence_json'])['exchange_event']??null;
+                if ($saved!==null && $active===null) {
+                    if (!in_array($current['status'],['pending_confirmation','rejected'],true)) {
+                        throw new RuntimeException('Conflicting movement decision histories.');
+                    }
+                    continue;
+                }
+                if ($saved!==null && $active!==null) {
+                    $common=min(count($saved['audit']),count($active['audit']));
+                    if ($saved['id']!==$active['id']
+                        || array_slice($saved['audit'],0,$common)!==array_slice($active['audit'],0,$common)) {
+                        throw new RuntimeException('Conflicting movement decision histories.');
+                    }
+                    if (count($saved['audit'])>count($active['audit'])) { continue; }
                 }
             }
             // Gap amounts and review outcomes can change with new history. Live
