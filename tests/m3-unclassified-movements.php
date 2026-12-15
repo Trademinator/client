@@ -280,6 +280,37 @@ try {
         'unknown native type retains its quantity and time with a canonical safe classification');
     check(!str_contains(Numbers::json($ledgerBatch['unclassified_movements']),'PRIVATE_'),
         'unclassified ledger capture excludes raw identifiers descriptions and counterparties');
+    // The generic CCXT path requires an isolated, explicitly fee-free group.
+    $pairId=$ledger->createAccount('ndax','Paired transfer fixture',null,['CAD'=>'10']);
+    $pairSettings=settings($pairId);
+    $pairRest=new MovementLedgerRest();
+    $pairRest->balance='5';
+    $shared=['referenceId'=>'PRIVATE_CONVERSION','fee'=>['cost'=>'0']];
+    $pairRest->ledger=[
+        ledgerRow('PRIVATE_CREDIT','transfer',$shared),
+        ledgerRow('PRIVATE_DEBIT','transfer',$shared+['currency'=>'CAD','direction'=>'out','amount'=>'10']),
+    ];
+    $pairReader=new CcxtAccount('ndax',$pairSettings,$pairSettings['accounts'][0],$pairRest);
+    $pairCapture=fn()=>await($pairReader->snapshot(['symbols'=>[],'known_orders'=>[],'since_ms'=>0]));
+    $pairBatch=$pairCapture();
+    $operator=new \Trademinator\Client\M3\MovementDecisions($db);
+    $proposal=$operator->prepare($pairId,$pairBatch,true)['movement_proposals'][0];
+    check($proposal['rule']==='shared_ledger_reference' && $proposal['status']==='pending'
+        && !str_contains(Numbers::json($proposal),'PRIVATE_'),'two matching transfer legs propose a conversion without raw metadata');
+    $pairRest->ledger[0]['referenceId']='OTHER';
+    check(!isset($operator->prepare($pairId,$pairCapture())['movement_proposals']),
+        'two currencies at the same timestamp cannot establish a generic pair');
+    $pairRest->ledger[0]['referenceId']=$shared['referenceId'];unset($pairRest->ledger[0]['fee']);
+    check(!isset($operator->prepare($pairId,$pairCapture())['movement_proposals']),
+        'absence of fee evidence is distinct from a confirmed zero');
+    $operator->decide($pairId,$pairBatch,'confirm',$proposal['confirm_token'],'Synthetic conversion statement');
+    $pairPolicy=array_replace($pairSettings['accounts'][0],['valuation_quote'=>'CAD']);
+    $replay=(new Reconciler($db))->apply($pairId,$pairBatch,$pairPolicy);
+    $credit=(new \Trademinator\Client\M3\Accounting($db))->rows(
+        "SELECT price_basis FROM operations WHERE account_id=? AND kind='deposit'",[$pairId]);
+    check($replay['reconciled'] && $credit[0]['price_basis']==='2',
+        'an operator-confirmed conversion uses the exact quote debit divided by received quantity');
+    $pairReader->close();
     $badLedger = new MovementLedgerRest();
     $badLedger->ledger = [ledgerRow('PRIVATE_MALFORMED','transfer',['amount'=>null])];
     $badAdapter = new CcxtAccount('ndax',$ledgerSettings,$ledgerSettings['accounts'][0],$badLedger);

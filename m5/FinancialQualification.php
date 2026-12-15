@@ -5,7 +5,7 @@ namespace Trademinator\Client\M5;
 use Closure;
 use RuntimeException;
 use Trademinator\Client\M1\Ledger;
-use Trademinator\Client\M3\{Accounting,Reconciler,TransferReviews,MovementReviews};
+use Trademinator\Client\M3\{Accounting,Reconciler,TransferReviews,MovementReviews,MovementDecisions};
 
 /** Replays read-only account evidence using M3, exclusively on a disposable qualification ledger. */
 final class FinancialQualification
@@ -26,24 +26,30 @@ final class FinancialQualification
         $context['transfer_since_ms']=$context['since_ms'];
         $context['symbols']=array_values(array_unique([...$context['symbols'],$m['symbol']]));
         $batch=null;
-        $probe=new ReadOnlyQualification($this->exchange,function(string $accountId,array $context)use(&$batch,$progress):array {
+        $probe=new ReadOnlyQualification($this->exchange,function(string $accountId,array $context)use(&$batch,$progress,$db):array {
             $progress?->__invoke('account_history');
-            $batch=($this->snapshot)($accountId,$context);
+            $batch=(new MovementDecisions($db))->prepare($accountId,($this->snapshot)($accountId,$context));
             return $batch;
         });
         $progress?->__invoke('market_rules_and_wallet');
         $report=$probe->check($m,$context);
+        if (isset($batch['movement_input'])) {
+            $report['movement_proposals']=array_slice($batch['movement_proposals'],0,100);
+            $report['movement_proposal_count']=count($batch['movement_proposals']);
+            $report['operator_confirmed_postings']=$batch['operator_confirmed_postings'];
+        }
         if (!is_array($batch['operations']??null)) { throw new RuntimeException('Account transfer evidence is incomplete.'); }
         // Surface ALL ambiguous Kraken ledger rows before M3's deliberate
         // fail-closed unclassified-movement gate. No partial financial replay.
-        if ($m['exchange']==='kraken' && ($batch['kraken_ledger_review_count']??0)>0) {
+        if (($m['exchange']==='kraken' && ($batch['kraken_ledger_review_count']??0)>0)
+            || (isset($batch['movement_input']) && $batch['unclassified_movements']!==[])) {
             (new MovementReviews($db))->observeLedgerMovements($id,$batch);
-            return $report+['status'=>'needs_review','stage'=>'kraken_ledger_review',
+            return $report+['status'=>'needs_review','stage'=>$m['exchange']==='kraken'?'kraken_ledger_review':'movement_review',
                 'source_ledger_modified'=>false,'isolated_replay'=>false,
                 'm3_wallet_reconciled'=>false,'m3_inventory_balanced'=>null,
                 'pending_movement_reviews'=>(new MovementReviews($db))->pending($id,1)['count'],
                 'history_boundary_ms'=>$context['since_ms'],
-                'transfer_evidence_count'=>count(array_filter($batch['operations'],static fn($op)=>!isset($op['income']))),
+                'transfer_evidence_count'=>count(array_filter($batch['operations'],static fn($op)=>!isset($op['income']) && !isset($op['exchange_event']))),
                 'financial_replay'=>'not_run_unclassified_ledger_movements',
                 'pricing_policy'=>'existing_ledger_basis_only','production_financial_preparation'=>'not_qualified',
                 'exchange_orders_submitted'=>0,'exchange_orders_cancelled'=>0];
@@ -71,7 +77,7 @@ final class FinancialQualification
             'status'=>$ready?'read_only_evidence_passed':'needs_review',
             'source_ledger_modified'=>false,'isolated_replay'=>true,
             'history_boundary_ms'=>$context['since_ms'],
-            'transfer_evidence_count'=>count(array_filter($batch['operations'],static fn($op)=>!isset($op['income']))),
+            'transfer_evidence_count'=>count(array_filter($batch['operations'],static fn($op)=>!isset($op['income']) && !isset($op['exchange_event']))),
             'historical_orders_count'=>$batch['history_only_orders']??0,
             'partial_order_count'=>count(array_filter($batch['orders'],static fn($o)=>isset($o['amount'],$o['filled'])
                 && bccomp($o['filled'],'0',24)>0 && bccomp($o['filled'],$o['amount'],24)<0)),

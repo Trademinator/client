@@ -42,6 +42,7 @@ final class Reconciler
     public function validateInventory(string $account, array $batch, array $settings): void
     {
         if (($batch['complete'] ?? false) !== true) { throw new RuntimeException('Incomplete exchange snapshot.'); }
+        $batch=(new MovementDecisions($this->db))->prepare($account,$batch);
         $this->reviewUnclassifiedMovements($account, $batch);
         $preview = null;
         $this->inventoryPreviews[$account] = ['path' => null, 'status' => 'running',
@@ -53,7 +54,7 @@ final class Reconciler
             $this->inventoryPreviews[$account]['path'] = $preview->path;
             $this->inventoryPreviews[$account]['stage'] = 'copy_account';
             $copy = $preview->database();
-            (new Ledger($copy))->restoreAccountSnapshot($this->ledger->accountSnapshot($account));
+            (new Ledger($copy))->restoreAccountSnapshot($this->ledger->accountSnapshot($account,isset($batch['movement_input'])));
             $accounting = new Accounting($copy);
             $this->inventoryPreviews[$account]['stage'] = 'ingest';
             $accounting->ingest($account, $batch, $settings);
@@ -81,6 +82,7 @@ final class Reconciler
         if (($batch['complete'] ?? false) !== true) {
             throw new RuntimeException('Incomplete exchange snapshot.');
         }
+        $batch=(new MovementDecisions($this->db))->prepare($account,$batch);
         // An observation is useful to review even if financial ingestion below rolls back.
         (new TransferReviews($this->db))->observe($account, $batch);
         $this->reviewUnclassifiedMovements($account, $batch);
@@ -124,6 +126,9 @@ final class Reconciler
                     }
                 }
                 if ($discrepancies !== []) {
+                    if (!empty($batch['operator_confirmed_postings'])) {
+                        throw new RuntimeException('Reviewed movements do not reconcile the wallet.');
+                    }
                     return ['reconciled' => false,'discrepancies' => $discrepancies];
                 }
                 $this->ledger->reconcileAccount($account, $totals);
@@ -146,7 +151,8 @@ final class Reconciler
     private function reviewUnclassifiedMovements(string $account, array $batch): void
     {
         foreach ((new MovementReviews($this->db))->observeLedgerMovements($account, $batch) as $review) {
-            if ($review['decision'] === 'reject' && $review['status'] === 'rejected') {
+            if (($review['decision'] === 'reject' && $review['status'] === 'rejected')
+                || isset($batch['movement_input'])) {
                 throw new UnclassifiedMovementError($review);
             }
         }

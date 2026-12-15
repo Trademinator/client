@@ -178,6 +178,7 @@ final class Runtime
                 }
                 $this->syncs[$id]['stage'] = 'rest_snapshot';
                 $batch = await($this->clients[$id]->snapshot($context));
+                $batch = (new MovementDecisions($this->db))->prepare($id,$batch);
                 foreach ($this->movementReviews->observeLedgerMovements($id, $batch) as $review) {
                     $changed = $review['changed'];
                     unset($review['changed']);
@@ -241,9 +242,16 @@ final class Runtime
                                     ? $this->accounting->rows('SELECT * FROM markets WHERE id=? AND account_id=?', [$existing['market_id'],$id])[0]
                                     : $this->accounting->currencyMarket($id, $op['currency'], $account);
                                 if ($market === null) { continue; }
-                                $income=isset($op['income']) || isset($meta['evidence']['income']);
+                                $event=$op['exchange_event']??$meta['evidence']['exchange_event']??null;
+                                $income=isset($op['income']) || isset($meta['evidence']['income']) || $event!==null;
                                 if ($existing === null || ($income && $existing['price_basis']===null)) {
-                                    $batch['prices'][$op['id']] = await($prices->estimate($op['currency'], $market['quote_currency'], $op['timestamp']));
+                                    if (isset($event['debit'])) {
+                                        $debit=$event['debit'];
+                                        $rate=await($prices->estimate($debit['currency'],$market['quote_currency'],$debit['timestamp']));
+                                        if ($rate!==null) { $batch['movement_rates'][$op['id']]=$rate+['asset'=>$debit['currency']]; }
+                                    } else {
+                                        $batch['prices'][$op['id']] = await($prices->estimate($op['currency'], $market['quote_currency'], $op['timestamp']));
+                                    }
                                 }
                                 // Income has its own receipt-time basis. It
                                 // never needs a source-wallet FX transfer rate.

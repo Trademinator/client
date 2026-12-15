@@ -440,14 +440,17 @@ $events->fixtureDeposits[]=funding('eth-deposit','ETH','0.123456789','0',1600000
 $events->ledgerPages['']['ledger']+=[
     'L-ETH'=>array_replace(movement('eth-deposit','XETH','0.123456789','0',1600000000,'deposit'),['balance'=>'0.123456789']),
     'L-ETHW'=>array_replace(movement('ethw-in','ETHW','0.12345678','0',1663372900,'transfer','spotfromfutures'),['balance'=>'0.12345678']),
-    'L-BSV-OUT'=>movement('bsv-out','BSV','-3.14','0',1575763200,'transfer'),
+    'L-BSV-OUT'=>array_replace(movement('bsv-out','BSV','-3.14','0',1575763200,'transfer'),['balance'=>'0']),
     'L-BTC-IN'=>movement('btc-in','XXBT','0.02','0',1575763210,'transfer'),
-    'L-ETHW-OUT'=>movement('ethw-out','ETHW','-0.12345678','0',1772668800,'transfer'),
+    'L-ETHW-OUT'=>array_replace(movement('ethw-out','ETHW','-0.12345678','0',1772668800,'transfer'),['balance'=>'0']),
     'L-USDC-IN'=>movement('usdc-in','USDC','4','0',1773014400,'transfer'),
     'L-REWARD'=>movement('staking','USDC','0.2','0',1773100800,'staking'),
 ];
 forkWallet($events,['BTC'=>'3.16','BCH'=>'3.14','ETH'=>'0.123456789','USDC'=>'4.2']);
 $eventsBatch=snapshot($events);
+$candidates=\Trademinator\Client\M3\MovementProposals::discover('fixture','kraken',$eventsBatch);
+check(count($candidates)===3 && count(array_merge(...array_values(array_column($candidates,'postings'))))===5,
+    'real CCXT decoding preserves three review proposals with five distinct legs');
 check($eventsBatch['kraken_posting_discrepancy_count']===0 && $eventsBatch['kraken_ledger_review_count']===5
     && $eventsBatch['kraken_fork_credit_count']===2 && $eventsBatch['kraken_staking_credit_count']===1
     && !$eventsBatch['kraken_transfer_history_verified'] && count($eventsBatch['operations'])===5,

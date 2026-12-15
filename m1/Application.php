@@ -21,7 +21,7 @@ final class Application
                     $options['verbose'] = true;
                     continue;
                 }
-                if (!preg_match('/^--(config|data-dir|seconds|account|approve|point|exchange|label|subscription|market|checks|offset|limit|output|color|operation|price|reason|withdrawal|deposit|currency)=(.+)$/D', $arg, $m) || isset($options[$m[1]])) {
+                if (!preg_match('/^--(config|data-dir|seconds|account|approve|point|exchange|label|subscription|market|checks|offset|limit|output|color|operation|price|reason|withdrawal|deposit|currency|details)=(.+)$/D', $arg, $m) || isset($options[$m[1]])) {
                     throw new RuntimeException('Unknown or duplicate option. See help.');
                 }
                 $options[$m[1]] = $m[2];
@@ -42,6 +42,12 @@ final class Application
             }
             self::requirements();
             $config = Config::load($options['config'] ?? null, $options['data-dir'] ?? null);
+            if (in_array($command,['movement-review','movement-confirm','movement-reject','movement-history'],true)) {
+                require_once dirname(__DIR__).'/vendor/autoload.php';
+                self::output(\Trademinator\Client\M3\MovementCommand::run($config,$command,$options));
+                return 0;
+            }
+            if (isset($options['details'])) { throw new RuntimeException('Details apply only to movement review and history.'); }
             if ($command === 'recover-backup') {
                 self::output(Backup::restoreLatest($config->dataDir, ($options['approve'] ?? '') === 'yes')); return 0;
             }
@@ -242,6 +248,12 @@ M3 account commands (daemon running):
   php bin/client.php hard-h-propose --account=UUID [--config=PATH]
   php bin/client.php hard-h-promote --account=UUID --approve=TOKEN [--config=PATH]
 
+Exchange movement review (local decisions require the daemon stopped)
+  php bin/client.php movement-review --config=FILE --exchange=ID [--account=UUID] [--details=yes]
+  php bin/client.php movement-history --config=FILE --exchange=ID [--account=UUID] [--details=yes]
+  php bin/client.php movement-confirm --config=FILE --exchange=ID [--account=UUID] --approve=CONFIRM_TOKEN --reason=TEXT
+  php bin/client.php movement-reject --config=FILE --exchange=ID [--account=UUID] --approve=REJECT_TOKEN --reason=TEXT
+  Keep private details and action tokens local. Review never changes the source ledger.
 Offline database/hard-point commands require the daemon stopped.
 Use config.example.json as the unified template. When paper_trading.enabled is true,
 run discovers subscriptions and models and creates or resumes paper accounts.

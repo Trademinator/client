@@ -6,7 +6,7 @@ require_once dirname(__DIR__).'/m1/bootstrap.php';
 
 use React\EventLoop\Loop;
 use Trademinator\Client\M1\Config;
-use Trademinator\Client\M3\{AccountSetup,CredentialError,InventoryEvidenceError,LightningHashError,SyncDiagnostics,UnclassifiedMovementError,WithdrawalEvidenceError};
+use Trademinator\Client\M3\{CredentialError,InventoryEvidenceError,LightningHashError,SyncDiagnostics,UnclassifiedMovementError,WithdrawalEvidenceError};
 use Trademinator\Client\M4\Server;
 use Trademinator\Client\M5\{Authorization,CcxtExchange,CcxtSnapshot,ExchangeInformationUnavailable,FinancialQualification,Qualification,QualificationLedger};
 
@@ -31,29 +31,7 @@ try {
     $config=Config::load($options['config'],$options['data-dir']??null);
     $stage='ledger_copy';fwrite(STDERR,"Creating private, consistent ledger copy...\n");
     $copy=new QualificationLedger($config->dataDir.'/client.sqlite');
-    $db=$copy->database();
-    $rows=$db->pdo()->query('SELECT id,exchange FROM exchange_accounts')->fetchAll();
-    $existing=array_column($rows,'exchange','id');
-    $settings=$config->exchange;
-    // Resolve using the same binding rules as M3, but only on the disposable copy.
-    $settings['accounts']=array_values(array_filter($settings['accounts'],static fn($a)=>
-        ($a['exchange']??$existing[$a['account_id']??'']??null)===$exchange));
-    if ($settings['accounts']===[]) { throw new RuntimeException('No configured account for selected exchange.'); }
-    $binding=$config->dataDir.'/exchange-account-bindings.json';
-    $scratch=dirname($db->path());
-    if (is_file($binding)) {
-        if (is_link($binding) || !copy($binding,$scratch.'/exchange-account-bindings.json')) {
-            throw new RuntimeException('Unable to copy existing account bindings.');
-        }
-        if (PHP_OS_FAMILY!=='Windows') { chmod($scratch.'/exchange-account-bindings.json',0600); }
-    }
-    $settings=AccountSetup::resolve($db,$settings,$scratch);
-    $accounts=array_values(array_filter($settings['accounts'],static fn($a)=>
-        !isset($options['account']) || $a['account_id']===$options['account']));
-    if (count($accounts)!==1 || ($existing[$accounts[0]['account_id']]??null)!==$exchange) {
-        throw new RuntimeException('Qualification requires one existing configured account; use --account if ambiguous.');
-    }
-    $account=$accounts[0];$account['exchange']=$exchange;
+    [$settings,$account]=$copy->resolveAccount($config,$exchange,$options['account']??null);
     $market=['account_id'=>$account['account_id'],'exchange'=>$exchange,'symbol'=>$symbol];
     $stage='credentials';
     $adapter=CcxtExchange::create($account,$settings['timeout_ms'],new Authorization(),new Qualification(),new Server($config),static fn()=>null);
