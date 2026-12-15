@@ -58,13 +58,13 @@ final class Application
                 $arguments = array_intersect_key($options, array_flip(['account','subscription','market','exchange','label','operation','price','reason','withdrawal','deposit','approve','currency']));
                 foreach (['offset'=>1000000, 'limit'=>100] as $field=>$max) {
                     if (!isset($options[$field])) { continue; }
-                    if (!ctype_digit($options[$field]) || strlen($options[$field]) > 7 || (int) $options[$field] > $max
+                    if (!preg_match('/^[0-9]+$/D', $options[$field]) || strlen($options[$field]) > 7 || (int) $options[$field] > $max
                         || ($field === 'limit' && (int) $options[$field] < 1)) { throw new RuntimeException('Invalid pagination option.'); }
                     $arguments[$field] = (int) $options[$field];
                 }
                 if (isset($options['checks'])) {
                     if ($options['checks'] === 'default') { $arguments['checks'] = null; }
-                    elseif (ctype_digit($options['checks']) && (int) $options['checks'] >= 1 && (int) $options['checks'] <= 59) {
+                    elseif (preg_match('/^[0-9]+$/D', $options['checks']) && (int) $options['checks'] >= 1 && (int) $options['checks'] <= 59) {
                         $arguments['checks'] = (int) $options['checks'];
                     } else { throw new RuntimeException('checks must be 1 through 59, or default.'); }
                 }
@@ -72,11 +72,11 @@ final class Application
             }
             if ($command === 'run') {
                 $seconds = $options['seconds'] ?? '0';
-                if (!ctype_digit($seconds) || strlen($seconds)>7 || (int)$seconds>604800) {
+                if (!preg_match('/^[0-9]+$/D', $seconds) || strlen($seconds)>7 || (int)$seconds>604800) {
                     throw new RuntimeException('seconds must be an integer from 0 to 604800.');
                 }
-                $db = null; $backup = null; $hard = null; $runtime = null; $exchange = null; $paper = null; $nextMaintenance = 0.0; $hardCandidates = [];
-                $tick = function (Daemon $daemon, Config $config) use (&$db, &$backup, &$hard, &$runtime, &$exchange, &$paper, &$nextMaintenance, &$hardCandidates): void {
+                $db = null; $backup = null; $hard = null; $runtime = null; $exchange = null; $paper = null; $live = null; $nextMaintenance = 0.0; $hardCandidates = [];
+                $tick = function (Daemon $daemon, Config $config) use (&$db, &$backup, &$hard, &$runtime, &$exchange, &$paper, &$live, &$nextMaintenance, &$hardCandidates): void {
                     if ($db === null) {
                         $db = new Database($config->dataDir.'/client.sqlite');
                         $backup = new Backup($db, $config->dataDir);
@@ -85,20 +85,33 @@ final class Application
                         if (!$db->integrityCheck()['ok']) { throw new RuntimeException('Database integrity validation failed.'); }
                         $settings = $config->serverSettings();
                         EventRecord::hideSecret($settings['token']);
-                        $runtime = new \Trademinator\Client\M2\Runtime($db, $settings, null, null,
-                            fn(string $level, string $event, array $context, string $message) => $daemon->log($level, $event, $context, $message));
                         $exchange = new \Trademinator\Client\M3\Runtime($db, $config->exchange, null,
                             fn(string $level, string $event, array $context, string $message) => $daemon->log($level, $event, $context, $message),
                             new \Trademinator\Client\M3\HardPoints($db, $config->dataDir), $config->dataDir,
                             new \Trademinator\Client\M3\CoinGeckoMappings($settings, sink:
                                 fn(string $level, string $event, array $context, string $message) => $daemon->log($level, $event, $context, $message)));
+                        $live = new \Trademinator\Client\M5\Runtime($config, $db,
+                            fn(string $level, string $event, array $context, string $message) => $daemon->log($level, $event, $context, $message),
+                            resolvedExchangeSettings: $exchange->resolvedSettings());
+                        $runtime = new \Trademinator\Client\M2\Runtime($db, $settings, null, null,
+                            fn(string $level, string $event, array $context, string $message) => $daemon->log($level, $event, $context, $message), $live);
                         $paper = new \Trademinator\Client\M4\Runtime($config,
                             fn(string $level, string $event, array $context, string $message) => $daemon->log($level, $event, $context, $message));
-                        $daemon->log('info', 'storage_ready', ['schema_version'=>Database::SCHEMA_VERSION, 'live_order_execution'=>false], 'Local storage verified; live trading is disabled.');
+                        $daemon->log('info', 'storage_ready', ['schema_version'=>Database::SCHEMA_VERSION,
+                            'live_order_execution'=>($live->status()['writes_enabled'] ?? false) === true], 'Local storage verified; execution status is available.');
                         if (!$settings['enabled']) { $daemon->log('info', 'server_disabled', [], 'Server integration is disabled; local core is running.'); }
                     }
-                    $exchange->tick();
-                    $runtime->tick();
+                    $live->tick();
+                    if (($live->status()['qualified_scope_count'] ?? 0) > 0 || $live->hasWorker()) {
+                        $runtime->tick();
+                        // Existing M3 callbacks and watchers continue; do not race a
+                        // newly dispatched child for the whole-ledger preparation lease.
+                        $exchange->tick(deferFinancialStart: $live->deferFinancialStart());
+                    } else {
+                        // Preserve the existing read-only and paper daemon ordering.
+                        $exchange->tick();
+                        $runtime->tick();
+                    }
                     $paper->tick();
                     $now = hrtime(true) / 1e9;
                     if ($now < $nextMaintenance) { return; }
@@ -116,12 +129,13 @@ final class Application
                     }
                     $nextMaintenance = $now + 60;
                 };
-                $status = function () use (&$db, &$runtime, &$exchange, &$paper): array {
-                    return ['ready'=>$db!==null,'live_order_execution'=>false,'exchange_connected'=>!empty($exchange?->status()['accounts']),
+                $status = function () use (&$db, &$runtime, &$exchange, &$paper, &$live): array {
+                    $executionStatus = $live?->status();
+                    return ['ready'=>$db!==null,'live_order_execution'=>($executionStatus['writes_enabled'] ?? false) === true,'exchange_connected'=>!empty($exchange?->status()['accounts']),
                         'exchange'=>$exchange?->status(), 'accounts'=>$db ? (int)$db->pdo()->query('SELECT COUNT(*) FROM exchange_accounts')->fetchColumn() : 0,
-                        'server'=>$runtime?->status(), 'paper_trading'=>$paper?->status()];
+                        'server'=>$runtime?->status(), 'paper_trading'=>$paper?->status(), 'live_execution'=>$executionStatus];
                 };
-                $reload = function (Config $candidate) use (&$runtime, &$exchange, &$db, &$daemon): void {
+                $reload = function (Config $candidate) use (&$runtime, &$exchange, &$live, &$db, &$daemon): void {
                     $settings = $candidate->serverSettings();
                     EventRecord::hideSecret($settings['token']);
                     $nextExchange = new \Trademinator\Client\M3\Runtime($db, $candidate->exchange, null,
@@ -129,11 +143,13 @@ final class Application
                         new \Trademinator\Client\M3\HardPoints($db, $candidate->dataDir), $candidate->dataDir,
                         new \Trademinator\Client\M3\CoinGeckoMappings($settings, sink:
                             fn(string $level, string $event, array $context, string $message) => $daemon->log($level, $event, $context, $message)));
+                    $live?->reconfigure($candidate, $nextExchange->resolvedSettings());
                     $runtime?->reconfigure($settings);
                     $exchange?->close(); $exchange = $nextExchange;
                 };
                 $daemon = new Daemon($config, $tick, $status, $reload, [$console, 'write']);
-                $daemon->setShutdownHandler(function () use (&$paper, &$exchange): void { $paper?->close(); $exchange?->close(); });
+                $daemon->setStopHandler(function () use (&$live): void { $live?->stop(); });
+                $daemon->setShutdownHandler(function () use (&$paper, &$exchange, &$live): void { $live?->close(); $paper?->close(); $exchange?->close(); });
                 $daemon->setHandler(function (string $command, array $arguments) use (&$runtime, &$db, &$exchange, $daemon): array {
                     if ($db === null || $runtime === null) { throw new RuntimeException('Local storage is not ready.'); }
                     if ($command === 'accounts') {
@@ -152,7 +168,7 @@ final class Application
                     if (in_array($command, ['exchange-status','exchange-refresh','exchange-adjust','deposit-basis','transfer-link','hard-h-propose','hard-h-promote'], true)) { return $exchange->command($command, $arguments); }
                     return $runtime->command($command, $arguments);
                 });
-                try { return $daemon->run((int)$seconds); } finally { $paper?->close(); $exchange?->close(); }
+                try { return $daemon->run((int)$seconds); } finally { $live?->close(); $paper?->close(); $exchange?->close(); }
             }
             if (!in_array($command,['init','check','backup','hard-t0','hard-t1-propose','hard-t1-promote','hard-restore','recover'],true)) {
                 throw new RuntimeException('Unknown command. See help.');
@@ -258,6 +274,8 @@ Offline database/hard-point commands require the daemon stopped.
 Use config.example.json as the unified template. When paper_trading.enabled is true,
 run discovers subscriptions and models and creates or resumes paper accounts.
 status and stop include their workers; paper-report uses the same --config.
+M5 execution status is reported under ledger.live_execution. It is disabled by default.
+Enabling an exact scope still requires independently reviewed qualification records.
 Custom research configurations can still specify paper_trading.run_id.
 Hard T1 promotion uses the exact reviewed candidate token. A stale token is rejected.
 Hard restore is an explicit replacement of account state; inspect the archive first.

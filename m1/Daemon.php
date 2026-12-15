@@ -18,6 +18,7 @@ final class Daemon
     private ?\Closure $eventSink;
     private ?\Closure $commandHandler = null;
     private ?\Closure $shutdownHandler = null;
+    private ?\Closure $stopHandler = null;
     private ?Control $control = null;
     private bool $stopping = false;
     private string $state = 'created';
@@ -40,6 +41,8 @@ final class Daemon
 
     public function setHandler(callable $handler): void { $this->commandHandler = \Closure::fromCallable($handler); }
     public function setShutdownHandler(callable $handler): void { $this->shutdownHandler = \Closure::fromCallable($handler); }
+    /** Revoke worker permission immediately; final shutdown performs bounded cleanup. */
+    public function setStopHandler(callable $handler): void { $this->stopHandler = \Closure::fromCallable($handler); }
     public function config(): Config { return $this->config; }
 
     public function run(int $seconds = 0): int
@@ -69,7 +72,8 @@ final class Daemon
             $this->tick();
             $this->control = new Control($this->paths, fn(string $command, array $args): array => $this->dispatch($command, $args));
             $this->state = 'running';
-            $this->log('info', 'daemon_started', ['recovered_after_unclean_shutdown' => $this->recovered, 'trading_enabled' => false], 'Client is running; local control is ready.');
+            $this->log('info', 'daemon_started', ['recovered_after_unclean_shutdown' => $this->recovered,
+                'trading_enabled' => ($this->componentStatus['live_order_execution'] ?? false) === true], 'Client is running; local control is ready.');
             $this->writeStatus();
             $nextTick = hrtime(true) / 1e9 + $this->config->tickMs / 1000;
             $nextStatus = hrtime(true) / 1e9 + 1;
@@ -93,8 +97,8 @@ final class Daemon
             if ($this->eventSink === null) { fwrite(STDERR, json_encode(['ok' => false, 'milestone' => 'M3', 'error' => $this->lastError], JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE).PHP_EOL); }
             try { $this->log('error', 'daemon_failed', ['error_type' => get_class($error), 'message' => $error->getMessage()], 'Client stopped because an operation failed.'); } catch (Throwable) { /* Preserve the original storage failure. */ }
         } finally {
-            $this->stopping = true;
-            if ($this->state !== 'failed') { $this->state = 'stopped'; }
+            $this->stop();
+            if ($this->state !== 'failed') { $this->state = 'stopped'; } else { $exitCode = 1; }
             try {
                 if ($this->shutdownHandler !== null) { ($this->shutdownHandler)(); }
                 if ($this->statusProvider !== null) { $this->componentStatus = ($this->statusProvider)(); }
@@ -128,6 +132,8 @@ final class Daemon
         $this->stopping = true;
         if ($this->state === 'running') { $this->state = 'stopping'; }
         if ($firstRequest) {
+            try { if ($this->stopHandler !== null) { ($this->stopHandler)(); } }
+            catch (Throwable $error) { $this->lastError ??= EventRecord::safeText($error->getMessage()); $this->state = 'failed'; }
             try { $this->log('info', 'daemon_stopping', [], 'Shutdown requested; stopping the client.'); } catch (Throwable) { /* Shutdown remains available if file logging fails. */ }
         }
     }
@@ -170,7 +176,9 @@ final class Daemon
 
     public function status(): array
     {
-        return ['milestone' => 'M4', 'mode' => $this->config->paperTrading['enabled'] ? 'paper_trading' : ($this->config->serverUrl === '' ? 'local_core' : 'server_intelligence'), 'trading_enabled' => false, 'state' => $this->state,
+        $writes = ($this->componentStatus['live_order_execution'] ?? false) === true;
+        return ['milestone' => 'M4', 'mode' => $writes ? 'live_execution' : ($this->config->paperTrading['enabled'] ? 'paper_trading' : ($this->config->serverUrl === '' ? 'local_core' : 'server_intelligence')),
+            'trading_enabled' => $writes, 'state' => $this->state,
             'pid' => getmypid(), 'run_id' => $this->runId, 'uptime_seconds' => $this->started > 0 ? round(hrtime(true) / 1e9 - $this->started, 3) : 0,
             'updated_at' => gmdate('Y-m-d\TH:i:s\Z'), 'data_dir' => $this->paths->dataDir,
             'ipc_transport' => PHP_OS_FAMILY === 'Windows' ? 'windows_named_pipe' : 'unix_socket',
@@ -206,7 +214,7 @@ final class Daemon
         if (is_file($path) && filesize($path) + strlen($line) > $this->config->logMaxBytes) {
             foreach (glob($path.'.*') ?: [] as $older) {
                 $suffix = substr($older, strlen($path) + 1);
-                if (ctype_digit($suffix) && (int) $suffix > $this->config->logKeep) {
+                if (preg_match('/^[0-9]+$/D', $suffix) && (int) $suffix > $this->config->logKeep) {
                     if (is_link($older)) { throw new RuntimeException('Unsafe rotated log path.'); }
                     if (is_file($older) && !unlink($older)) { throw new RuntimeException('Cannot remove log beyond configured retention.'); }
                 }

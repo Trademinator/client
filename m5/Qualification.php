@@ -6,7 +6,7 @@ use RuntimeException;
 
 /**
  * Explicit operator-reviewed evidence. Not a CLI setting; no production
- * bootstrap in M5.2. Read-only discovery is insufficient to enable writes.
+ * bootstrap in M5.2.15. Read-only discovery is insufficient to enable writes.
  */
 final class Qualification
 {

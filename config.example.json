@@ -11,5 +11,8 @@
     },
     "paper_trading": {
         "enabled": true
+    },
+    "live_execution": {
+        "enabled": false
     }
 }

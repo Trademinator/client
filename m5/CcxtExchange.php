@@ -28,7 +28,8 @@ final class CcxtExchange implements ExchangePort
         private readonly Authorization $authorization=new Authorization(),
         private readonly Qualification $qualification=new Qualification(),
         private readonly ?ExchangeInformation $information=null,
-        private readonly ?Closure $warning=null,?Closure $clock=null)
+        private readonly ?Closure $warning=null,?Closure $clock=null,
+        private readonly ?Closure $lifecycle=null)
     {
         $this->clock=$clock??static fn():int=>time();
         if (!in_array($account['exchange']??null,self::TARGETS,true) || ($ccxt->id??null)!==$account['exchange']) {
@@ -36,8 +37,9 @@ final class CcxtExchange implements ExchangePort
         }
     }
 
-    /** This factory is deliberately not connected to bin/client.php or the daemon. */
-    public static function create(array $account,int $timeout,Authorization $authorization,Qualification $qualification,Server $server,?Closure $warning=null): self
+    /** Only the qualified supervised worker constructs a production write adapter. */
+    public static function create(array $account,int $timeout,Authorization $authorization,Qualification $qualification,Server $server,
+        ?Closure $warning=null,?Closure $lifecycle=null): self
     {
         $exchange=$account['exchange']??null;
         if (!in_array($exchange,self::TARGETS,true)) { throw new RuntimeException('Unsupported execution exchange.'); }
@@ -46,7 +48,7 @@ final class CcxtExchange implements ExchangePort
         return new self(new $class(Settings::ccxtCredentials($exchange, $account)+[
             'enableRateLimit'=>true,'timeout'=>$timeout,'number'=>'strval',
             'options'=>['defaultType'=>'spot','maxRetriesOnFailure'=>0,'defaultTimeInForce'=>'GTC'],
-        ]),$account,$authorization,$qualification,ExchangeInformation::fromServer($server),$warning);
+        ]),$account,$authorization,$qualification,ExchangeInformation::fromServer($server),$warning,lifecycle:$lifecycle);
     }
 
     private function scope(array $m): array
@@ -60,6 +62,7 @@ final class CcxtExchange implements ExchangePort
 
     private function writeScope(array $m): array
     {
+        if ($this->lifecycle!==null) { ($this->lifecycle)($m); }
         $m=$this->scope($m);$this->authorization->requireWrite($m);$this->qualification->requireQualified($m);
         return $m;
     }
@@ -309,6 +312,13 @@ final class CcxtExchange implements ExchangePort
     public function cancel(array $market,string $exchangeId): void
     {
         $m=$this->writeScope($market);
+        // CCXT cancellation may populate these caches before its private write.
+        // Complete those reads first, then recheck the parent's revocable lease.
+        if ($this->lifecycle!==null) {
+            $this->ccxt->load_markets();
+            if ($m['exchange']==='ndax') { $this->ccxt->load_accounts(); }
+            $this->writeScope($m);
+        }
         $this->ccxt->cancel_order(Normalize::id($exchangeId),$m['symbol']);
         // Return is not proof of terminal status; Execution verifies through order().
     }

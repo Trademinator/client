@@ -90,7 +90,10 @@
             "@php tests/m5-strategy.php",
             "@php tests/m5-strategy-ledger.php",
             "@php tests/m5-strategy-provider.php",
-            "@php tests/m5-strategy-parity.php"
+            "@php tests/m5-strategy-parity.php",
+            "@php tests/m5-dispatch.php",
+            "@php tests/m5-worker.php",
+            "@php tests/m5-supervision.php"
         ],
         "lint": "@php tools/lint.php",
         "doctor": "@php bin/client.php doctor",
@@ -159,7 +162,15 @@
             "@php tests/m5-strategy.php",
             "@php tests/m5-strategy-ledger.php",
             "@php tests/m5-strategy-provider.php",
-            "@php tests/m5-strategy-parity.php"
+            "@php tests/m5-strategy-parity.php",
+            "@php tests/m5-dispatch.php",
+            "@php tests/m5-worker.php",
+            "@php tests/m5-supervision.php"
+        ],
+        "test:m5-worker": [
+            "@php tests/m5-dispatch.php",
+            "@php tests/m5-worker.php",
+            "@php tests/m5-supervision.php"
         ],
         "test:m5-strategy": [
             "@php tests/m5-strategy.php",
