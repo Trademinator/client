@@ -323,12 +323,15 @@ try {
         $runtime->tick((int)floor(microtime(true)*1000));
         $status = $runtime->status()['accounts'][$runtimeAccount];
         check($status['state'] === 'REVIEW_REQUIRED' && !$status['rest_ok']
-            && $status['warning'] === 'user_deposit_confirmation_required'
-            && ($status['last_review']['label'] ?? null) === 'user_deposit'
-            && ($status['last_review']['status'] ?? null) === 'pending_confirmation'
+            && $status['warning'] === 'exchange_history_gap'
+            && $status['last_review']['source_kind'] === 'inventory_shortfall'
+            && $status['last_review']['decision'] === 'review'
+            && $status['last_review']['label'] === null
+            && $status['last_review']['status'] === 'needs_explanation'
+            && $status['last_review']['reason'] === 'historical_funding_gap'
             && !isset($status['last_error']) && $status['transfer_review']['count'] === 1
             && ($status['unclassified_review']['count'] ?? 0) === 1,
-            'runtime retains the withdrawal review and soft-labels its unattributed incoming funds for confirmation');
+            'runtime retains the withdrawal review and requests an explanation for the missing acquisition');
         check($ledger->accountSnapshot($runtimeAccount)['operations'] === [],
             'runtime review capture does not bypass inventory validation or create balancing deposits');
     } finally { $runtime->close(); }

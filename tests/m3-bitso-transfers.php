@@ -547,9 +547,12 @@ try {
     $labelRuntime->tick((int)floor(microtime(true) * 1000));
     $labelState = $labelRuntime->status()['accounts'][$labelAccount];
     check($labelState['state'] === 'REVIEW_REQUIRED' && !$labelState['rest_ok']
-        && $labelState['warning'] === 'user_deposit_confirmation_required'
-        && ($labelState['last_review']['label'] ?? null) === 'user_deposit'
-        && ($labelState['last_review']['status'] ?? null) === 'pending_confirmation'
+        && $labelState['warning'] === 'exchange_history_gap'
+        && $labelState['last_review']['source_kind'] === 'inventory_shortfall'
+        && $labelState['last_review']['decision'] === 'review'
+        && $labelState['last_review']['label'] === null
+        && $labelState['last_review']['status'] === 'needs_explanation'
+        && $labelState['last_review']['reason'] === 'historical_funding_gap'
         && !isset($labelState['last_error'])
         && ($labelState['unclassified_review']['count'] ?? 0) === 1
         && $labelState['transfer_review']['count'] === 0
