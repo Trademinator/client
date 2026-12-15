@@ -471,6 +471,18 @@ try {
     ok($ccxt->calls[0][1]==='limit'&&$ccxt->calls[0][5]===[],'Bitso CCXT limit GTC, no generated clientOrderId');
     $adapter->cancel($m,'manual-id');
     ok($ccxt->calls[1]===['manual-id','XRP/USD'],'cancel uses actual exchange ID and exact symbol');
+    $trialCcxt=clone $ccxt;$trialCcxt->calls=[];
+    $trialOrder=['side'=>'buy','price'=>'2','quantity'=>'5','time_in_force'=>'GTC'];
+    $beforeTrial=[];
+    $trialPermit=new \Trademinator\Client\M5\TrialPermit($m,$trialOrder,$writeGuard,
+        static function(string $action)use(&$beforeTrial):void { $beforeTrial[]=$action; });
+    $trialAdapter=new CcxtExchange($trialCcxt,$m,trial:$trialPermit);
+    refuses(fn()=>$trialAdapter->submit($m,array_replace($trialOrder,['quantity'=>'6']),$writeGuard),'trial adapter rejects altered order');
+    $ack=$trialAdapter->submit($m,$trialOrder,$writeGuard);$trialPermit->accepted($ack['id']);
+    refuses(fn()=>$trialAdapter->submit($m,$trialOrder,$writeGuard),'trial adapter refuses duplicate submit');
+    refuses(fn()=>$trialAdapter->cancel($m,'manual-id'),'trial adapter refuses unrelated cancellation');
+    $trialAdapter->cancel($m,$ack['id']);
+    ok($beforeTrial===['submit','cancel']&&count($trialCcxt->calls)===2,'trial transport consumes durable callbacks before its two permitted writes');
     refuses(fn()=>(new CcxtExchange($ccxt,$m))->submit($m,['side'=>'buy','price'=>'2','quantity'=>'5','time_in_force'=>'GTC'],$writeGuard),'CCXT adapter independently enforces authorization');
     refuses(fn()=>$adapter->submit($m,['side'=>'buy','price'=>'2.001','quantity'=>'5','time_in_force'=>'GTC'],$writeGuard),'CCXT adapter rejects unrounded price');
     refuses(fn()=>$adapter->submit($m,['side'=>'buy','price'=>'2','quantity'=>'5','time_in_force'=>'GTD'],$writeGuard),'unverified GTD never silently retries as GTC');
@@ -885,7 +897,7 @@ try {
         ok(($instance->features['spot']['createOrder']['timeInForce']['GTD']??false)!==true,
             $exchange.' locked CCXT spot GTD not advertised (no network)');
     }
-    echo json_encode(['milestone'=>'M5.2','status'=>'passed','checks'=>$checks,'network_requests'=>0,'exchange_orders_submitted'=>0],JSON_THROW_ON_ERROR).PHP_EOL;
+    echo json_encode(['milestone'=>'M5.2','status'=>'passed','checks'=>$checks,'network_requests'=>0,'exchange_orders_submitted'=>0,'exchange_orders_cancelled'=>0],JSON_THROW_ON_ERROR).PHP_EOL;
 } finally {
     unset($bridge,$math,$db,$ledger,$journal,$reopened,$restored,$service,$off,$notQualified,$blockedExec,$blockedJournal);
     gc_collect_cycles();Backup::removeTree($root);

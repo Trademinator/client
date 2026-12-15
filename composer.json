@@ -93,7 +93,8 @@
             "@php tests/m5-strategy-parity.php",
             "@php tests/m5-dispatch.php",
             "@php tests/m5-worker.php",
-            "@php tests/m5-supervision.php"
+            "@php tests/m5-supervision.php",
+            "@php tests/m5-qualification.php"
         ],
         "lint": "@php tools/lint.php",
         "doctor": "@php bin/client.php doctor",
@@ -165,7 +166,8 @@
             "@php tests/m5-strategy-parity.php",
             "@php tests/m5-dispatch.php",
             "@php tests/m5-worker.php",
-            "@php tests/m5-supervision.php"
+            "@php tests/m5-supervision.php",
+            "@php tests/m5-qualification.php"
         ],
         "test:m5-worker": [
             "@php tests/m5-dispatch.php",
@@ -177,7 +179,8 @@
             "@php tests/m5-strategy-ledger.php",
             "@php tests/m5-strategy-provider.php",
             "@php tests/m5-strategy-parity.php"
-        ]
+        ],
+        "test:m5-qualification": "@php tests/m5-qualification.php"
     },
     "config": {
         "sort-packages": true,

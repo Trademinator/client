@@ -30,6 +30,7 @@ final class Runtime
     private ?string $sourceConfigHash;
     private readonly Closure $clock;
     private readonly Qualification $qualification;
+    private readonly bool $fixtureQualification;
     private array $consumed = [];
     private array $journal = [];
     private bool $journalUnavailable = false;
@@ -46,7 +47,9 @@ final class Runtime
         private ?array $resolvedExchangeSettings = null)
     {
         $this->clock = $clock ?? static fn(): int => (int)floor(microtime(true) * 1000);
-        $this->qualification = $qualification ?? new Qualification();
+        $this->fixtureQualification = $qualification !== null;
+        $this->qualification = $qualification ?? Qualification::durable($config->dataDir,
+            fn():array => $this->resolvedExchangeSettings ?? $this->config->exchange);
         $this->generation = bin2hex(random_bytes(32));
         $this->sourceConfigHash = $config->sourceSha256;
         $this->revokeAbandonedLeases();
@@ -75,6 +78,7 @@ final class Runtime
     {
         try {
             (new Authorization($this->config->liveExecution))->requireWrite($market);
+            if ($this->config->sourceFile!==null&&$this->configHash($this->config)!==$this->sourceConfigHash) { return false; }
             $this->qualification->requireQualified($market); return true;
         } catch (Throwable) { return false; }
     }
@@ -417,7 +421,9 @@ final class Runtime
                     : ($this->journalUnavailable || $recovery > 0 ? 'recovery_required'
                         : (($this->last['state'] ?? null) === 'deferred' ? 'waiting_for_reconciliation' : 'waiting_for_schedule')))));
         $this->snapshot = ['enabled' => $this->config->liveExecution['enabled'], 'state' => $state,
-            'live_order_execution' => false, 'writes_enabled' => false, 'qualification_source' => 'reviewed_records_required',
+            'live_order_execution' => !$this->fixtureQualification && !$this->closed && $qualified > 0,
+            'writes_enabled' => !$this->fixtureQualification && !$this->closed && $qualified > 0,
+            'qualification_source' => $this->fixtureQualification ? 'offline_fixture' : 'reviewed_records_required',
             'scope_count' => count($this->config->liveExecution['scopes']), 'qualified_scope_count' => $qualified,
             'worker_count' => $this->process === null ? 0 : 1, 'max_workers' => 1,
             'recovery_required_count' => $recovery, 'journal_available' => !$this->journalUnavailable,

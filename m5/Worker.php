@@ -64,11 +64,11 @@ final class Worker
             $authorization = new Authorization($config->liveExecution);
             try { $authorization->requireWrite($market); }
             catch (Throwable) { $publish('blocked', 'authorization_required'); return 0; }
-            $qualification = $qualificationResolver === null ? new Qualification() : $qualificationResolver($market, $config);
+            $qualification = $qualificationResolver === null ? Qualification::durable($config->dataDir,static fn():array=>$config->exchange,true) : $qualificationResolver($market, $config);
             if (!$qualification instanceof Qualification) { throw new RuntimeException('Invalid worker qualification provider.'); }
             try { $qualification->requireQualified($market); }
             catch (Throwable) { $publish('blocked', 'qualification_required'); return 0; }
-            // Neither credential resolution nor a financial database is opened before both gates pass.
+            // No exchange client or financial database is opened before both gates pass.
             if ($job['operation'] === 'evaluate' && !self::dispatchCurrent($job, $clock())) {
                 $publish('deferred', 'dispatch_window_expired'); return 0;
             }
