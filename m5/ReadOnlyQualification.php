@@ -4,6 +4,7 @@ namespace Trademinator\Client\M5;
 
 use Closure;
 use RuntimeException;
+use Trademinator\Client\M3\CryptocomHistory;
 
 /** Produces read-only evidence, NEVER a trading permission or a write probe. */
 final class ReadOnlyQualification
@@ -32,6 +33,9 @@ final class ReadOnlyQualification
         }
         if ($m['exchange']==='kraken' && ($batch['kraken_trade_ledger_verified']??null)!==true) {
             throw new RuntimeException('Kraken requires verified actual trade ledger fee evidence.');
+        }
+        if ($m['exchange']==='cryptocom') {
+            CryptocomHistory::requireSnapshot($batch,$context);
         }
         $known=array_column($batch['orders'],'id');
         $snapshotOpen=[];
@@ -63,6 +67,11 @@ final class ReadOnlyQualification
                 'kraken_posting_check','kraken_posting_discrepancy_count','kraken_fork_checks',
                 'kraken_staking_credit_count','kraken_fork_credit_count',
                 'kraken_income_credit_count','kraken_ledger_review_count','kraken_ledger_reviews',
+            ])):[])
+            + ($m['exchange']==='cryptocom'?array_intersect_key($batch,array_flip([
+                'cryptocom_history_coverage','cryptocom_trade_ledger_verified','cryptocom_ledger_entry_count',
+                'cryptocom_funding_effects_verified','cryptocom_funding_verification',
+                'cryptocom_funding_identity_verified',
             ])):[]);
     }
 }

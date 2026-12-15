@@ -61,6 +61,9 @@
             "@php tests/m3-bitso-account-history.php",
             "@php tests/m3-bitso-history-probe.php",
             "@php tests/m3-exchange-events.php",
+            "@php tests/m3-cryptocom-history.php",
+            "@php tests/m3-cryptocom-evidence.php",
+            "@php tests/m3-cryptocom-snapshot.php",
             "@php tests/m3-kraken-history.php",
             "@php tests/m4.php",
             "@php tests/m4-config.php",
@@ -109,6 +112,9 @@
             "@php tests/m3-bitso-account-history.php",
             "@php tests/m3-bitso-history-probe.php",
             "@php tests/m3-exchange-events.php",
+            "@php tests/m3-cryptocom-history.php",
+            "@php tests/m3-cryptocom-evidence.php",
+            "@php tests/m3-cryptocom-snapshot.php",
             "@php tests/m3-kraken-history.php"
         ],
         "test:m4": [
@@ -133,6 +139,9 @@
         "test:m5": [
             "@php tests/m5.php",
             "@php tests/m3-exchange-events.php",
+            "@php tests/m3-cryptocom-history.php",
+            "@php tests/m3-cryptocom-evidence.php",
+            "@php tests/m3-cryptocom-snapshot.php",
             "@php tests/m3-kraken-history.php"
         ]
     },

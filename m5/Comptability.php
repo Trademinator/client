@@ -7,6 +7,7 @@ use RuntimeException;
 use Trademinator\Client\M1\Database;
 use Trademinator\Client\M1\Ledger;
 use Trademinator\Client\M3\Accounting;
+use Trademinator\Client\M3\CryptocomHistory;
 use Trademinator\Client\M3\Reconciler;
 
 /**
@@ -56,6 +57,9 @@ final class Comptability implements AccountingPort
         if ($market['exchange']==='kraken' && (($batch['kraken_trade_ledger_verified']??null)!==true
             || ($batch['kraken_transfer_history_verified']??null)!==true)) {
             throw new RuntimeException('Kraken requires verified trade ledger fees and transfer history for live reconciliation.');
+        }
+        if ($market['exchange']==='cryptocom') {
+            CryptocomHistory::requireSnapshot($batch,$context);
         }
         $terminal=[];
         foreach ($batch['orders'] as $order) {

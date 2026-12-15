@@ -6,6 +6,7 @@ use RuntimeException;
 use Trademinator\Client\M3\CcxtAccount;
 use Trademinator\Client\M3\BitsoReadClient;
 use Trademinator\Client\M3\KrakenReadClient;
+use Trademinator\Client\M3\CryptocomReadClient;
 use Trademinator\Client\M3\Settings;
 use function React\Async\await;
 
@@ -25,7 +26,8 @@ final class CcxtSnapshot
             || ($account['exchange']??$exchange)!==$exchange || !is_string($account['account_id']??null)) {
             throw new RuntimeException('Invalid CCXT snapshot account scope.');
         }
-        $class=match($exchange) { 'bitso'=>BitsoReadClient::class,'kraken'=>KrakenReadClient::class,default=>'\\ccxt\\async\\'.$exchange };
+        $class=match($exchange) { 'bitso'=>BitsoReadClient::class,'kraken'=>KrakenReadClient::class,
+            'cryptocom'=>CryptocomReadClient::class,default=>'\\ccxt\\async\\'.$exchange };
         if (!class_exists($class)) { throw new RuntimeException('Stock CCXT async adapter unavailable.'); }
         $rest=new $class(Settings::ccxtCredentials($exchange, $account)+['enableRateLimit'=>true,'timeout'=>$settings['timeout_ms'],
             'number'=>'strval','options'=>['defaultType'=>'spot','maxRetriesOnFailure'=>0]]);
@@ -45,13 +47,14 @@ final class CcxtSnapshot
         $progress=$this->reader->snapshotProgress();
         // No identifiers, request URLs, cursor values or response payloads.
         return array_intersect_key($progress,array_flip(['requests_started','requests_finished']))
-            +array_intersect_key($progress['request']??[],array_flip(['operation','phase','page','limit','elapsed_ms','in_flight']));
+            +array_intersect_key($progress['request']??[],array_flip(['operation','phase','page','limit','window',
+                'since_ms','until_ms','elapsed_ms','in_flight']));
     }
 
     public function failureContext(\Throwable $error):array
     {
         return array_intersect_key($this->reader->failureContext($error),
-            array_flip(['operation','phase','symbol','page','limit','pagination_mode','since_ms','cursor_present']));
+            array_flip(['operation','phase','symbol','page','limit','window','pagination_mode','since_ms','until_ms','cursor_present']));
     }
 
     public function close():void { $this->reader->close(); }

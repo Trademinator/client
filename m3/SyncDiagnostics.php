@@ -54,6 +54,49 @@ final class SyncDiagnostics
     ];
 
     private const LOCAL = [
+        'Conflicting Crypto.com history identity.',
+        'Crypto.com account history requires the built-in unfiltered policy.',
+        'Crypto.com account scope is inconsistent.',
+        'Crypto.com exchange identity is missing or invalid.',
+        'Crypto.com fee credits require explicit review.',
+        'Crypto.com financial decimal is invalid.',
+        'Crypto.com funding evidence is invalid.',
+        'Crypto.com funding fee evidence is missing.',
+        'Crypto.com funding ledger effects do not match.',
+        'Crypto.com funding metadata is invalid.',
+        'Crypto.com funding pagination repeated an identity.',
+        'Crypto.com funding status is unsupported.',
+        'Crypto.com history changed while subdividing a full interval.',
+        'Crypto.com history contains unsupported margin or derivative evidence.',
+        'Crypto.com history page budget exhausted; history is incomplete.',
+        'Crypto.com history page is invalid.',
+        'Crypto.com history page repeats an identity.',
+        'Crypto.com history repeated an identity across disjoint intervals.',
+        'Crypto.com history request scope is invalid.',
+        'Crypto.com history response is incomplete.',
+        'Crypto.com history timestamp is saturated; history is incomplete.',
+        'Crypto.com journal currency is ambiguous.',
+        'Crypto.com journal evidence is invalid.',
+        'Crypto.com ledger activity requires review.',
+        'Crypto.com open orders changed during reconciliation.',
+        'Crypto.com open-order evidence is incomplete.',
+        'Crypto.com order evidence is invalid.',
+        'Crypto.com order execution evidence is incomplete.',
+        'Crypto.com order identity does not match the request.',
+        'Crypto.com rebates require explicit review.',
+        'Crypto.com requires complete bounded history and verified ledger effects.',
+        'Crypto.com returned history outside the requested interval.',
+        'Crypto.com spot metadata is missing or ambiguous.',
+        'Crypto.com timestamp is missing or inconsistent.',
+        'Crypto.com trade evidence is invalid.',
+        'Crypto.com trade ledger evidence is incomplete.',
+        'Invalid Crypto.com history budget.',
+        'Invalid Crypto.com history identity or timestamp.',
+        'Invalid Crypto.com history page.',
+        'Invalid Crypto.com history scope.',
+        'Invalid Crypto.com history source.',
+        'Invalid Crypto.com open-order list.',
+
         'Cannot create inventory validation directory.',
         'Cannot create inventory validation database.',
         'Cannot lock inventory validation database.',
@@ -263,6 +306,7 @@ final class SyncDiagnostics
             'm1/Backup.php', 'm1/Database.php', 'm1/HardPoints.php', 'm1/Ledger.php',
             'm3/Accounting.php', 'm3/BitsoInternalTransfer.php', 'm3/BitsoReadClient.php',
             'm3/BitsoSpei.php', 'm3/KrakenReadClient.php', 'm3/KrakenMovements.php', 'm3/KrakenLedgerEvidence.php',
+            'm3/CryptocomReadClient.php', 'm3/CryptocomHistory.php', 'm3/CryptocomLedgerEvidence.php', 'm3/HistoryCoverageError.php',
             'm3/CcxtAccount.php', 'm3/HardPoints.php', 'm3/History.php',
             'm3/MovementDecisions.php', 'm3/MovementProposals.php', 'm3/MovementReviews.php',
             'm3/HistoricalOrder.php', 'm3/LightningInvoice.php', 'm3/Lots.php',
@@ -278,6 +322,9 @@ final class SyncDiagnostics
 
     private static function classify(Throwable $error, string $exchange): array
     {
+        if ($error instanceof HistoryCoverageError) {
+            return ['detail' => $error->getMessage()] + $error->diagnostic;
+        }
         if ($error instanceof InventoryEvidenceError || $error instanceof UnclassifiedMovementError) {
             return ['detail' => $error->getMessage()] + $error->diagnostic;
         }

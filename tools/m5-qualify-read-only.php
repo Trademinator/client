@@ -6,7 +6,7 @@ require_once dirname(__DIR__).'/m1/bootstrap.php';
 
 use React\EventLoop\Loop;
 use Trademinator\Client\M1\Config;
-use Trademinator\Client\M3\{CredentialError,InventoryEvidenceError,LightningHashError,SyncDiagnostics,UnclassifiedMovementError,WithdrawalEvidenceError};
+use Trademinator\Client\M3\{CredentialError,HistoryCoverageError,InventoryEvidenceError,LightningHashError,SyncDiagnostics,UnclassifiedMovementError,WithdrawalEvidenceError};
 use Trademinator\Client\M4\Server;
 use Trademinator\Client\M5\{Authorization,CcxtExchange,CcxtSnapshot,ExchangeInformationUnavailable,FinancialQualification,Qualification,QualificationLedger};
 
@@ -66,6 +66,11 @@ try {
     } else {
         $safe=SyncDiagnostics::describe($e,$exchange);
         $report['error']=['error_class'=>get_class($e)]+array_intersect_key($safe,array_flip(['reason','exchange_code','detail','source_file','source_line']));
+        if ($e instanceof HistoryCoverageError) {
+            $report['history_coverage']=array_intersect_key($safe,array_flip([
+                'history_coverage_complete','requested_since_ms','earliest_supported_since_ms','capture_until_ms','retention_policy',
+            ]));
+        }
         // Specialized diagnostics can contain exact private amounts. Retain
         // their safe reason/reference fields, not the human-readable amounts.
         if ($e instanceof InventoryEvidenceError || $e instanceof WithdrawalEvidenceError
