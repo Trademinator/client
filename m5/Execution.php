@@ -106,12 +106,14 @@ final class Execution
 
     /**
      * $consult is the sole Server signal request for this live cycle.
-     * $strategy returns main/backup candidate prices and existing sizing inputs.
+     * StrategyProvider supplies versioned prices/risk/liquidity with freshness guards.
+     * Offline fixture callbacks remain supported; production wiring uses StrategyProvider.
      * All trading gates are evaluated before transmission. The daemon is not wired yet.
      */
     public function evaluate(array $market,int $slot,int $nextEvaluation,callable $consult,callable $strategy):array
     {
         $m=Journal::market($market);$this->authorize($m);
+        if ($strategy instanceof StrategyProvider) { $strategy->assertAccountingScope($this->accounting); }
         return $this->owned($m,function()use($m,$slot,$nextEvaluation,$consult,$strategy):array {
             $old=$this->journal->state($m);
             if ($old!==null && $slot<=(int)$old['slot']) { return ['status'=>'duplicate_or_expired_slot','orders'=>[]]; }
@@ -151,7 +153,15 @@ final class Execution
                 if ($side==='hold' || $this->now()>=$expires) {
                     $this->mark($m,$slot,'complete',[]);return ['status'=>$side==='hold'?'hold':'expired_signal','orders'=>[]];
                 }
-                $candidates=$strategy($m,$signal,$rules,$balances);
+                $candidates=$strategy($m,$signal,$rules,$balances,[
+                    'slot_ms'=>$slot,'next_evaluation_ms'=>$nextEvaluation,'expires_at_ms'=>$expires,
+                ]);
+                $strategyReport=$strategy instanceof StrategyProvider?['strategy'=>$strategy->report()]:[];
+                $strategyDigest=$strategyReport['strategy']['input_sha256']??null;
+                $strategyGuard=static function()use($strategy,$m,$strategyDigest):void {
+                    if ($strategy instanceof StrategyProvider) { $strategy->assertCurrent($m,$strategyDigest); }
+                };
+                $strategyGuard();$this->accounting->assertCurrent($m);
                 $free=self::free($balances);$reservedBase='0';$orders=[];$mainPrice=null;
                 [$base]=explode('/',$m['symbol']);
                 foreach (['main','backup'] as $role) {
@@ -163,6 +173,7 @@ final class Execution
                     // recheck scope, expiry and actual spendable funds.
                     $this->authorize($m);
                     $this->accounting->assertCurrent($m);
+                    $strategyGuard();
                     $openNow=$this->exchange->openOrders($m);
                     if (array_diff($openNow,$ids)!==[]) { throw new RuntimeException('New unrelated order appeared during evaluation.'); }
                     $walletNow=$this->exchange->balances($m);
@@ -183,13 +194,15 @@ final class Execution
                     // Recheck after those reads, immediately before the write.
                     $this->authorize($m);
                     $this->accounting->assertCurrent($m);
+                    $strategyGuard();
                     if ($this->now()>=$expires) { break; }
                     $this->mark($m,$slot,'submitting_'.$role,$ids);
                     $this->accounting->invalidate($m);
                     $this->accounting->assertCurrent($m);
-                    $ack=$this->exchange->submit($m,$order,function()use($m,$expires):void {
+                    $ack=$this->exchange->submit($m,$order,function()use($m,$expires,$strategyGuard):void {
                         $this->authorize($m);
                         $this->accounting->assertCurrent($m);
+                        $strategyGuard();
                         if ($this->now()>=$expires) { throw new RuntimeException('Live evaluation expired before exchange submission.'); }
                     });
                     $id=Normalize::id($ack['id']??null);
@@ -213,7 +226,7 @@ final class Execution
                     // Main acceptance, not complete fill, is the Backup prerequisite.
                 }
                 $this->mark($m,$slot,$ids===[]?'complete':'awaiting_evaluation',$ids);
-                return ['status'=>$orders===[]?'no_order':'submitted','orders'=>$orders];
+                return ['status'=>$orders===[]?'no_order':'submitted','orders'=>$orders]+$strategyReport;
             } catch (Throwable $error) {
                 $state=$this->journal->state($m);
                 // A failure before a new cycle marker leaves the previous marker intact.

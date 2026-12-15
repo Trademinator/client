@@ -86,7 +86,11 @@
             "@php tests/m3-financial-preparation.php",
             "@php tests/m5-financial-handoff.php",
             "@php tests/m5-preparation-copy.php",
-            "@php tests/m5-financial-preparation.php"
+            "@php tests/m5-financial-preparation.php",
+            "@php tests/m5-strategy.php",
+            "@php tests/m5-strategy-ledger.php",
+            "@php tests/m5-strategy-provider.php",
+            "@php tests/m5-strategy-parity.php"
         ],
         "lint": "@php tools/lint.php",
         "doctor": "@php bin/client.php doctor",
@@ -151,7 +155,17 @@
             "@php tests/m3-financial-preparation.php",
             "@php tests/m5-financial-handoff.php",
             "@php tests/m5-preparation-copy.php",
-            "@php tests/m5-financial-preparation.php"
+            "@php tests/m5-financial-preparation.php",
+            "@php tests/m5-strategy.php",
+            "@php tests/m5-strategy-ledger.php",
+            "@php tests/m5-strategy-provider.php",
+            "@php tests/m5-strategy-parity.php"
+        ],
+        "test:m5-strategy": [
+            "@php tests/m5-strategy.php",
+            "@php tests/m5-strategy-ledger.php",
+            "@php tests/m5-strategy-provider.php",
+            "@php tests/m5-strategy-parity.php"
         ]
     },
     "config": {

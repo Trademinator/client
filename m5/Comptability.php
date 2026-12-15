@@ -16,7 +16,7 @@ use function React\Async\await;
  * Shared M3 financial preparation with fresh exchange evidence and exclusive
  * ownership through evaluation. No exchange writes or authorization are supplied here.
  */
-final class Comptability implements AccountingPort
+final class Comptability implements StrategyAccountingPort
 {
     private readonly Reconciler $reconciler;
     private readonly Accounting $accounting;
@@ -47,6 +47,11 @@ final class Comptability implements AccountingPort
         $bridge=new self($db,$account,Closure::fromCallable($reader),$preparation,$reader->publicClient());
         $bridge->ownedReader=$reader;
         return $bridge;
+    }
+
+    public function assertStrategyScope(StrategyLedger $ledger):void
+    {
+        $ledger->assertScope($this->db);
     }
 
     public function withOwnership(array $market,callable $work):mixed
