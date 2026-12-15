@@ -152,7 +152,19 @@ final class Accounting
             if ($income!==null || str_starts_with($op['id'],'deposit:kraken-income:')) {
                 $exchange=$this->rows('SELECT exchange FROM exchange_accounts WHERE id=?',[$account])[0]['exchange']??null;
                 if ($exchange!=='kraken') { throw new RuntimeException('Invalid Kraken income evidence.'); }
-                KrakenMovements::validateIncome($op);
+                if (($income['kind']??null)==='hard_fork') {
+                    KrakenMovements::validateFork($op,$batch);
+                    // Each supported child has one distribution. A replacement
+                    // ledger ID must never silently recreate the same lot.
+                    foreach ($this->rows("SELECT metadata_json FROM operations WHERE account_id=? AND currency=?
+                        AND exchange_operation_id LIKE 'deposit:kraken-income:%' AND exchange_operation_id<>?",
+                        [$account,$op['currency'],$op['id']]) as $previousCredit) {
+                        $prior=Numbers::decode($previousCredit['metadata_json'])['m3']['evidence']['income']??null;
+                        if (($prior['kind']??null)==='hard_fork') {
+                            throw new RuntimeException('Conflicting acquisition income provenance.');
+                        }
+                    }
+                } else { KrakenMovements::validateIncome($op); }
             }
             if (($op['fee_evidence']['source'] ?? null) === 'operator_bitso_lightning_invoice'
                 && ($op['fee_evidence']['operator_confirmation']['account_id'] ?? null) !== $account) {

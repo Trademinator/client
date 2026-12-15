@@ -276,7 +276,7 @@ final class CcxtAccount
             }
             if ($kraken) {
                 $this->requestContext=['operation'=>'kraken_ledger_audit','phase'=>'ledger_reconciliation'];
-                $audit=KrakenMovements::audit($walletLedger,$operations);
+                $audit=KrakenMovements::audit($walletLedger,$operations,$balanceBefore,$tradeSince);
                 $operations+=$audit['credits'];
                 foreach ($audit['reviews'] as $movement) {
                     $unclassifiedMovements[$movement['source_ref']]=$movement;
@@ -315,9 +315,11 @@ final class CcxtAccount
                 'operations' => array_values($operations),'transfer_labels' => $transferLabels,
                 'unclassified_movements' => array_values($unclassifiedMovements),
                 'markets' => $loaded,'quotes' => $quotes,'complete' => true,'prices' => [],'history_only_orders' => $historyOnlyCount]
-                + ($kraken ? ['kraken_trade_ledger_verified'=>true,
+                + ($kraken ? $audit['report']
+                    + ['kraken_trade_ledger_verified'=>true,
                     'kraken_transfer_history_verified'=>$audit['funding_verified'] && $audit['reviews']===[],
                     'kraken_funding_ledger_verified'=>$audit['funding_verified'],
+                    'kraken_fork_fingerprints'=>$audit['fork_fingerprints'],
                     'kraken_ledger_entry_count'=>$audit['entry_count'],'kraken_ledger_summary'=>$audit['summary'],
                     'kraken_income_credit_count'=>count($audit['credits']),
                     'kraken_ledger_review_count'=>count($audit['reviews']),

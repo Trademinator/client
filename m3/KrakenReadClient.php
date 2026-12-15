@@ -108,6 +108,15 @@ class KrakenReadClient extends \ccxt\async\kraken
                         'direction'=>$ledger['direction']??null,'timestamp'=>Normalize::timestamp($ledger),
                         'amount'=>Numbers::decimal($ledger['amount']??null),
                         'fee'=>Numbers::decimal($row['fee']),'type'=>$type,'subtype'=>$subtype,'asset'=>$asset];
+                    // Keep only numeric cross-checks within this capture. No raw
+                    // response, balances or amounts enter the qualification report.
+                    $after=$row['balance']??null;
+                    if (is_string($after) && preg_match('/^\d{1,40}(?:\.\d{1,24})?$/D',$after)) {
+                        $entry['balance_after']=$after;
+                    }
+                    if (is_string($row['amount']) && preg_match('/^\d+\.(\d{1,24})$/D',$row['amount'],$digits)) {
+                        $entry['amount_scale']=strlen($digits[1]);
+                    }
                     if (!in_array($entry['direction'],['in','out'],true)
                         || ($type==='trade' && ($entry['referenceId']===null || str_contains($asset,'.')
                             || !in_array($subtype,['','tradespot'],true)))) {

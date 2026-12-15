@@ -264,20 +264,29 @@ try {
     $krakenCopy=new QualificationLedger($krakenDb->path());
     try {
         $krakenVenue=new FakeExchange();$krakenVenue->wallet=wallet('0','0');
+        foreach (['BTC','BCH','BSV','ETHW'] as $asset) {
+            $krakenVenue->wallet[$asset]=['free'=>'6.125','used'=>'0','total'=>'6.125'];
+        }
         $krakenReview=new FinancialQualification($krakenCopy,$krakenVenue,
             static function($id,$context)use($krakenVenue):array {
                 $now=(int)floor(microtime(true)*1000);
-                $movement=['source_ref'=>hash('sha256','fixture-fork'),'kind'=>'transfer','currency'=>'BCH',
-                    'amount'=>'1','timestamp'=>1000,'direction'=>'in','ledger_type'=>'transfer',
-                    'ledger_subtype'=>'','asset'=>'BCH','reference_group'=>null,'reference_group_size'=>1,
-                    'fee_present'=>false,'reason'=>'transfer_origin_unresolved'];
-                return ['complete'=>true,'started_at_ms'=>$now,'at_ms'=>$now,'orders'=>[],'trades'=>[],
-                    'operations'=>[],'balances'=>$krakenVenue->wallet,'unclassified_movements'=>[$movement],
+                $entries=[];
+                foreach (['BTC'=>1480000000000,'BCH'=>1501594500000,'BSV'=>1542584500000,'ETHW'=>1663372900000] as $asset=>$at) {
+                    $entries[]=['id'=>'hidden-ledger-'.$asset,'referenceId'=>'hidden-ref-'.$asset,'currency'=>$asset,
+                        'amount'=>'6.125','fee'=>'0','timestamp'=>$at,'direction'=>'in','asset'=>$asset,
+                        'type'=>$asset==='BTC'?'deposit':'transfer','subtype'=>'','balance_after'=>'6.125'];
+                }
+                $funding=['deposit:hidden-ref-BTC'=>['id'=>'deposit:hidden-ref-BTC','kind'=>'deposit',
+                    'currency'=>'BTC','amount'=>'6.125','fees'=>[],'timestamp'=>1480000000000]];
+                $audit=\Trademinator\Client\M3\KrakenMovements::audit($entries,$funding,$krakenVenue->wallet,0);
+                return $audit['report']+['complete'=>true,'started_at_ms'=>$now,'at_ms'=>$now,'orders'=>[],'trades'=>[],
+                    'operations'=>array_values($funding+$audit['credits']),'balances'=>$krakenVenue->wallet,
+                    'unclassified_movements'=>$audit['reviews'],'kraken_fork_fingerprints'=>$audit['fork_fingerprints'],
                     'kraken_trade_ledger_verified'=>true,'kraken_funding_ledger_verified'=>true,
-                    'kraken_transfer_history_verified'=>false,'kraken_ledger_entry_count'=>1,
-                    'kraken_ledger_summary'=>['transfer | - | BCH | in'=>1],'kraken_income_credit_count'=>0,
-                    'kraken_ledger_review_count'=>1,'kraken_ledger_reviews'=>[
-                        \Trademinator\Client\M3\KrakenMovements::project($movement)]];
+                    'kraken_transfer_history_verified'=>false,'kraken_ledger_entry_count'=>$audit['entry_count'],
+                    'kraken_ledger_summary'=>$audit['summary'],'kraken_income_credit_count'=>count($audit['credits']),
+                    'kraken_ledger_review_count'=>count($audit['reviews']),'kraken_ledger_reviews'=>array_map(
+                        \Trademinator\Client\M3\KrakenMovements::project(...),$audit['reviews'])];
             });
         $krakenReport=$krakenReview->check($krakenMarketReview,$krakenPolicy);
         ok($krakenReport['status']==='needs_review' && $krakenReport['stage']==='kraken_ledger_review'
@@ -288,6 +297,13 @@ try {
         ok(!isset($krakenReport['kraken_ledger_reviews'][0]['amount'])
             && $krakenSource===$krakenLedger->accountSnapshot($krakenId,true)
             && $krakenReport['exchange_orders_submitted']===0,'Kraken review preserves source ledger and redacts actual amounts');
+        ok($krakenReport['kraken_posting_discrepancy_count']===0 && $krakenReport['kraken_fork_credit_count']===2
+            && $krakenReport['kraken_fork_checks']['BCH']['recognized'] && $krakenReport['kraken_fork_checks']['BSV']['recognized']
+            && !$krakenReport['kraken_fork_checks']['ETHW']['recognized'] && $krakenReport['transfer_evidence_count']===1
+            && !$krakenReport['m3_wallet_reconciled'] && !$krakenReport['live_execution_qualified']
+            && !$krakenReport['transfer_history_verified'],'matching ledger quantities do not authorize financial replay or live orders');
+        ok(!preg_match('/hidden-ledger|hidden-ref|6\.125|parent_quantity|reference_hash|fork_fingerprints/',json_encode($krakenReport)),
+            'M5 exposes only bounded fork checks without private identifiers or financial proofs');
         unset($krakenReview);
     } finally { $krakenCopy->close(); }
     unset($krakenCopy,$krakenLedger,$krakenDb);

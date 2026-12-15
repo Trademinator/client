@@ -285,4 +285,189 @@ check($missingFunding['kraken_funding_ledger_verified']===false
     && $missingFunding['kraken_ledger_reviews'][0]['reason']==='funding_status_missing',
     'missing funding status evidence is not treated as complete history');
 foreach ([$missing,$bad,$fee,$extra,$partial,$margin,$repeat,$budget,$legacy,$empty,$full,$reward,$ambiguous,$badFunding] as $c) {$c->close();}
+
+// Synthetic rows in reverse order across pages. All quantities differ from
+// published examples and spot precision is never used as a tolerance.
+function forkFixture(): KrakenFixture {
+    $c=new KrakenFixture();
+    $markets=[];
+    foreach (['XXBT'=>'BTC','BCH'=>'BCH','BSV'=>'BSV','XETH'=>'ETH','ETHW'=>'ETHW','USDC'=>'USDC'] as $asset=>$code) {
+        $markets[]=['id'=>$asset.'ZUSD','symbol'=>$code.'/USD','base'=>$code,'quote'=>'USD','baseId'=>$asset,
+            'quoteId'=>'ZUSD','spot'=>true,'type'=>'spot','precision'=>['amount'=>'0.000001','price'=>'0.00001'],
+            'limits'=>[],'info'=>['altname'=>$asset.'USD','wsname'=>$code.'/USD']];
+    }
+    $c->set_markets($markets);
+    $c->tradePages=[''=>['trades'=>[],'count'=>'0']];
+    $c->fixtureOrders=[];
+    $c->ledgerPages=[
+        ''=>['ledger'=>[
+            'L-BSV'=>array_replace(movement('ref-bsv','BSV','3.14','0',1542584500,'transfer'),['balance'=>'3.14000000']),
+            'L-BCH'=>array_replace(movement('ref-bch','BCH','3.14','0',1501594500,'transfer'),['balance'=>'3.14']),
+        ],'cursor'=>['next'=>'older'],'count'=>null],
+        'older'=>['ledger'=>[
+            'L-BTC'=>array_replace(movement('ref-btc','XXBT','3.15','0.01',1480000000,'deposit'),['balance'=>'3.14']),
+        ],'count'=>null],
+    ];
+    $c->fixtureDeposits=[funding('ref-btc','BTC','3.15','0.01',1480000000000)];
+    forkWallet($c,['BTC'=>'3.14','BCH'=>'3.14','BSV'=>'3.14']);
+    return $c;
+}
+function forkWallet(KrakenFixture $c,array $totals):void {
+    $c->fixtureWallet=['total'=>$totals,'free'=>$totals,'used'=>array_fill_keys(array_keys($totals),'0')];
+}
+$forkClient=forkFixture();
+$forkBatch=snapshot($forkClient,20,1600000000000,0);
+$forkOps=array_column($forkBatch['operations'],null,'currency');
+check($forkBatch['kraken_fork_credit_count']===2 && $forkBatch['kraken_staking_credit_count']===0
+    && $forkBatch['kraken_income_credit_count']===2 && $forkBatch['kraken_transfer_history_verified']
+    && $forkBatch['kraken_posting_check']==='matched_from_zero' && $forkBatch['kraken_posting_discrepancy_count']===0,
+    'BCH and BSV require a full scan from zero even when incremental trade overlap starts later');
+check($forkOps['BCH']['income']['kind']==='hard_fork' && $forkOps['BCH']['income']['fork']['parent']==='BTC'
+    && $forkOps['BCH']['income']['fork']['snapshot_ms']===1501593374000
+    && $forkOps['BSV']['income']['fork']['parent']==='BCH' && $forkOps['BSV']['income']['fork']['snapshot_ms']===1542304320000
+    && $forkOps['BSV']['income']['fork']['parent_quantity']==='3.14' && $forkOps['BSV']['timestamp']===1542584500000,
+    'parent snapshot includes actual fees, BSV derives from verified BCH and valuation uses receipt time');
+check(!preg_match('/ref-bch|L-BCH|3\.14|reference_hash|parent_quantity/',json_encode($forkBatch['kraken_fork_checks'])),
+    'public fork checks exclude balances, amounts, internal IDs and proofs');
+$forkDb=new Database(':memory:');
+$forkLedger=new Ledger($forkDb);$forkAccount=$forkLedger->createAccount('kraken','fork-fixture');
+$forkPolicy=array_replace(settings()['accounts'][0],['account_id'=>$forkAccount]);
+$forkRecon=new Reconciler($forkDb);$forkAccounting=new Accounting($forkDb);
+$priorReviews=new \Trademinator\Client\M3\MovementReviews($forkDb);
+$bounded=snapshot($forkClient,20,1,1);
+check($bounded['kraken_posting_check']==='nonzero_history_boundary'
+    && $bounded['kraken_posting_discrepancy_count']===null && $bounded['kraken_fork_credit_count']===0
+    && $bounded['kraken_ledger_review_count']===2,'a configured or hard history boundary cannot establish fork ownership');
+$priorReviews->observeLedgerMovements($forkAccount,$bounded);
+check($priorReviews->pending($forkAccount)['count']===2,'existing rejected transfers are captured before reclassification');
+$bchId=$forkOps['BCH']['id'];$bsvId=$forkOps['BSV']['id'];
+$forkBatch['prices'][$bchId]=['price'=>'410','source'=>'ccxt:kraken','quote'=>'USD','at_ms'=>1501594500000,'estimated'=>true];
+$forkRecon->validateInventory($forkAccount,$forkBatch,$forkPolicy);
+check($forkRecon->apply($forkAccount,$forkBatch,$forkPolicy)['reconciled']
+    && $priorReviews->pending($forkAccount)['count']===0
+    && count($forkAccounting->rows("SELECT id FROM movement_reviews WHERE status='superseded'"))===2,
+    'verified fork credits reconcile and supersede only the exact earlier automated rejections');
+$marketsByBase=array_column($forkAccounting->rows('SELECT * FROM markets'),null,'base_currency');
+$bchLot=$forkLedger->marketLots($marketsByBase['BCH']['id'],false)[0];
+$bsvLot=$forkLedger->marketLots($marketsByBase['BSV']['id'],false)[0];
+check($bchLot['origin']['kind']==='hard_fork' && $bchLot['unit_cost']==='410'
+    && $bsvLot['origin']['kind']==='hard_fork' && $bsvLot['unit_cost']===null,
+    'fork lots retain receipt-time value or unknown basis without changing parent quantities');
+$wrongDate=$forkBatch;
+$wrongDate['prices'][$bsvId]=['price'=>'7','source'=>'ccxt:kraken','quote'=>'USD','at_ms'=>1542304320000,'estimated'=>true];
+refuses(fn()=>$forkRecon->apply($forkAccount,$wrongDate,$forkPolicy),'snapshot price cannot replace the later receipt price',
+    'Invalid historical income valuation evidence.');
+$forkBatch['prices'][$bsvId]=array_replace($wrongDate['prices'][$bsvId],['at_ms'=>1542584500000]);
+$forkBatch['prices'][$bchId]['price']='999';
+check($forkRecon->apply($forkAccount,$forkBatch,$forkPolicy)['reconciled']
+    && count($forkAccounting->rows('SELECT id FROM operations'))===3
+    && $forkLedger->marketLots($marketsByBase['BSV']['id'],false)[0]['unit_cost']==='7'
+    && $forkLedger->marketLots($marketsByBase['BCH']['id'],false)[0]['unit_cost']==='410',
+    'replay is idempotent, adds missing receipt prices and preserves existing basis');
+$changed=$forkBatch;
+unset($changed['kraken_fork_fingerprints']);
+refuses(fn()=>$forkRecon->apply($forkAccount,$changed,$forkPolicy),'a fork operation requires verified capture evidence',
+    'Invalid Kraken income evidence.');
+$changed=$forkOps['BCH'];$changed['income']['fork']['parent_quantity']='3.15';
+refuses(fn()=>KrakenMovements::validateIncome($changed),'contradictory fork evidence cannot be accepted',
+    'Invalid Kraken income evidence.');
+$changed=$forkOps['BSV'];$changed['fees']=[['currency'=>'BSV','cost'=>'0.01']];
+refuses(fn()=>KrakenMovements::validateIncome($changed),'fee-bearing fork proof cannot be accepted');
+$replacement=forkFixture();
+$replacement->ledgerPages['']['ledger']['L-OTHER']=$replacement->ledgerPages['']['ledger']['L-BCH'];
+unset($replacement->ledgerPages['']['ledger']['L-BCH']);
+$changed=snapshot($replacement);
+refuses(fn()=>$forkRecon->apply($forkAccount,$changed,$forkPolicy),'replacement ledger identity cannot duplicate a distribution',
+    'Conflicting acquisition income provenance.');
+check(count($forkAccounting->rows('SELECT id FROM operations'))===3,'conflicting replay leaves financial records intact');
+$replacement->close();
+$forkClient->close();
+
+$tied=forkFixture();
+$tied->ledgerPages['older']['ledger']['L-BTC']['amount']='1.15';
+$tied->fixtureDeposits[0]['amount']='1.15';
+$tied->fixtureDeposits[]=funding('second','BTC','2','0',1480000000000);
+$tied->ledgerPages['older']['ledger']['L-SECOND']=array_replace(
+    movement('second','XXBT','2','0',1480000000,'deposit'),['balance'=>'2']);
+check(snapshot($tied)['kraken_fork_credit_count']===2,
+    'tied parent postings before cutoff are checked in balance order across the full ledger');
+$tied->ledgerPages['older']['ledger']['L-SECOND']['balance']='3.14';
+check(snapshot($tied)['kraken_fork_credit_count']===0,'ambiguous closing balance among tied postings blocks both forks');
+$tied->close();
+
+$manualDb=new Database(':memory:');
+$manualAccount=(new Ledger($manualDb))->createAccount('kraken','operator-review');
+$manualReviews=new \Trademinator\Client\M3\MovementReviews($manualDb);
+$manualReviews->observeLedgerMovements($manualAccount,$bounded);
+$manualDb->pdo()->exec("UPDATE movement_reviews SET status='explained' WHERE currency='BSV'");
+refuses(fn()=>$manualReviews->observeLedgerMovements($manualAccount,$forkBatch),
+    'conflicting prior human review prevents automatic supersession','Conflicting acquisition income provenance.');
+check($manualDb->pdo()->query("SELECT status FROM movement_reviews WHERE currency='BSV'")->fetchColumn()==='explained'
+    && $manualReviews->pending($manualAccount)['count']===1,'operator decision and independent pending review remain intact');
+
+foreach ([
+    'duplicate candidate'=>static function($c) {
+        $c->ledgerPages['']['ledger']['L-2']=movement('extra','BCH','1','0',1501594501,'transfer');
+        forkWallet($c,['BTC'=>'3.14','BCH'=>'4.14','BSV'=>'3.14']);
+    },
+    'shared reference'=>static function($c) { $c->ledgerPages['']['ledger']['L-BCH']['refid']='ref-bsv'; },
+    'absent reference'=>static function($c) { $c->ledgerPages['']['ledger']['L-BCH']['refid']=''; },
+    'wrong UTC credit window'=>static function($c) { $c->ledgerPages['']['ledger']['L-BCH']['time']=1501632000; },
+    'cutoff activity'=>static function($c) { $c->ledgerPages['older']['ledger']['L-BTC']['time']=1501593374; },
+    'conflicting parent balance'=>static function($c) { $c->ledgerPages['older']['ledger']['L-BTC']['balance']='3.15'; },
+    'missing receipt balance'=>static function($c) { unset($c->ledgerPages['']['ledger']['L-BCH']['balance']); },
+    'wallet discrepancy'=>static function($c) { forkWallet($c,['BTC'=>'3.14','BCH'=>'3.14','BSV'=>'3.14','USD'=>'0.01']); },
+    'missing funding status'=>static function($c) { $c->fixtureDeposits=[]; },
+    'wallet suffix'=>static function($c) { $c->ledgerPages['']['ledger']['L-BCH']['asset']='BCH.S'; },
+    'futures subtype'=>static function($c) { $c->ledgerPages['']['ledger']['L-BCH']['subtype']='spotfromfutures'; },
+    'fee-bearing receipt'=>static function($c) {
+        $c->ledgerPages['']['ledger']['L-BCH']['fee']='0.01';
+        forkWallet($c,['BTC'=>'3.14','BCH'=>'3.13','BSV'=>'3.14']);
+    },
+    'one unit at scale 24'=>static function($c) {
+        $x='3.140000000000000000000001';
+        $c->ledgerPages['']['ledger']['L-BCH']['amount']=$x;
+        $c->ledgerPages['']['ledger']['L-BCH']['balance']=$x;
+        forkWallet($c,['BTC'=>'3.14','BCH'=>$x,'BSV'=>'3.14']);
+    },
+] as $why=>$mutate) {
+    $c=forkFixture();$mutate($c);$reviewBatch=snapshot($c);$c->close();
+    check($reviewBatch['kraken_fork_credit_count']===0 && $reviewBatch['kraken_ledger_review_count']>=2
+        && !$reviewBatch['kraken_transfer_history_verified'],'fork and dependent child stay under review for '.$why);
+}
+$events=forkFixture();
+$events->fixtureDeposits[]=funding('eth-deposit','ETH','0.123456789','0',1600000000000);
+$events->ledgerPages['']['ledger']+=[
+    'L-ETH'=>array_replace(movement('eth-deposit','XETH','0.123456789','0',1600000000,'deposit'),['balance'=>'0.123456789']),
+    'L-ETHW'=>array_replace(movement('ethw-in','ETHW','0.12345678','0',1663372900,'transfer','spotfromfutures'),['balance'=>'0.12345678']),
+    'L-BSV-OUT'=>movement('bsv-out','BSV','-3.14','0',1575763200,'transfer'),
+    'L-BTC-IN'=>movement('btc-in','XXBT','0.02','0',1575763210,'transfer'),
+    'L-ETHW-OUT'=>movement('ethw-out','ETHW','-0.12345678','0',1772668800,'transfer'),
+    'L-USDC-IN'=>movement('usdc-in','USDC','4','0',1773014400,'transfer'),
+    'L-REWARD'=>movement('staking','USDC','0.2','0',1773100800,'staking'),
+];
+forkWallet($events,['BTC'=>'3.16','BCH'=>'3.14','ETH'=>'0.123456789','USDC'=>'4.2']);
+$eventsBatch=snapshot($events);
+check($eventsBatch['kraken_posting_discrepancy_count']===0 && $eventsBatch['kraken_ledger_review_count']===5
+    && $eventsBatch['kraken_fork_credit_count']===2 && $eventsBatch['kraken_staking_credit_count']===1
+    && !$eventsBatch['kraken_transfer_history_verified'] && count($eventsBatch['operations'])===5,
+    'wallet matches with two forks, independent staking, five unresolved postings and no inferred conversions');
+$ethCheck=$eventsBatch['kraken_fork_checks']['ETHW'];
+check($ethCheck['quantity_comparison']==='credit_smaller' && $ethCheck['matches_truncation_at_posted_scale']
+    && $ethCheck['from_futures'] && !$ethCheck['recognized'],'possible ETHW truncation is diagnostics only');
+$eventsDb=new Database(':memory:');$eventsLedger=new Ledger($eventsDb);
+$eventsId=$eventsLedger->createAccount('kraken','events');
+refuses(fn()=>(new Reconciler($eventsDb))->apply($eventsId,$eventsBatch,array_replace($forkPolicy,['account_id'=>$eventsId])),
+    'unresolved transfers block even verified fork inventory');
+check((new Accounting($eventsDb))->rows('SELECT * FROM operations')===[],'unresolved movements leave zero partial credits');
+$events->ledgerPages['']['ledger']['L-ETHW']['amount']='0.123456789';
+$events->ledgerPages['']['ledger']['L-ETHW']['balance']='0.123456789';
+$events->ledgerPages['']['ledger']['L-ETHW']['subtype']='';
+$events->ledgerPages['']['ledger']['L-ETHW-OUT']['amount']='-0.123456789';
+$exactEth=snapshot($events);
+check($exactEth['kraken_fork_checks']['ETHW']['quantity_comparison']==='exact'
+    && !$exactEth['kraken_fork_checks']['ETHW']['recognized'] && $exactEth['kraken_ledger_review_count']===5,
+    'even an exact plain ETHW quantity cannot authorize an additional fork');
+$events->close();
+
 echo json_encode(['suite'=>'m3-kraken-history','status'=>'passed','checks'=>$checks,'network_requests'=>0,'exchange_orders_submitted'=>0],JSON_THROW_ON_ERROR).PHP_EOL;

@@ -42,7 +42,8 @@ final class MovementReviews
     /** Only complete snapshots supply observed, normalized ledger-movement evidence. */
     public function observeLedgerMovements(string $account, array $batch): array
     {
-        if (($batch['complete'] ?? false) !== true || empty($batch['unclassified_movements'])) { return []; }
+        if (($batch['complete'] ?? false) !== true
+            || (empty($batch['unclassified_movements']) && empty($batch['kraken_fork_fingerprints']))) { return []; }
         if (!is_array($batch['unclassified_movements']) || !array_is_list($batch['unclassified_movements'])) {
             throw new RuntimeException('Invalid unclassified movement batch.');
         }
@@ -50,6 +51,9 @@ final class MovementReviews
         if ($exchange === null) { return []; }
         return $this->db->transaction(function () use ($account, $exchange, $batch): array {
             $observed = [];
+            if ($exchange==='kraken' && !empty($batch['kraken_fork_fingerprints'])) {
+                $this->supersedeForkReviews($account,$batch);
+            }
             foreach ($batch['unclassified_movements'] as $movement) {
                 if (!is_array($movement)) { throw new RuntimeException('Invalid unclassified movement.'); }
                 $kind = MovementClassifier::safeKind($movement['kind'] ?? null);
@@ -74,6 +78,32 @@ final class MovementReviews
             }
             return array_values($observed);
         });
+    }
+
+    /** Retire only an earlier machine rejection for the same verified posting. */
+    private function supersedeForkReviews(string $account,array $batch):void
+    {
+        $find=$this->db->pdo()->prepare("SELECT * FROM movement_reviews WHERE account_id=?
+            AND source_kind='ledger_movement' AND source_ref=?");
+        foreach ($batch['operations'] as $op) {
+            if (($op['income']['kind']??null)!=='hard_fork') { continue; }
+            KrakenMovements::validateFork($op,$batch);
+            $find->execute([$account,hash('sha256',$op['income']['ledger_id'])]);
+            foreach ($find->fetchAll() as $prior) {
+                if ($prior['currency']!==$op['currency'] || $prior['direction']!=='in'
+                    || $prior['movement_kind']!=='transfer' || $prior['amount']!==$op['amount']
+                    || $prior['at']!==Numbers::iso($op['timestamp'])) {
+                    throw new RuntimeException('Conflicting unclassified movement financial evidence.');
+                }
+                if ($prior['status']==='superseded') { continue; }
+                if ($prior['status']!=='rejected' || $prior['decision']!=='reject'
+                    || $prior['reason']!=='kraken_ledger_origin_requires_review') {
+                    throw new RuntimeException('Conflicting acquisition income provenance.');
+                }
+                $this->db->pdo()->prepare("UPDATE movement_reviews SET status='superseded',updated_at=?
+                    WHERE id=? AND status='rejected'")->execute([gmdate('c'),$prior['id']]);
+            }
+        }
     }
 
     private function exchange(string $account): ?string

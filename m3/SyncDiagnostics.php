@@ -254,7 +254,8 @@ final class SyncDiagnostics
         foreach ([
             'm1/Backup.php', 'm1/Database.php', 'm1/HardPoints.php', 'm1/Ledger.php',
             'm3/Accounting.php', 'm3/BitsoInternalTransfer.php', 'm3/BitsoReadClient.php',
-            'm3/BitsoSpei.php', 'm3/KrakenReadClient.php', 'm3/KrakenMovements.php', 'm3/CcxtAccount.php', 'm3/HardPoints.php', 'm3/History.php',
+            'm3/BitsoSpei.php', 'm3/KrakenReadClient.php', 'm3/KrakenMovements.php', 'm3/KrakenLedgerEvidence.php',
+            'm3/CcxtAccount.php', 'm3/HardPoints.php', 'm3/History.php',
             'm3/HistoricalOrder.php', 'm3/LightningInvoice.php', 'm3/Lots.php',
             'm3/Normalize.php', 'm3/Numbers.php', 'm3/Prices.php', 'm3/Reconciler.php',
             'm3/Runtime.php', 'm3/Transfers.php', 'm5/ReadOnlyQualification.php', 'm5/Comptability.php', 'm3/InventoryEvidenceError.php', 'm3/InventoryPreview.php',

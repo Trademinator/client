@@ -12,10 +12,8 @@ use RuntimeException;
  */
 final class KrakenMovements
 {
-    private const INCOME_TYPES=['staking_reward'];
-
     /** Internal identifiers are never emitted by the diagnostic projection. */
-    public static function audit(array $entries,array $funding):array
+    public static function audit(array $entries,array $funding,array $wallet,int $since):array
     {
         $summary=[];$reviews=[];$credits=[];$fundingEntries=[];$refGroups=[];
         foreach ($entries as $row) {
@@ -52,16 +50,7 @@ final class KrakenMovements
             $isolated=$row['referenceId']===null || count($refGroups[$row['referenceId']])===1;
             if ($reward && $plainAsset && $isolated && $row['direction']==='in'
                 && bccomp($amount,$fee,24)>0) {
-                $credit=[
-                    'id'=>'deposit:kraken-income:'.$row['id'],'kind'=>'deposit',
-                    'currency'=>$currency,'amount'=>$amount,'fees'=>bccomp($fee,'0',24)>0
-                        ?[['currency'=>$currency,'cost'=>$fee]]:[],
-                    'timestamp'=>$row['timestamp'],'txid'=>null,'address'=>null,'tag'=>null,'network'=>null,
-                    'income'=>['kind'=>'staking_reward','source'=>'kraken_ledger',
-                        'ledger_id'=>$row['id'],'ledger_type'=>$type,'ledger_subtype'=>$subtype,
-                        'asset'=>$row['asset'],'basis_policy'=>'market_value_at_receipt'],
-                ];
-                self::validateIncome($credit);
+                $credit=self::income($row);
                 $credits[$credit['id']]=$credit;
                 continue;
             }
@@ -101,11 +90,47 @@ final class KrakenMovements
                 ],'funding_ledger_missing',$refGroups);
             }
         }
+        $fundingVerified=!array_filter($reviews,static fn($r)=>str_starts_with($r['reason'],'funding_')
+            || in_array($r['ledger_type'],['deposit','withdrawal'],true));
+        $evidence=KrakenLedgerEvidence::inspect($entries,$wallet,$since,$fundingVerified,$refGroups);
+        $forks=[];
+        foreach ($evidence['forks'] as $match) {
+            $credit=self::income($match['row'],$match['proof']);
+            $forks[hash('sha256',$match['row']['id'])]=$credit;
+        }
+        // Only the exact verified posting can supersede a bare transfer review.
+        $fingerprints=[];
+        foreach ($reviews as $index=>$review) {
+            $credit=$forks[$review['source_ref']]??null;
+            if ($credit!==null && $review['reason']==='transfer_origin_unresolved') {
+                $credits[$credit['id']]=$credit;
+                $fingerprints[$credit['currency']]=hash('sha256',Numbers::json($credit));
+                unset($reviews[$index]);
+            }
+        }
         usort($reviews,static fn($a,$b)=>[$a['timestamp'],$a['source_ref']]<=>[$b['timestamp'],$b['source_ref']]);
         ksort($summary,SORT_STRING);
         return ['credits'=>$credits,'reviews'=>$reviews,'summary'=>$summary,
-            'funding_verified'=>!array_filter($reviews,static fn($r)=>str_starts_with($r['reason'],'funding_') || in_array($r['ledger_type'],['deposit','withdrawal'],true)),
-            'entry_count'=>count($entries)];
+            'funding_verified'=>$fundingVerified,'entry_count'=>count($entries),
+            'fork_fingerprints'=>$fingerprints,
+            'report'=>$evidence['report']+['kraken_fork_credit_count'=>count($fingerprints),
+                'kraken_staking_credit_count'=>count($credits)-count($fingerprints)]];
+    }
+
+    private static function income(array $row,?array $proof=null):array
+    {
+        $credit=[
+            'id'=>'deposit:kraken-income:'.$row['id'],'kind'=>'deposit',
+            'currency'=>$row['currency'],'amount'=>$row['amount'],'fees'=>bccomp($row['fee'],'0',24)>0
+                ?[['currency'=>$row['currency'],'cost'=>$row['fee']]]:[],
+            'timestamp'=>$row['timestamp'],'txid'=>null,'address'=>null,'tag'=>null,'network'=>null,
+            'income'=>['kind'=>$proof===null?'staking_reward':'hard_fork','source'=>'kraken_ledger',
+                'ledger_id'=>$row['id'],'ledger_type'=>$row['type'],'ledger_subtype'=>$row['subtype'],
+                'asset'=>$row['asset'],'basis_policy'=>'market_value_at_receipt'],
+        ];
+        if ($proof!==null) { $credit['income']['fork']=$proof; }
+        self::validateIncome($credit);
+        return $credit;
     }
 
     private static function review(array $row,string $reason,array $groups):array
@@ -136,15 +161,18 @@ final class KrakenMovements
     public static function validateIncome(array $op):void
     {
         $income=$op['income']??null;
-        if (!is_array($income) || !in_array($income['kind']??null,self::INCOME_TYPES,true)
+        if (!is_array($income) || !in_array($income['kind']??null,['staking_reward','hard_fork'],true)
             || ($income['source']??null)!=='kraken_ledger' || ($income['basis_policy']??null)!=='market_value_at_receipt'
             || ($op['kind']??null)!=='deposit'
             || ($op['id']??null)!=='deposit:kraken-income:'.Normalize::id($income['ledger_id']??null)
             || Normalize::currency($income['asset']??null)!==$income['asset']
             || str_contains($income['asset'],'.')
-            || !is_string($income['ledger_type']??null) || !is_string($income['ledger_subtype']??null)
-            || !(($income['ledger_type']==='staking'&&in_array($income['ledger_subtype'],['','reward'],true))
-                || ($income['ledger_type']==='earn'&&$income['ledger_subtype']==='reward'))) {
+            || !is_string($income['ledger_type']??null) || !is_string($income['ledger_subtype']??null)) {
+            throw new RuntimeException('Invalid Kraken income evidence.');
+        }
+        $staking=($income['ledger_type']==='staking' && in_array($income['ledger_subtype'],['','reward'],true))
+            || ($income['ledger_type']==='earn' && $income['ledger_subtype']==='reward');
+        if ($income['kind']==='hard_fork' ? !KrakenLedgerEvidence::validFork($op) : (!$staking || isset($income['fork']))) {
             throw new RuntimeException('Invalid Kraken income evidence.');
         }
         foreach (['txid','address','tag','network'] as $field) {
@@ -157,5 +185,19 @@ final class KrakenMovements
             $fee=Numbers::add($fee,$entry['cost']);
         }
         if (bccomp($amount,$fee,24)<=0) { throw new RuntimeException('Invalid Kraken income evidence.'); }
+    }
+
+    /** Bind each financial operation to the exact credit verified during this capture. */
+    public static function validateFork(array $op,array $batch):void
+    {
+        self::validateIncome($op);
+        if ($op['income']['kind']!=='hard_fork' || ($batch['complete']??false)!==true
+            || ($batch['kraken_trade_ledger_verified']??false)!==true
+            || ($batch['kraken_funding_ledger_verified']??false)!==true
+            || ($batch['kraken_posting_check']??null)!=='matched_from_zero'
+            || ($batch['kraken_fork_checks'][$op['currency']]['recognized']??false)!==true
+            || ($batch['kraken_fork_fingerprints'][$op['currency']]??null)!==hash('sha256',Numbers::json($op))) {
+            throw new RuntimeException('Invalid Kraken income evidence.');
+        }
     }
 }
