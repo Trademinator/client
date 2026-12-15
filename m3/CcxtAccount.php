@@ -26,7 +26,8 @@ final class CcxtAccount
         }
         $this->options = ['enableRateLimit' => true,'timeout' => $settings['timeout_ms'],'newUpdates' => true,'number' => 'strval','options' => ['defaultType' => 'spot']];
         if ($rest === null) {
-            $class = match ($exchange) { 'bitso' => BitsoReadClient::class, 'kraken' => KrakenReadClient::class, default => '\\ccxt\\async\\'.$exchange };
+            $class = match ($exchange) { 'bitso' => BitsoReadClient::class, 'kraken' => KrakenReadClient::class,
+                'cryptocom' => CryptocomReadClient::class, default => '\\ccxt\\async\\'.$exchange };
             if (!class_exists($class)) {
                 throw new RuntimeException('Exchange is unavailable in installed CCXT.');
             }
@@ -70,6 +71,27 @@ final class CcxtAccount
             $started = (int)floor(microtime(true) * 1000);
             $this->requestContext = [];
             $this->progress = ['requests_started' => 0, 'requests_finished' => 0];
+            $cryptocom = $this->rest instanceof CryptocomReadClient;
+            $cryptoOrders = $cryptoReport = [];
+            if ($cryptocom) {
+                // Full order totals and late-settling funding require the original
+                // configured/Hard H0 boundary, not an incremental overlap cursor.
+                $cryptoSince = $context['transfer_since_ms'] ?? $context['since_ms'];
+                $cryptoUntil = $started + 1;
+                $this->requestContext = ['operation' => 'cryptocom_history_coverage',
+                    'phase' => 'history_configuration', 'since_ms' => $cryptoSince, 'until_ms' => $cryptoUntil];
+                CryptocomHistory::requireCoverage($cryptoSince, $cryptoUntil);
+                foreach (['fetch_my_trades','fetch_open_orders','fetch_order_trades','fetch_ledger',
+                    'fetch_deposits','fetch_withdrawals'] as $method) {
+                    if (($this->account['history_params'][$method] ?? []) !== []) {
+                        throw new RuntimeException('Crypto.com account history requires the built-in unfiltered policy.');
+                    }
+                }
+                $this->rest->cryptocom_begin_capture();
+                $cryptoHistory = new CryptocomHistory(
+                    fn (string $method, array $args, array $meta): mixed => $this->read($method, $args, $meta),
+                    $this->settings['history_limit'], $this->settings['history_max_pages']);
+            }
             $loaded = $this->read('load_markets');
             $balanceBefore = Normalize::balances($this->read('fetch_balance', [], ['phase' => 'opening_balance']));
             $symbols = $context['symbols'];
@@ -89,7 +111,7 @@ final class CcxtAccount
             $unclassifiedMovements = [];
             $since = $context['since_ms'];
             $kraken = $this->rest instanceof KrakenReadClient;
-            $accountWide = $this->rest instanceof BitsoReadClient || $kraken;
+            $accountWide = $this->rest instanceof BitsoReadClient || $kraken || $cryptocom;
             if ($kraken) {
                 // Complete trade identities are needed to verify every order's
                 // fills. Keep the original H0/configured boundary for both scans.
@@ -118,6 +140,20 @@ final class CcxtAccount
                     $o['cost'] = null;
                     $orders[$o['id']] = $o;
                     $open[$o['id']] = $row;
+                }
+            } elseif ($cryptocom) {
+                foreach ($cryptoHistory->collect('trades', $cryptoSince, $cryptoUntil) as $entry) {
+                    $trade = $entry['data'];
+                    $trades[$trade['symbol'].'|'.$trade['id']] = $trade;
+                }
+                foreach ($this->read('cryptocom_open_orders', [], ['phase' => 'cryptocom_account_open_orders']) as $entry) {
+                    $order = $entry['order'];
+                    if (isset($orders[$order['id']]) || !in_array($order['status'], ['open','partially_filled'], true)) {
+                        throw new RuntimeException('Invalid Crypto.com open-order list.');
+                    }
+                    $orders[$order['id']] = $order;
+                    $cryptoOrders[$order['id']] = $entry;
+                    $open[$order['id']] = $entry;
                 }
             } else {
                 $historySymbols = $accountWide ? [null] : $symbols;
@@ -148,9 +184,15 @@ final class CcxtAccount
                 // Absence from open-orders never means filled or cancelled.
                 if (!isset($orders[$id])) {
                     try {
-                        $rawOrder = $this->read('fetch_order', [(string)$id, $symbol], ['symbol' => $symbol]);
-                        if ($kraken) { $rawOrder['cost']=null; }
-                        $orders[$id] = Normalize::order($rawOrder);
+                        if ($cryptocom) {
+                            $cryptoOrders[$id] = $this->read('cryptocom_order', [(string)$id],
+                                ['symbol' => $symbol, 'phase' => 'cryptocom_order_verification']);
+                            $orders[$id] = $cryptoOrders[$id]['order'];
+                        } else {
+                            $rawOrder = $this->read('fetch_order', [(string)$id, $symbol], ['symbol' => $symbol]);
+                            if ($kraken) { $rawOrder['cost']=null; }
+                            $orders[$id] = Normalize::order($rawOrder);
+                        }
                         if ($kraken) {
                             $orders[$id]['cost'] = null;
                             KrakenReadClient::verifyOrder($rawOrder, $orders[$id], $observedByOrder[$id] ?? []);
@@ -184,6 +226,7 @@ final class CcxtAccount
                     throw new RuntimeException('Trade/order identity mismatch.');
                 }
                 if ($o['status'] === 'history_only') { continue; }
+                if ($cryptocom) { continue; } // Verify complete capture against order aggregates below.
                 if ($kraken) {
                     if (isset($open[$id])) {
                         KrakenReadClient::verifyOrder($open[$id], $o, $observedByOrder[$id] ?? []);
@@ -212,7 +255,29 @@ final class CcxtAccount
             if ($ledgerFallback && !$this->supports('fetchLedger')) {
                 throw new RuntimeException('CCXT lacks complete transfer history for this exchange.');
             }
-            if ($ledgerFallback) {
+            if ($cryptocom) {
+                foreach (['deposits' => 'deposit', 'withdrawals' => 'withdrawal'] as $kind => $operationKind) {
+                    foreach ($cryptoHistory->collect($kind, $cryptoSince, $cryptoUntil) as $entry) {
+                        $op = Normalize::operation($entry['data'], $operationKind);
+                        if ($op !== null) { $operations[$op['id']] = $op; }
+                    }
+                }
+                $journal = array_column($cryptoHistory->collect('ledger', $cryptoSince, $cryptoUntil), 'data');
+                $this->requestContext = ['operation' => 'cryptocom_ledger_audit', 'phase' => 'ledger_reconciliation'];
+                CryptocomLedgerEvidence::verifyOrders($cryptoOrders, array_values($trades));
+                $cryptoReport = CryptocomLedgerEvidence::audit($journal, array_values($trades), array_values($operations));
+                $afterOpen = [];
+                foreach ($this->read('cryptocom_open_orders', [], ['phase' => 'cryptocom_confirm_open_orders']) as $entry) {
+                    $order = $entry['order'];
+                    if (isset($afterOpen[$order['id']]) || !in_array($order['status'], ['open','partially_filled'], true)) {
+                        throw new RuntimeException('Invalid Crypto.com open-order list.');
+                    }
+                    $afterOpen[$order['id']] = $entry;
+                }
+                ksort($open); ksort($afterOpen);
+                if ($open !== $afterOpen) { throw new RuntimeException('Crypto.com open orders changed during reconciliation.'); }
+                $cryptoReport['cryptocom_history_coverage'] = $cryptoHistory->report($cryptoSince, $cryptoUntil);
+            } elseif ($ledgerFallback) {
                 $ledgerSince=$context['transfer_since_ms']??$since;
                 $ledgerRows=$this->history('fetch_ledger', null, $ledgerSince);
                 $referenceCounts=[];
@@ -333,7 +398,7 @@ final class CcxtAccount
                 'operations' => array_values($operations),'transfer_labels' => $transferLabels,
                 'unclassified_movements' => array_values($unclassifiedMovements),
                 'movement_scope'=>['account'=>$this->account['account_id']??null,'exchange'=>$this->exchange,
-                    'since_ms'=>$kraken?$tradeSince:($ledgerSince??$since)],
+                    'since_ms'=>$kraken?$tradeSince:($cryptoSince??$ledgerSince??$since)],
                 'markets' => $loaded,'quotes' => $quotes,'complete' => true,'prices' => [],'history_only_orders' => $historyOnlyCount]
                 + ($kraken ? $audit['report']
                     + ['kraken_trade_ledger_verified'=>true,
@@ -343,7 +408,7 @@ final class CcxtAccount
                     'kraken_ledger_entry_count'=>$audit['entry_count'],'kraken_ledger_summary'=>$audit['summary'],
                     'kraken_income_credit_count'=>count($audit['credits']),
                     'kraken_ledger_review_count'=>count($audit['reviews']),
-                    'kraken_ledger_reviews'=>array_map(KrakenMovements::project(...),array_slice($audit['reviews'],0,100))] : []);
+                    'kraken_ledger_reviews'=>array_map(KrakenMovements::project(...),array_slice($audit['reviews'],0,100))] : $cryptoReport);
         })()->then(null, function (\Throwable $error): never {
             $this->failureContexts ??= new \WeakMap();
             $this->failureContexts[$error] = array_merge($this->requestContext,
