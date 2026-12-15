@@ -60,6 +60,8 @@ final class ReadOnlyQualification
             'read_only_stage'=>'requires_operator_review','controlled_live'=>'not_run','live_execution_qualified'=>false]
             + ($m['exchange']==='kraken'?array_intersect_key($batch,array_flip([
                 'kraken_funding_ledger_verified','kraken_ledger_entry_count','kraken_ledger_summary',
+                'kraken_posting_check','kraken_posting_discrepancy_count','kraken_fork_checks',
+                'kraken_staking_credit_count','kraken_fork_credit_count',
                 'kraken_income_credit_count','kraken_ledger_review_count','kraken_ledger_reviews',
             ])):[]);
     }
