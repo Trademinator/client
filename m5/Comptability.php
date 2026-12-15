@@ -28,7 +28,8 @@ final class Comptability implements StrategyAccountingPort
     private ?CcxtSnapshot $ownedReader=null;
     private bool $reconciling=false;
     public function __construct(private readonly Database $db,private readonly array $settings,private readonly Closure $snapshot,
-        ?FinancialPreparation $preparation=null,private readonly ?object $publicClient=null)
+        ?FinancialPreparation $preparation=null,private readonly ?object $publicClient=null,
+        private readonly bool $recoveryOnly=false)
     {
         $this->reconciler=new Reconciler($db);$this->accounting=new Accounting($db);$this->ledger=new Ledger($db);
         // The three-argument constructor remains useful for fully prepared offline
@@ -38,20 +39,27 @@ final class Comptability implements StrategyAccountingPort
     }
 
     public static function create(Database $db,array $exchangeSettings,array $account,?string $dataDir=null,
-        ?CoinGeckoMappings $mappings=null):self
+        ?CoinGeckoMappings $mappings=null,bool $recoveryOnly=false):self
     {
         $exchange=(new Accounting($db))->rows('SELECT exchange FROM exchange_accounts WHERE id=?',[$account['account_id']??''])[0]['exchange']??null;
         if (!is_string($exchange)) { throw new RuntimeException('M3 accounting scope mismatch.'); }
         $preparation=new FinancialPreparation($db,$exchangeSettings,$dataDir,$mappings);
         $reader=CcxtSnapshot::create($exchange,$exchangeSettings,$account);
-        $bridge=new self($db,$account,Closure::fromCallable($reader),$preparation,$reader->publicClient());
+        $bridge=new self($db,$account,Closure::fromCallable($reader),$preparation,$reader->publicClient(),$recoveryOnly);
         $bridge->ownedReader=$reader;
         return $bridge;
     }
 
     public function assertStrategyScope(StrategyLedger $ledger):void
     {
+        if ($this->recoveryOnly) { throw new RuntimeException('Recovery accounting cannot prepare new decisions.'); }
         $ledger->assertScope($this->db);
+    }
+
+    public function assertEvaluationScope(array $market):void
+    {
+        if ($this->recoveryOnly) { throw new RuntimeException('Recovery accounting cannot evaluate new orders.'); }
+        $this->market($market);
     }
 
     public function withOwnership(array $market,callable $work):mixed
@@ -72,7 +80,8 @@ final class Comptability implements StrategyAccountingPort
     {
         $row=$this->accounting->rows('SELECT m.* FROM markets m JOIN exchange_accounts a ON a.id=m.account_id
             WHERE m.account_id=? AND a.exchange=? AND m.symbol=?',[$m['account_id'],$m['exchange'],$m['symbol']])[0]??null;
-        if ($row===null || $row['state']!=='ACTIVE') { throw new RuntimeException('Live evaluation requires an active registered market.'); }
+        $states=$this->recoveryOnly?['ACTIVE','STOPPING']:['ACTIVE'];
+        if ($row===null || !in_array($row['state'],$states,true)) { throw new RuntimeException('Live operation requires its registered market state.'); }
         return $row;
     }
 
@@ -183,6 +192,7 @@ final class Comptability implements StrategyAccountingPort
 
     public function sellCapacity(array $market,string $price,array $rules,string $minimumProfit,string $reservedBase): string
     {
+        $this->assertEvaluationScope($market);
         $this->assertCurrent($market);
         $m=$this->market($market);
         return $this->accounting->profitableSellCapacity($m['account_id'],$m['id'],$price,Rules::sizingFee($rules),

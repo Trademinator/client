@@ -9,7 +9,13 @@ use Trademinator\Client\M1\Ledger;
 /** Durable operator choices only. Catalogs, periods, warnings and timers stay in RAM. */
 final class Markets
 {
-    public function __construct(private readonly Database $database) {}
+    private ?\Closure $settlementBlocked;
+
+    /** The optional local guard covers submissions not yet visible in the M3 order ledger. */
+    public function __construct(private readonly Database $database, ?callable $settlementBlocked = null)
+    {
+        $this->settlementBlocked = $settlementBlocked === null ? null : \Closure::fromCallable($settlementBlocked);
+    }
 
     public function all(): array
     {
@@ -46,7 +52,8 @@ final class Markets
     {
         return $this->database->transaction(function () use ($id): array {
             $market = $this->get($id);
-            $state = (new Ledger($this->database))->openOrdersCount($market['account_id'], $id) > 0 ? 'STOPPING' : 'STOPPED';
+            $state = (new Ledger($this->database))->openOrdersCount($market['account_id'], $id) > 0
+                || $this->pendingExecution($market) ? 'STOPPING' : 'STOPPED';
             $this->database->pdo()->prepare('UPDATE markets SET state=? WHERE id=?')->execute([$state, $id]);
             return $this->get($id);
         });
@@ -64,8 +71,30 @@ final class Markets
     {
         // Only authoritative ledger status releases a market. Elapsed time never cancels orders.
         $this->database->transaction(function (): void {
-            $this->database->pdo()->exec("UPDATE markets SET state='STOPPING' WHERE state='STOPPED' AND EXISTS (SELECT 1 FROM orders WHERE orders.market_id=markets.id AND status IN ('open','partially_filled'))");
-            $this->database->pdo()->exec("UPDATE markets SET state='STOPPED' WHERE state='STOPPING' AND NOT EXISTS (SELECT 1 FROM orders WHERE orders.market_id=markets.id AND status IN ('open','partially_filled'))");
+            if ($this->settlementBlocked === null) {
+                $this->database->pdo()->exec("UPDATE markets SET state='STOPPING' WHERE state='STOPPED' AND EXISTS (SELECT 1 FROM orders WHERE orders.market_id=markets.id AND status IN ('open','partially_filled'))");
+                $this->database->pdo()->exec("UPDATE markets SET state='STOPPED' WHERE state='STOPPING' AND NOT EXISTS (SELECT 1 FROM orders WHERE orders.market_id=markets.id AND status IN ('open','partially_filled'))");
+                return;
+            }
+            $ledger = new Ledger($this->database);
+            $update = $this->database->pdo()->prepare('UPDATE markets SET state=? WHERE id=?');
+            foreach ($this->all() as $market) {
+                if (!in_array($market['state'], ['STOPPED', 'STOPPING'], true)) { continue; }
+                $state = $ledger->openOrdersCount($market['account_id'], $market['id']) > 0
+                    || $this->pendingExecution($market) ? 'STOPPING' : 'STOPPED';
+                if ($state !== $market['state']) { $update->execute([$state, $market['id']]); }
+            }
         });
+    }
+
+    private function pendingExecution(array $market): bool
+    {
+        if ($this->settlementBlocked === null) { return false; }
+        try {
+            // Only an explicit negative proves that execution no longer prevents settlement.
+            return ($this->settlementBlocked)($market) !== false;
+        } catch (\Throwable) {
+            return true;
+        }
     }
 }

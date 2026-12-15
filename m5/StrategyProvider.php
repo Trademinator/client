@@ -46,7 +46,7 @@ final class StrategyProvider
         $this->policy=$policy;
     }
 
-    /** Deliberately dormant: no daemon registration, exchange credentials, or execution grant. */
+    /** Public strategy feed; the supervised worker supplies authorization separately. */
     public static function create(Database $db,array $market,string $subscription,string $period,Server $server,
         int $timeout=15000,array $policy=[]):self
     {

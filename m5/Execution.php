@@ -17,20 +17,25 @@ final class Execution
     private readonly Closure $clock;
     public function __construct(private readonly Journal $journal,private readonly ExchangePort $exchange,
         private readonly AccountingPort $accounting,private readonly Authorization $authorization=new Authorization(),
-        private readonly Qualification $qualification=new Qualification(),?Closure $clock=null)
+        private readonly Qualification $qualification=new Qualification(),?Closure $clock=null,
+        private readonly ?Closure $lifecycle=null)
     {
         $this->clock=$clock??static fn():int=>(int)floor(microtime(true)*1000);
     }
     private function now():int { return ($this->clock)(); }
     private function authorize(array $m):void
     {
+        if ($this->lifecycle!==null) { ($this->lifecycle)($m); }
         $this->authorization->requireWrite($m);$this->qualification->requireQualified($m);
     }
     private function owned(array $m,callable $work):mixed
     {
         // Shared financial ownership is acquired before any exchange I/O or
         // journal mutation. A busy M3 preparation simply defers the evaluation.
-        return $this->accounting->withOwnership($m,fn()=>$this->journal->locked($m,$work));
+        return $this->accounting->withOwnership($m,fn()=>$this->journal->locked($m,function()use($m,$work):mixed {
+            $this->authorize($m);
+            return $work();
+        }));
     }
     private function terminal(array $row,string $id,array $m):bool
     {
@@ -53,6 +58,9 @@ final class Execution
         $this->mark($m,$slot,'reconciling',$ids);
         if ($open!==[]) { $this->accounting->invalidate($m); }
         foreach ($open as $id) {
+            // Parent shutdown, reload or a changed market revokes cancellation
+            // as well as submission. Do not swallow a revoked lifecycle guard.
+            $this->authorize($m);
             // A fill may win the cancellation race. The final status, not the
             // cancel response, is authoritative. Try every discovered order.
             try { $this->exchange->cancel($m,$id); } catch (Throwable) {}
@@ -63,6 +71,7 @@ final class Execution
             }
         }
         if ($this->exchange->openOrders($m)!==[]) { throw new RuntimeException('Open orders remain after cancellation.'); }
+        $this->authorize($m);
         $after=$this->now();
         $financial=$this->accounting->reconcile($m,$ids,$after);
         if (($financial['reconciled']??null)!==true || !is_int($financial['at_ms']??null) || $financial['at_ms']<$after
@@ -108,11 +117,12 @@ final class Execution
      * $consult is the sole Server signal request for this live cycle.
      * StrategyProvider supplies versioned prices/risk/liquidity with freshness guards.
      * Offline fixture callbacks remain supported; production wiring uses StrategyProvider.
-     * All trading gates are evaluated before transmission. The daemon is not wired yet.
+     * All trading gates and the supervised worker lease are checked before writes.
      */
     public function evaluate(array $market,int $slot,int $nextEvaluation,callable $consult,callable $strategy):array
     {
         $m=Journal::market($market);$this->authorize($m);
+        if ($this->accounting instanceof Comptability) { $this->accounting->assertEvaluationScope($m); }
         if ($strategy instanceof StrategyProvider) { $strategy->assertAccountingScope($this->accounting); }
         return $this->owned($m,function()use($m,$slot,$nextEvaluation,$consult,$strategy):array {
             $old=$this->journal->state($m);
@@ -121,6 +131,7 @@ final class Execution
             $ids=$old['exchange_ids']??[];
             try {
                 $balances=$this->reconcile($m,$slot,$ids);$ids=[];
+                $this->authorize($m);
                 try { $this->journal->assertNoSharedUncertain($m); }
                 catch (RuntimeException $conflict) {
                     // This market is already clean. Do not create a second uncertain-write
@@ -142,7 +153,9 @@ final class Execution
                     $this->mark($m,$slot,'complete',[]);return ['status'=>'expired_slot','orders'=>[]];
                 }
                 $this->accounting->assertCurrent($m);
+                $this->authorize($m);
                 $signal=$consult($m);
+                $this->authorize($m);
                 $this->accounting->assertCurrent($m);
                 $side=$signal['action']??null;
                 if ($side==='hodl') { $side='hold'; }

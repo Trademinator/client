@@ -64,7 +64,7 @@ final class Runtime
             $this->reconciler->invalidate($id);
         }
     }
-    public function tick(?int $now = null): void
+    public function tick(?int $now = null, bool $deferFinancialStart = false): void
     {
         if ($this->closed) {
             return;
@@ -102,6 +102,7 @@ final class Runtime
         // Transfer preparation owns the whole ledger. Rotate the first due
         // account so a noisy/retrying account cannot monopolize that lease.
         // Watchers and status retain configured account order.
+        if ($deferFinancialStart) { return; }
         $accounts = $this->settings['accounts'];
         $count = count($accounts);
         if ($count === 0) { return; }
@@ -492,6 +493,8 @@ final class Runtime
         return ['coingecko_mappings' => $this->mappings?->status(), 'enabled' => $accounts !== [],'live_execution_enabled' => false,'accounts' => $accounts,'transfer_candidates' => $this->transferCandidates, 'transfer_blocks' => $this->transferBlocks];
     }
     public function configuredAccountIds(): array { return array_column($this->settings['accounts'], 'account_id'); }
+    /** Existing bindings only; share with the private worker snapshot, never telemetry. */
+    public function resolvedSettings(): array { return $this->settings; }
     public function command(string $command, array $args): array
     {
         if ($command === 'exchange-status') {

@@ -33,12 +33,25 @@ final class Runtime
     private int $freshnessHighWaterMs = 0;
     private ?string $serverWarning = null;
     private ?\Closure $eventSink;
+    private ?object $dispatcher;
     private array $observedMarketStates = [];
     private ?string $observedContextWarning = null;
 
-    public function __construct(Database $database, array $settings, ?object $api = null, ?callable $clock = null, ?callable $eventSink = null)
+    /**
+     * An optional local dispatcher implements owns(market), ready(context), dispatch(context), and pending(market).
+     * Its optional invalidate(marketId) revokes work when selection or authenticated context changes.
+     * M2 retains schedule ownership; the dispatcher obtains fresh intelligence after its own financial preparation.
+     */
+    public function __construct(Database $database, array $settings, ?object $api = null, ?callable $clock = null,
+        ?callable $eventSink = null, ?object $dispatcher = null)
     {
-        $this->markets = new Markets($database);
+        if ($dispatcher !== null) {
+            foreach (['owns', 'ready', 'dispatch', 'pending'] as $method) {
+                if (!is_callable([$dispatcher, $method])) { throw new RuntimeException('Invalid local execution dispatcher.'); }
+            }
+        }
+        $this->dispatcher = $dispatcher;
+        $this->markets = new Markets($database, $dispatcher === null ? null : static fn(array $market): bool => $dispatcher->pending($market));
         $this->scheduler = new Scheduler();
         $this->clock = $clock === null ? static fn(): int => (int) floor(microtime(true) * 1000) : \Closure::fromCallable($clock);
         $this->settings = $settings;
@@ -58,6 +71,7 @@ final class Runtime
     {
         // Construct first; invalid credentials or URL must leave the running configuration intact.
         $candidate = $this->injectedApi ? $this->api : $this->buildApi($settings);
+        foreach ($this->markets->all() as $market) { $this->invalidateExecution($market['id']); }
         $this->api?->cancelAll();
         $this->settings = $settings;
         $this->api = $candidate;
@@ -79,26 +93,106 @@ final class Runtime
         $this->freshnessTime($nowMs);
         $this->markets->settleStopping();
         $this->synchronize($nowMs);
+        if ($this->dispatcher !== null) { $this->contextWarning($nowMs); }
         if ($this->api === null || !($this->settings['enabled'] ?? false)) { return; }
         foreach ($this->api->poll($nowMs) as $response) { $this->complete($response, $nowMs); }
         $this->synchronize($nowMs);
+        if ($this->dispatcher !== null) { $this->contextWarning($nowMs); }
         // Advancing even while throttled drops expired windows without a catch-up burst.
         $due = $this->scheduler->due($nowMs);
         if ($this->api->pending() !== 0 || $nowMs < max($this->nextRequestAt, $this->blockedUntil)) { return; }
         if ($nowMs >= $this->catalogDue) { $this->start('catalog', [], $nowMs); return; }
         if ($nowMs >= $this->riskDue) { $this->start('risk', [], $nowMs); return; }
-        if ($due !== []) {
-            $id = $due[0]['market_id'];
+        foreach ($due as $candidate) {
+            $id = $candidate['market_id'];
             $market = $this->markets->get($id);
-            if ($market['state'] !== 'ACTIVE') { $this->invalidate($id); return; }
+            if ($market['state'] !== 'ACTIVE') { $this->invalidate($id); continue; }
             $subscription = $this->catalog[$market['subscription_id']] ?? null;
-            if ($subscription === null || !$subscription['is_active']) { return; }
+            if ($subscription === null || !$subscription['is_active']) { continue; }
+            try {
+                $owned = $this->ownsExecution($market);
+            } catch (Throwable) {
+                unset($this->cache[$id]);
+                $this->dispatchFailure($market);
+                continue;
+            }
+            if ($owned) {
+                unset($this->cache[$id]);
+                if ($this->contextWarning($nowMs) !== null) { continue; }
+                $context = $this->dispatchContext($market, $subscription, $nowMs);
+                if ($context === null) { continue; }
+                try {
+                    $ready = $this->dispatcher->ready($context);
+                    if (!is_bool($ready)) { throw new RuntimeException('Invalid execution readiness.'); }
+                    if (!$ready) { $this->warnings[$id] = 'execution_waiting'; continue; }
+                } catch (Throwable) {
+                    $this->dispatchFailure($market);
+                    continue;
+                }
+                // A readiness check is local and must not consume a slot or change its selection.
+                if ($this->markets->get($id) !== $market || ($this->catalog[$market['subscription_id']] ?? null) !== $subscription
+                    || ($this->generation[$id] ?? 0) !== $context['generation']) { continue; }
+                $slot = $this->scheduler->claim($id, $nowMs);
+                if ($slot === null) { continue; }
+                $context['slot'] = $slot;
+                $context['next_evaluation_ms'] = $this->scheduler->status($id, $nowMs)['next_check_at_ms'];
+                $this->nextRequestAt = $nowMs + $this->settings['min_request_interval_ms'];
+                try {
+                    $this->dispatcher->dispatch($context);
+                    $this->warnings[$id] = 'execution_dispatched';
+                    $this->emit('info', 'market_execution_dispatched', $this->marketContext($market) + [
+                        'period' => $context['period'], 'generation' => $context['generation'], 'slot' => $slot,
+                        'next_evaluation_ms' => $context['next_evaluation_ms'],
+                    ], 'Scheduled execution evaluation for '.$market['exchange'].' '.$market['symbol'].'.');
+                } catch (Throwable) {
+                    // Once handed off, this slot is consumed even if the local launch reports failure.
+                    $this->dispatchFailure($market);
+                }
+                return;
+            }
             $slot = $this->scheduler->claim($id, $nowMs);
             if ($slot !== null) {
                 $this->start('market', ['market_id' => $id, 'subscription_id' => $market['subscription_id'],
                     'period' => $subscription['period'], 'generation' => $this->generation[$id] ?? 0, 'slot' => $slot], $nowMs);
+                return;
             }
         }
+    }
+
+    private function ownsExecution(array $market): bool
+    {
+        if ($this->dispatcher === null) { return false; }
+        $owned = $this->dispatcher->owns($market);
+        if (!is_bool($owned)) { throw new RuntimeException('Invalid execution ownership.'); }
+        return $owned;
+    }
+
+    /** A preview leaves a busy worker's slot unclaimed; the real claim remains in tick(). */
+    private function dispatchContext(array $market, array $subscription, int $nowMs): ?array
+    {
+        $preview = clone $this->scheduler;
+        $slot = $preview->claim($market['id'], $nowMs);
+        if ($slot === null) { return null; }
+        return ['market' => $market, 'subscription' => $subscription, 'period' => $subscription['period'],
+            'generation' => $this->generation[$market['id']] ?? 0, 'slot' => $slot,
+            'next_evaluation_ms' => $preview->status($market['id'], $nowMs)['next_check_at_ms']];
+    }
+
+    private function dispatchFailure(array $market): void
+    {
+        $id = $market['id'];
+        if (($this->warnings[$id] ?? null) !== 'execution_dispatch_unavailable') {
+            $this->emit('warning', 'market_execution_dispatch_unavailable', $this->marketContext($market),
+                'Local execution dispatch is unavailable for '.$market['exchange'].' '.$market['symbol'].'.');
+        }
+        $this->warnings[$id] = 'execution_dispatch_unavailable';
+    }
+
+    private function invalidateExecution(string $marketId): void
+    {
+        if ($this->dispatcher === null || !is_callable([$this->dispatcher, 'invalidate'])) { return; }
+        try { $this->dispatcher->invalidate($marketId); }
+        catch (Throwable) { $this->dispatchFailure($this->markets->get($marketId)); }
     }
 
     private function start(string $kind, array $context, int $nowMs): void
@@ -253,6 +347,7 @@ final class Runtime
 
     private function invalidate(string $id, bool $keepSchedule = false): void
     {
+        $this->invalidateExecution($id);
         $this->generation[$id] = ($this->generation[$id] ?? 0) + 1;
         unset($this->cache[$id], $this->configured[$id]);
         if (!$keepSchedule) { $this->scheduler->remove($id); }
@@ -445,6 +540,8 @@ final class Runtime
         $nowMs = $this->freshnessTime($nowMs);
         $result = [];
         foreach ($this->markets->all() as $market) {
+            try { if ($this->ownsExecution($market)) { continue; } }
+            catch (Throwable) { continue; }
             $cache = $this->cache[$market['id']] ?? null;
             if ($market['state'] !== 'ACTIVE' || $cache === null || $cache['subscription_id'] !== $market['subscription_id']
                 || ($this->catalog[$market['subscription_id']]['period'] ?? null) !== $cache['period']) { continue; }
@@ -529,6 +626,9 @@ final class Runtime
 
     private function observeContextWarning(?string $warning, int $nowMs): ?string
     {
+        if ($this->dispatcher !== null && $warning !== null && $warning !== $this->observedContextWarning) {
+            foreach ($this->markets->all() as $market) { $this->invalidateExecution($market['id']); }
+        }
         if ($this->observedContextWarning !== $warning
             && in_array($warning, ['clock_rollback', 'subscription_catalog_expired', 'risk_factor_expired'], true)) {
             $this->emit('warning', 'server_context_invalidated', ['reason' => $warning, 'observed_at_ms' => $nowMs],

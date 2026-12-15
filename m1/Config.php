@@ -11,6 +11,7 @@ final class Config
 {
     public readonly string $dataDir;
     public readonly ?string $sourceFile;
+    public readonly ?string $sourceSha256;
     public readonly int $tickMs;
     public readonly int $logMaxBytes;
     public readonly int $logKeep;
@@ -25,19 +26,21 @@ final class Config
     public readonly int $serverMinRequestIntervalMs;
     public readonly array $exchange;
     public readonly array $paperTrading;
+    public readonly array $liveExecution;
     private readonly ?string $dataDirOverride;
 
-    public function __construct(array $values = [], ?string $baseDir = null, ?string $sourceFile = null, ?string $dataDirOverride = null)
+    public function __construct(array $values = [], ?string $baseDir = null, ?string $sourceFile = null, ?string $dataDirOverride = null, ?string $sourceSha256 = null)
     {
         $allowed = ['data_dir', 'tick_ms', 'log_max_bytes', 'log_keep', 'log_level',
             'server_url', 'server_api_key_env', 'server_api_key_file', 'checks_per_candle',
-            'server_timeout_ms', 'server_catalog_interval_ms', 'server_risk_interval_ms', 'server_min_request_interval_ms', 'exchange', 'paper_trading'];
+            'server_timeout_ms', 'server_catalog_interval_ms', 'server_risk_interval_ms', 'server_min_request_interval_ms', 'exchange', 'paper_trading', 'live_execution'];
         $unknown = array_diff(array_keys($values), $allowed);
         if ($unknown !== []) { throw new InvalidArgumentException('Unknown configuration field(s): '.implode(', ', $unknown)); }
         $path = $dataDirOverride ?? (array_key_exists('data_dir', $values) ? $values['data_dir'] : Paths::defaultDataDir());
         if (!is_string($path)) { throw new InvalidArgumentException('data_dir must be a local path string.'); }
         $this->dataDir = Paths::absolute($path, $baseDir);
         $this->sourceFile = $sourceFile;
+        $this->sourceSha256 = $sourceSha256;
         $this->dataDirOverride = $dataDirOverride;
         if (isset($values['exchange']) && !is_array($values['exchange'])) { throw new InvalidArgumentException('exchange must be an object.'); }
         $this->exchange = \Trademinator\Client\M3\Settings::validate($values['exchange'] ?? [], $baseDir);
@@ -45,6 +48,10 @@ final class Config
             throw new InvalidArgumentException('paper_trading must be an object.');
         }
         $this->paperTrading = \Trademinator\Client\M4\PaperConfig::validate($values['paper_trading'] ?? null);
+        if (array_key_exists('live_execution', $values) && !is_array($values['live_execution'])) {
+            throw new InvalidArgumentException('live_execution must be an object.');
+        }
+        $this->liveExecution = \Trademinator\Client\M5\Settings::validate($values['live_execution'] ?? null);
         foreach ([
             'tick_ms' => ['tickMs', 250, 50, 10000],
             'log_max_bytes' => ['logMaxBytes', 5242880, 4096, 1073741824],
@@ -62,7 +69,7 @@ final class Config
         $level = array_key_exists('log_level', $values) ? $values['log_level'] : 'info';
         if (!is_string($level) || !in_array($level, ['debug', 'info', 'warning', 'error'], true)) { throw new InvalidArgumentException('Invalid log_level.'); }
         $this->logLevel = $level;
-        $url = $values['server_url'] ?? ((isset($values['server_api_key_env']) || isset($values['server_api_key_file']) || $this->paperTrading['enabled']) ? 'https://server.trademinator.com' : '');
+        $url = $values['server_url'] ?? ((isset($values['server_api_key_env']) || isset($values['server_api_key_file']) || $this->paperTrading['enabled'] || $this->liveExecution['enabled']) ? 'https://server.trademinator.com' : '');
         if (!is_string($url) || strlen($url) > 2048) { throw new InvalidArgumentException('server_url must be an HTTPS origin.'); }
         $parts = parse_url($url);
         if ($url !== '' && ($parts === false || ($parts['scheme'] ?? '') !== 'https' || empty($parts['host'])
@@ -93,7 +100,7 @@ final class Config
         $object = json_decode($bytes, false, 32, JSON_THROW_ON_ERROR);
         if (!$object instanceof \stdClass) { throw new InvalidArgumentException('Configuration must be a JSON object.'); }
         $values = json_decode($bytes, true, 32, JSON_THROW_ON_ERROR);
-        return new self($values, dirname($resolved), $resolved, $dataDirOverride);
+        return new self($values, dirname($resolved), $resolved, $dataDirOverride, hash('sha256', $bytes));
     }
 
     public function reload(): self
@@ -123,7 +130,7 @@ final class Config
             'server_timeout_ms' => $this->serverTimeoutMs, 'server_catalog_interval_ms' => $this->serverCatalogIntervalMs,
             'server_risk_interval_ms' => $this->serverRiskIntervalMs,
             'server_min_request_interval_ms' => $this->serverMinRequestIntervalMs, 'exchange' => $this->exchange,
-            'paper_trading' => $this->paperTrading];
+            'paper_trading' => $this->paperTrading, 'live_execution' => $this->liveExecution];
     }
 
     /** This includes the secret: pass only to Runtime, never to logging or status. */
