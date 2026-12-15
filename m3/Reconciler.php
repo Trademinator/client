@@ -18,9 +18,15 @@ final class Reconciler
         $this->accounting = new Accounting($db);
         $this->ledger = new Ledger($db);
     }
-    public function invalidate(string $account): void
+    public function assertScope(Database $database): void
     {
+        if ($this->db !== $database) { throw new RuntimeException('Financial reconciler belongs to another ledger.'); }
+    }
+    public function invalidate(string $account, ?string $expectedGeneration = null): string
+    {
+        $generation = FinancialGeneration::advance($this->db, $account, $expectedGeneration);
         $this->accounting->execute('UPDATE exchange_accounts SET reconciled_revision=NULL,reconciled_at=NULL WHERE id=?', [$account]);
+        return $generation;
     }
     public function context(string $account, array $settings): array
     {
@@ -78,7 +84,7 @@ final class Reconciler
     public function inventoryPreview(string $account): ?array { return $this->inventoryPreviews[$account] ?? null; }
     public function apply(string $account, array $batch, array $settings): array
     {
-        $this->invalidate($account);
+        $generation = $this->invalidate($account);
         if (($batch['complete'] ?? false) !== true) {
             throw new RuntimeException('Incomplete exchange snapshot.');
         }
@@ -146,7 +152,7 @@ final class Reconciler
             throw $error;
         }
         (new MovementReviews($this->db))->resolveInventoryGaps($account);
-        return $result + ['at_ms' => $batch['at_ms'],'balances' => $batch['balances']];
+        return $result + ['at_ms' => $batch['at_ms'],'balances' => $batch['balances'], 'invalidation_generation' => $generation];
     }
     private function reviewUnclassifiedMovements(string $account, array $batch): void
     {

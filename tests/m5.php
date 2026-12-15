@@ -50,7 +50,9 @@ final class FakeExchange implements ExchangePort
         if ($this->loseCancel) { throw new RuntimeException('cancel lost'); }
         $this->orders[$id]['status']='cancelled';
     }
-    public function submit(array $market,array $order):array {
+    public function submit(array $market,array $order,?Closure $beforeWrite=null):array {
+        if ($beforeWrite===null) { throw new RuntimeException('Missing offline financial handoff guard.'); }
+        $beforeWrite();
         $this->log[]='submit:'.$order['role'];
         $id='exchange-'.(++$this->sequence);
         $this->submitted[]=$order;
@@ -70,6 +72,7 @@ final class FakeAccounting implements AccountingPort
     public bool $complete=true,$changed=false;
     public array $observed=[];
     public function __construct(private FakeExchange $exchange,private Closure $clock) {}
+    public function withOwnership(array $market,callable $work):mixed { return $work(); }
     public function reconcile(array $m,array $ids,int $afterMs):array {
         $this->exchange->log[]='comptability';$this->observed=$ids;
         return ['reconciled'=>$this->complete,'balances'=>$this->exchange->wallet,'at_ms'=>($this->clock)()];
@@ -86,6 +89,7 @@ function approved(array $markets):array {
 }
 function candidate(string $price):array { return ['price'=>$price,'risk_factor'=>'0.5','quote_markets'=>1,'liquidity_cap'=>'100','minimum_profit'=>'0']; }
 $root=sys_get_temp_dir().'/tm-m52-'.bin2hex(random_bytes(8));Backup::ensureDirectory($root);
+$writeGuard=static function():void {};
 try {
     $now=1000000;$clock=static function()use(&$now):int{return $now;};
     $m=market();$other=market('BTC/USD');$independent=market('ETH/CAD');[$auth,$qual]=approved([$m,$other,$independent]);
@@ -428,7 +432,7 @@ try {
         $m5Inner=(new ReflectionProperty(CcxtExchange::class,'ccxt'))->getValue($m5Adapter);
         ok($m5Inner->check_required_credentials(false)&&$m5Inner->password===null,'M5 execution factory initializes NDAX API-key transport without password');
         refuses(fn()=>$m5Adapter->submit(['account_id'=>'ndax-fixture','exchange'=>'ndax','symbol'=>'BTC/CAD'],
-            ['side'=>'buy','price'=>'50000','quantity'=>'0.001','time_in_force'=>'GTC']),
+            ['side'=>'buy','price'=>'50000','quantity'=>'0.001','time_in_force'=>'GTC'],$writeGuard),
             'NDAX authentication compatibility does not grant execution authorization');
     } finally {
         foreach (array_keys($ndaxEnv) as $key) { putenv($key); }
@@ -440,6 +444,7 @@ try {
         public string $id='bitso';public int $precisionMode=\ccxt\TICK_SIZE;
         public array $has=['createOrder'=>true,'cancelOrder'=>true,'fetchOpenOrders'=>true,'fetchOrder'=>true,'fetchMyTrades'=>true,'fetchBalance'=>true,'fetchTradingFees'=>true,'fetchOrderBook'=>true];
         public array $fees=['trading'=>['feeSide'=>'quote','percentage'=>true]],$calls=[],$marketOverrides=[];
+        public ?Closure $bookHook=null;
         public array $accountFees=['XRP/USD'=>['maker'=>'0.03','taker'=>'0.02']],
             $openRows=[['id'=>'manual-id','symbol'=>'XRP/USD','status'=>'open']],$openRequests=[],$bookRequests=[],
             $book=['symbol'=>'XRP/USD','bids'=>[['2','1']],'asks'=>[['2.01','1']]];
@@ -451,7 +456,7 @@ try {
         public function fetch_open_orders($symbol,$since=null,$limit=null,$params=[]):array{
             $this->openRequests[]=[$symbol,$since,$limit,$params];return $this->openRows;
         }
-        public function fetch_order_book($symbol):array{$this->bookRequests[]=$symbol;return $this->book;}
+        public function fetch_order_book($symbol):array{$this->bookRequests[]=$symbol;$this->bookHook?->__invoke();return $this->book;}
         public function amount_to_precision($s,$n):string{return (string)$n;}
         public function price_to_precision($s,$p):string{return (string)$p;}
         public function create_order(...$args):array{$this->calls[]=$args;return ['id'=>'venue-order'];}
@@ -462,13 +467,13 @@ try {
     ok($r['highest_fee']==='0.03','highest account fee used even when maker is more expensive');
     ok($adapter->openOrders($m)===['manual-id']&&end($ccxt->openRequests)===['XRP/USD',null,500,['source'=>'all']],
         'Bitso CCXT requires exact pair and includes all order origins');
-    ok($adapter->submit($m,['side'=>'buy','price'=>'2','quantity'=>'5','time_in_force'=>'GTC'])===['id'=>'venue-order'],'CCXT returns exchange ID only');
+    ok($adapter->submit($m,['side'=>'buy','price'=>'2','quantity'=>'5','time_in_force'=>'GTC'],$writeGuard)===['id'=>'venue-order'],'CCXT returns exchange ID only');
     ok($ccxt->calls[0][1]==='limit'&&$ccxt->calls[0][5]===[],'Bitso CCXT limit GTC, no generated clientOrderId');
     $adapter->cancel($m,'manual-id');
     ok($ccxt->calls[1]===['manual-id','XRP/USD'],'cancel uses actual exchange ID and exact symbol');
-    refuses(fn()=>(new CcxtExchange($ccxt,$m))->submit($m,['side'=>'buy','price'=>'2','quantity'=>'5','time_in_force'=>'GTC']),'CCXT adapter independently enforces authorization');
-    refuses(fn()=>$adapter->submit($m,['side'=>'buy','price'=>'2.001','quantity'=>'5','time_in_force'=>'GTC']),'CCXT adapter rejects unrounded price');
-    refuses(fn()=>$adapter->submit($m,['side'=>'buy','price'=>'2','quantity'=>'5','time_in_force'=>'GTD']),'unverified GTD never silently retries as GTC');
+    refuses(fn()=>(new CcxtExchange($ccxt,$m))->submit($m,['side'=>'buy','price'=>'2','quantity'=>'5','time_in_force'=>'GTC'],$writeGuard),'CCXT adapter independently enforces authorization');
+    refuses(fn()=>$adapter->submit($m,['side'=>'buy','price'=>'2.001','quantity'=>'5','time_in_force'=>'GTC'],$writeGuard),'CCXT adapter rejects unrounded price');
+    refuses(fn()=>$adapter->submit($m,['side'=>'buy','price'=>'2','quantity'=>'5','time_in_force'=>'GTD'],$writeGuard),'unverified GTD never silently retries as GTC');
     $ccxt->has['fetchOrder']=false;
     refuses(fn()=>(new CcxtExchange($ccxt,$m,$auth,$qual))->rules($m),'unsupported mandatory CCXT capability fails qualification');
     $ccxt->has['fetchOrder']=true;
@@ -509,7 +514,7 @@ try {
     $before=$serverCalls;
     refuses(fn()=>$fallback->rules($cad2),'missing fee evidence blocks all markets on this exchange account');
     ok(count($warnings)===1&&$before===$serverCalls,'blocked account retries are throttled and warnings are deduplicated');
-    refuses(fn()=>$fallback->submit($cad,['side'=>'buy','price'=>'2','quantity'=>'5','time_in_force'=>'GTC']),
+    refuses(fn()=>$fallback->submit($cad,['side'=>'buy','price'=>'2','quantity'=>'5','time_in_force'=>'GTC'],$writeGuard),
         'blocked exchange cannot submit a new order');
     $fallback->cancel($cad,'existing-venue-id');
     ok(end($ndax->calls)===['existing-venue-id','BTC/CAD'],'safe cancellation remains available while new submissions are blocked');
@@ -610,7 +615,7 @@ try {
             'NDAX diagnostic exposes successful fee fallback and exact remaining limitation');
     }
     $writesBefore=count($ndax->calls);
-    refuses(fn()=>$diagnostic->submit($cad,['side'=>'buy','price'=>'100000','quantity'=>'0.00001','time_in_force'=>'GTC']),
+    refuses(fn()=>$diagnostic->submit($cad,['side'=>'buy','price'=>'100000','quantity'=>'0.00001','time_in_force'=>'GTC'],$writeGuard),
         'unresolved NDAX minimum prevents submission even when authorized fixture is qualified');
     ok(count($ndax->calls)===$writesBefore,'blocked metadata never sends an exchange order');
     // M5.2.8 — actual Bitso metadata, authenticated fee evidence and exact-pair convention.
@@ -648,10 +653,10 @@ try {
     $bitso->openRows=[['id'=>'duplicate','symbol'=>'XRP/USD','status'=>'open'],['id'=>'duplicate','symbol'=>'XRP/USD','status'=>'open']];
     refuses(fn()=>$bitsoAdapter->openOrders($m),'Bitso rejects duplicate exchange order IDs');
     $writesBefore=count($bitso->calls);
-    refuses(fn()=>$bitsoAdapter->submit($m,['side'=>'buy','price'=>'0.78','quantity'=>'1','time_in_force'=>'GTC']),
+    refuses(fn()=>$bitsoAdapter->submit($m,['side'=>'buy','price'=>'0.78','quantity'=>'1','time_in_force'=>'GTC'],$writeGuard),
         'provisional market and fee evidence do not authorize live orders');
     $unqualifiedBitso=new CcxtExchange($bitso,$m,$auth,information:$bitsoInfo,warning:$warn,clock:$feeClock);
-    refuses(fn()=>$unqualifiedBitso->submit($m,['side'=>'buy','price'=>'0.78','quantity'=>'1','time_in_force'=>'GTC']),
+    refuses(fn()=>$unqualifiedBitso->submit($m,['side'=>'buy','price'=>'0.78','quantity'=>'1','time_in_force'=>'GTC'],$writeGuard),
         'explicit authorization without controlled qualification still blocks Bitso');
     ok(count($bitso->calls)===$writesBefore,'no Bitso exchange write during provisional qualification');
 
@@ -727,7 +732,7 @@ try {
     ok($two['best_ask']==='1000'&&count($crypto->bookRequests)===$before+2,
         'Crypto.com cached metadata never caches effective price');
     $writes=count($crypto->calls);
-    refuses(fn()=>$adapterCrypto->submit($cm,['side'=>'buy','price'=>'3000','quantity'=>'0.0005','time_in_force'=>'GTC']),
+    refuses(fn()=>$adapterCrypto->submit($cm,['side'=>'buy','price'=>'3000','quantity'=>'0.0005','time_in_force'=>'GTC'],$writeGuard),
         'fresh lower ask blocks a formerly valid buy before exchange submission');
     ok(count($crypto->calls)===$writes&&count($crypto->bookRequests)===$before+3,
         'submission independently refreshes ask and sends no invalid order');
@@ -758,12 +763,26 @@ try {
         && D::cmp($r['highest_fee'],'0.005')===0 && $r['minimum_cost']==='1'
         && $r['fee_side_evidence']==='documented_examples',
         'Crypto.com actual rate shape plus scoped reviewed denomination resolves market rules');
-    $actualAdapter->submit($cm,['side'=>'buy','price'=>'2000','quantity'=>'0.001','time_in_force'=>'GTC']);
+    $actualAdapter->submit($cm,['side'=>'buy','price'=>'2000','quantity'=>'0.001','time_in_force'=>'GTC'],$writeGuard);
     ok(end($actual->calls)[5]===['timeInForce'=>'GTC','fee_instrument_name'=>'ETH'],
         'Crypto.com BUY requests exact received currency through CCXT');
-    $actualAdapter->submit($cm,['side'=>'sell','price'=>'2000','quantity'=>'0.001','time_in_force'=>'GTC']);
+    $actualAdapter->submit($cm,['side'=>'sell','price'=>'2000','quantity'=>'0.001','time_in_force'=>'GTC'],$writeGuard);
     ok(end($actual->calls)[5]===['timeInForce'=>'GTC','fee_instrument_name'=>'USD'],
         'Crypto.com SELL requests exact received currency through CCXT');
+    $writes=count($actual->calls);
+    refuses(fn()=>$actualAdapter->submit($cm,['side'=>'buy','price'=>'2000','quantity'=>'0.001','time_in_force'=>'GTC']),
+        'qualified CCXT submission still requires a financial handoff guard');
+    $drift=false;$guardCalls=0;$bookReads=count($actual->bookRequests);
+    $actual->bookHook=static function()use(&$drift):void { $drift=true; };
+    $guard=static function()use(&$drift,&$guardCalls):void {
+        ++$guardCalls;
+        if ($drift) { throw new RuntimeException('Financial evidence changed during adapter readback.'); }
+    };
+    refuses(fn()=>$actualAdapter->submit($cm,['side'=>'buy','price'=>'2000','quantity'=>'0.001','time_in_force'=>'GTC'],$guard),
+        'CCXT financial guard runs after its internal fresh order-book request');
+    ok($guardCalls===1 && count($actual->bookRequests)===$bookReads+1 && count($actual->calls)===$writes,
+        'late adapter invalidation never reaches create_order');
+    $actual->bookHook=null;
     $outside=array_replace($cm,['symbol'=>'BTC/USD']);
     $actual->accountFees['BTC/USD']=$actual->accountFees['ETH/USD'];
     refuses(fn()=>$actualAdapter->rules($outside),'Crypto.com reviewed ETH/USD denomination not assumed for unrelated market');
@@ -836,7 +855,7 @@ try {
         &&$kr['fee_side_evidence']==='documented_preference_not_guarantee'
         &&$kr['live_fee_policy_ready']===false,'Kraken actual fee response and reviewed Server ceiling produce provisional market rules');
     $writes=count($kraken->calls);
-    refuses(fn()=>$kAdapter->submit($km,['side'=>'buy','price'=>'50000','quantity'=>'0.001','time_in_force'=>'GTC']),
+    refuses(fn()=>$kAdapter->submit($km,['side'=>'buy','price'=>'50000','quantity'=>'0.001','time_in_force'=>'GTC'],$writeGuard),
         'Kraken unverified per-fill rounding independently blocks submission even with fixture authorization');
     ok(count($kraken->calls)===$writes,'Kraken fee-policy gate prevents CCXT transmission');
     $blockedVenue=new FakeExchange();$blockedVenue->rulesOverride=['live_fee_policy_ready'=>false];

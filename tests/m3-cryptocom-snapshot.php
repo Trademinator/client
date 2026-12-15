@@ -208,7 +208,7 @@ final class CryptoReadVenue implements ExchangePort
     public function balances(array $market): array { return $this->fixtureWallet; }
     public function order(array $market, string $exchangeId): array { throw new RuntimeException('Unexpected order lookup.'); }
     public function cancel(array $market, string $exchangeId): void { throw new RuntimeException('Exchange writes forbidden.'); }
-    public function submit(array $market, array $order): array { throw new RuntimeException('Exchange writes forbidden.'); }
+    public function submit(array $market, array $order, ?Closure $beforeWrite=null): array { throw new RuntimeException('Exchange writes forbidden.'); }
 }
 $emptyVenue = new CryptoReadVenue([]);
 $m = ['account_id' => 'crypto-fixture', 'exchange' => 'cryptocom', 'symbol' => 'ETH/USD'];

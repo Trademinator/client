@@ -42,6 +42,9 @@ final class CcxtSnapshot
 
     public function readerClass():string { return get_class($this->reader->publicClient()); }
 
+    /** Historical valuation uses the same generated public CCXT reads as M3. */
+    public function publicClient():object { return $this->reader->publicClient(); }
+
     public function progress():array
     {
         $progress=$this->reader->snapshotProgress();

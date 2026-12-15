@@ -21,11 +21,13 @@ final class Runtime
     private array $states = [];
     private array $tasks = [];
     private array $syncs = [];
-    private array $priceTasks = [];
+    private array $financialLeases = [];
+    private ?string $lastFinancialAccount = null;
     private const PROGRESS_INTERVAL_MS = 30000;
     private array $watchers = [];
     private array $generation = [];
     private Reconciler $reconciler;
+    private FinancialPreparation $preparation;
     private Accounting $accounting;
     private TransferReviews $transferReviews;
     private MovementReviews $movementReviews;
@@ -40,6 +42,7 @@ final class Runtime
         $this->settings = $settings;
         $this->sink = $sink === null ? null : \Closure::fromCallable($sink);
         $this->reconciler = new Reconciler($db);
+        $this->preparation = new FinancialPreparation($db, $settings, $dataDir, $mappings, $this->reconciler);
         $this->accounting = new Accounting($db);
         $this->transferReviews = new TransferReviews($db);
         $this->movementReviews = new MovementReviews($db);
@@ -85,9 +88,6 @@ final class Runtime
                     $this->watch($id, $channel, $symbol, $now);
                 }
             }
-            if (!isset($this->tasks[$id]) && $now >= $s['due']) {
-                $this->start($id, $account, $now);
-            }
             if (isset($this->tasks[$id]) && $now >= $this->syncs[$id]['next_log_at_ms']) {
                 $progress = $this->progressFor($id, $now);
                 $request = $progress['request'] ?? [];
@@ -98,6 +98,22 @@ final class Runtime
                 $this->syncs[$id]['next_log_at_ms'] = $now + self::PROGRESS_INTERVAL_MS;
             }
             unset($s);
+        }
+        // Transfer preparation owns the whole ledger. Rotate the first due
+        // account so a noisy/retrying account cannot monopolize that lease.
+        // Watchers and status retain configured account order.
+        $accounts = $this->settings['accounts'];
+        $count = count($accounts);
+        if ($count === 0) { return; }
+        $last = array_search($this->lastFinancialAccount, array_column($accounts, 'account_id'), true);
+        $first = $last === false ? 0 : ($last + 1) % $count;
+        for ($offset = 0; $offset < $count; ++$offset) {
+            $account = $accounts[($first + $offset) % $count];
+            $id = $account['account_id'];
+            $state = $this->states[$id];
+            if ($state['state'] !== 'AUTH_BLOCKED' && !isset($this->tasks[$id]) && $now >= $state['due']) {
+                $this->start($id, $account, $now);
+            }
         }
     }
     private function watch(string $id, string $channel, ?string $symbol, int $now): void
@@ -163,14 +179,26 @@ final class Runtime
     }
     private function start(string $id, array $account, int $now): void
     {
-        $generation = $this->generation[$id];
-        $eventSequence = $this->states[$id]['event_sequence'];
-        $this->tasks[$id] = true;
-        $this->syncs[$id] = ['started_at_ms' => $now, 'stage' => 'prepare_reconciliation', 'next_log_at_ms' => $now + self::PROGRESS_INTERVAL_MS];
-        $this->states[$id]['due'] = $now + $this->settings['sync_interval_ms'];
-        $this->emit('info', 'exchange_sync_started', ['account_id' => $id], 'Synchronizing exchange account; collecting authoritative REST history.');
         try {
-            $promise = async(function () use ($id, $account): array {
+            $lease = FinancialLease::acquire($this->db);
+        } catch (FinancialPreparationBusy) {
+            // Another account's transfer preparation or an M5 evaluation owns
+            // the financial state. Defer without invalidating that owner.
+            $this->states[$id]['due'] = $now + 250;
+            return;
+        }
+        $this->financialLeases[$id] = $lease;
+        $this->lastFinancialAccount = $id;
+        try {
+            $captureState = FinancialGeneration::snapshot($this->db);
+            $invalidation = FinancialGeneration::current($this->db, $id);
+            $generation = $this->generation[$id];
+            $eventSequence = $this->states[$id]['event_sequence'];
+            $this->tasks[$id] = true;
+            $this->syncs[$id] = ['started_at_ms' => $now, 'stage' => 'prepare_reconciliation', 'next_log_at_ms' => $now + self::PROGRESS_INTERVAL_MS];
+            $this->states[$id]['due'] = $now + $this->settings['sync_interval_ms'];
+            $this->emit('info', 'exchange_sync_started', ['account_id' => $id], 'Synchronizing exchange account; collecting authoritative REST history.');
+            $promise = async(function () use ($id, $account, $captureState): array {
                 $context = $this->reconciler->context($id, $account);
                 $context['transfer_since_ms'] = $context['since_ms'];
                 if ($this->states[$id]['cursor_ms'] !== null && !($this->hard?->verificationPending($id) ?? false)) {
@@ -178,6 +206,9 @@ final class Runtime
                 }
                 $this->syncs[$id]['stage'] = 'rest_snapshot';
                 $batch = await($this->clients[$id]->snapshot($context));
+                if ($captureState !== FinancialGeneration::snapshot($this->db)) {
+                    throw new RuntimeException('Financial state changed during preparation.');
+                }
                 $batch = (new MovementDecisions($this->db))->prepare($id,$batch);
                 foreach ($this->movementReviews->observeLedgerMovements($id, $batch) as $review) {
                     $changed = $review['changed'];
@@ -210,103 +241,50 @@ final class Runtime
                         'status' => 'pending_confirmation'],
                         'Possible user transfers were soft-labeled; confirmation or an explanation is pending for the future UI.');
                 }
-                if ($this->clients[$id] instanceof CcxtAccount) {
-                    $this->syncs[$id]['stage'] = 'inventory_validation';
-                    $this->reconciler->validateInventory($id, $batch, $account);
-                    $this->syncs[$id]['stage'] = 'deposit_pricing';
-                    $this->accounting->prepareMarkets($id, $batch);
-                    $prices = new Prices($this->clients[$id]->publicClient(), $account, $this->settings['timeout_ms'], $this->mappings);
-                    $this->priceTasks[$id] = $prices;
-                    try {
-                        $storedDeposits = array_column($this->accounting->rows("SELECT * FROM operations WHERE account_id=? AND kind='deposit'", [$id]), null, 'exchange_operation_id');
-                        $deposits = [];
-                        foreach ($batch['operations'] as $op) {
-                            if ($op['kind'] === 'deposit') { $deposits[$op['id']] = $op; }
+                return await($this->preparation->prepare($id, $batch, $account,
+                    $this->clients[$id] instanceof CcxtAccount ? $this->clients[$id]->publicClient() : null,
+                    function (array $progress) use ($id): void {
+                        if (!$this->closed && isset($this->syncs[$id])) {
+                            $this->syncs[$id] = array_replace($this->syncs[$id], $progress);
                         }
-                        // The sender may reveal a different cost denomination after
-                        // this deposit left the current REST overlap. Retry missing FX
-                        // evidence for live, unlinked deposits without changing basis.
-                        foreach ($storedDeposits as $operationId => $row) {
-                            $deposits[$operationId] ??= ['id' => $operationId, 'currency' => $row['currency'],
-                                'timestamp' => Numbers::ms($row['occurred_at'])];
-                        }
-                        $this->syncs[$id]['pricing'] = ['deposits_total' => count($deposits), 'deposits_finished' => 0];
-                        foreach ($deposits as $op) {
-                            $this->syncs[$id]['pricing']['deposit'] = ['ref' => substr(hash('sha256', (string)$op['id']), 0, 16),
-                                'currency' => $op['currency'], 'at_ms' => $op['timestamp']];
-                            try {
-                                $existing = $storedDeposits[$op['id']] ?? null;
-                                $meta = $existing === null ? [] : Numbers::decode($existing['metadata_json'])['m3'] ?? [];
-                                if (isset($meta['transfer'])) { continue; }
-                                $market = ($existing['market_id'] ?? null) !== null
-                                    ? $this->accounting->rows('SELECT * FROM markets WHERE id=? AND account_id=?', [$existing['market_id'],$id])[0]
-                                    : $this->accounting->currencyMarket($id, $op['currency'], $account);
-                                if ($market === null) { continue; }
-                                $event=$op['exchange_event']??$meta['evidence']['exchange_event']??null;
-                                $income=isset($op['income']) || isset($meta['evidence']['income']) || $event!==null;
-                                if ($existing === null || ($income && $existing['price_basis']===null)) {
-                                    if (isset($event['debit'])) {
-                                        $debit=$event['debit'];
-                                        $rate=await($prices->estimate($debit['currency'],$market['quote_currency'],$debit['timestamp']));
-                                        if ($rate!==null) { $batch['movement_rates'][$op['id']]=$rate+['asset'=>$debit['currency']]; }
-                                    } else {
-                                        $batch['prices'][$op['id']] = await($prices->estimate($op['currency'], $market['quote_currency'], $op['timestamp']));
-                                    }
-                                }
-                                // Income has its own receipt-time basis. It
-                                // never needs a source-wallet FX transfer rate.
-                                if ($income) { continue; }
-                                $otherAccounts = array_filter($this->settings['accounts'], static fn ($a) => $a['account_id'] !== $id);
-                                $sourceQuotes = array_merge(array_column($otherAccounts, 'valuation_quote'),
-                                    array_column($this->accounting->rows('SELECT DISTINCT quote_currency FROM markets WHERE base_currency=? AND account_id<>?', [$op['currency'],$id]), 'quote_currency'));
-                                foreach (array_unique($sourceQuotes) as $sourceQuote) {
-                                    if ($sourceQuote === $market['quote_currency'] || isset($meta['fx_rates'][$sourceQuote])
-                                        || isset($batch['transfer_rates'][$op['id']][$sourceQuote])) { continue; }
-                                    $rate = await($prices->estimate($sourceQuote, $market['quote_currency'], $op['timestamp']));
-                                    if ($rate !== null) { $batch['transfer_rates'][$op['id']][$sourceQuote] = $rate; }
-                                }
-                            } finally {
-                                if (isset($this->syncs[$id]['pricing'])) { ++$this->syncs[$id]['pricing']['deposits_finished']; }
-                            }
-                        }
-                    } finally {
-                        $prices->close();
-                        unset($this->priceTasks[$id]);
-                    }
-                }
-                return $batch;
+                    }));
             })();
             $this->tasks[$id] = $promise;
-            $promise->then(function (array $batch) use ($id, $account, $generation, $eventSequence): void {
+            $promise->then(function (array $batch) use ($id, $account, $generation, $eventSequence, $invalidation, $lease): void {
                 if ($this->closed || $generation !== $this->generation[$id]) {
+                    $lease->close();
+                    unset($this->financialLeases[$id]);
                     return;
                 }
                 try {
                     $this->syncs[$id]['stage'] = 'reconcile_account';
-                    if ($eventSequence !== $this->states[$id]['event_sequence']) {
+                    $lease->assertHeld($this->db);
+                    if ($eventSequence !== $this->states[$id]['event_sequence']
+                        || $invalidation !== FinancialGeneration::current($this->db, $id)) {
                         $this->states[$id]['due'] = 0;
                         return;
                     }
-                    $result = $this->reconciler->apply($id, $batch, $account);
-                    $this->states[$id] = array_replace($this->states[$id], $result, ['quotes' => $batch['quotes'] ?? $this->states[$id]['quotes'],'rest_ok' => $result['reconciled'],'state' => $result['reconciled'] ? 'READY' : 'RECONCILING','warning' => $result['reconciled'] ? null : 'wallet_discrepancy','failures' => 0,'due' => (int)floor(microtime(true) * 1000) + $this->settings['sync_interval_ms']]);
+                    $result = $this->preparation->apply($id, $batch, $account,
+                        function (array $progress) use ($id): void {
+                            $this->syncs[$id] = array_replace($this->syncs[$id], $progress);
+                        });
+                    $financial = array_intersect_key($result, array_flip(['reconciled','discrepancies','at_ms','balances']));
+                    $this->states[$id] = array_replace($this->states[$id], $financial, ['quotes' => $batch['quotes'] ?? $this->states[$id]['quotes'],'rest_ok' => $result['reconciled'],'state' => $result['reconciled'] ? 'READY' : 'RECONCILING','warning' => $result['reconciled'] ? null : 'wallet_discrepancy','failures' => 0,'due' => (int)floor(microtime(true) * 1000) + $this->settings['sync_interval_ms']]);
                     if ($result['reconciled']) {
                         $this->states[$id]['cursor_ms'] = $batch['started_at_ms'] ?? $batch['at_ms'];
                     }
-                    $this->syncs[$id]['stage'] = 'transfer_matching';
-                    $links = (new Transfers($this->db, $this->settings, $this->dataDir))->autoLink();
-                    $this->transferCandidates = (new Transfers($this->db, $this->settings, $this->dataDir))->candidates();
-                    $this->transferBlocks = [];
-                    foreach ($links as $link) {
-                        if (!($link['linked'] ?? false)) {
-                            foreach ([$link['withdrawal'] ?? '', $link['deposit'] ?? ''] as $operation) {
-                                foreach ($this->accounting->rows('SELECT market_id FROM operations WHERE id=?', [$operation]) as $row) {
-                                    if ($row['market_id'] !== null) {
-                                        $this->transferBlocks[$row['market_id']] = 'transfer_investigation_required';
-                                    }
-                                }
-                            }
-                        }
+                    $this->transferCandidates = $result['transfer_candidates'];
+                    $this->transferBlocks = $result['transfer_blocks'];
+                    foreach ($result['transfer_links'] as $link) {
                         $this->emit(($link['linked'] ?? false) ? 'info' : 'warning', 'exchange_transfer_match', $link, 'Transfer matching reviewed.');
+                    }
+                    foreach ($result['affected_accounts'] as $other) {
+                        if ($other === $id || !isset($this->states[$other])) { continue; }
+                        $this->states[$other]['rest_ok'] = false;
+                        if ($this->states[$other]['state'] === 'AUTH_BLOCKED') { continue; }
+                        $this->states[$other]['state'] = 'RECONCILING';
+                        $this->states[$other]['warning'] = 'transfer_reconciliation_required';
+                        $this->states[$other]['due'] = 0;
                     }
                     if ($this->hard !== null && $result['reconciled']) {
                         $this->syncs[$id]['stage'] = 'hardpoint_verification';
@@ -324,20 +302,28 @@ final class Runtime
                 } catch (Throwable $error) {
                     $this->failed($id, $error);
                 } finally {
+                    $lease->close();
+                    unset($this->financialLeases[$id]);
                     unset($this->tasks[$id], $this->syncs[$id]);
                 }
-            }, function (Throwable $error) use ($id, $generation): void {
-                if ($this->closed || $generation !== $this->generation[$id]) {
-                    return;
+            }, function (Throwable $error) use ($id, $generation, $lease): void {
+                try {
+                    if ($this->closed || $generation !== $this->generation[$id]) { return; }
+                    $stage = $this->syncs[$id]['stage'];
+                    $this->failed($id, $error, $stage);
+                } finally {
+                    $lease->close();
+                    unset($this->financialLeases[$id], $this->tasks[$id], $this->syncs[$id]);
                 }
-                $stage = $this->syncs[$id]['stage'];
-                unset($this->tasks[$id], $this->syncs[$id]);
-                $this->failed($id, $error, $stage);
             });
         } catch (Throwable $error) {
-            $stage = $this->syncs[$id]['stage'] ?? 'prepare_reconciliation';
-            unset($this->tasks[$id], $this->syncs[$id]);
-            $this->failed($id, $error, $stage);
+            try {
+                $stage = $this->syncs[$id]['stage'] ?? 'prepare_reconciliation';
+                $this->failed($id, $error, $stage);
+            } finally {
+                $lease->close();
+                unset($this->financialLeases[$id], $this->tasks[$id], $this->syncs[$id]);
+            }
         }
     }
     private static function auth(Throwable $e): bool
@@ -471,7 +457,7 @@ final class Runtime
         }
         if ($sync['stage'] === 'deposit_pricing') {
             $progress['pricing'] = $sync['pricing'] ?? [];
-            if (isset($this->priceTasks[$id])) { $progress += $this->priceTasks[$id]->progress($now); }
+            $progress += $this->preparation->progress($id, $now);
         }
         return $progress;
     }
@@ -518,37 +504,41 @@ final class Runtime
             }$this->states[$id]['due'] = 0;
             return ['scheduled' => true];
         }
-        if ($command === 'exchange-adjust') {
-            $id = $args['account'] ?? '';
-            $currency = $args['currency'] ?? '';
-            $state = $this->states[$id] ?? null;
-            if ($state === null || !isset($state['discrepancies'][$currency]) || $state['at_ms'] === null || (int)floor(microtime(true) * 1000) - $state['at_ms'] > $this->settings['sync_interval_ms'] + $this->settings['timeout_ms']) {
-                throw new RuntimeException('A recent observed discrepancy is required.');
+        $lease = FinancialLease::acquire($this->db);
+        try {
+            if ($command === 'exchange-adjust') {
+                $id = $args['account'] ?? '';
+                $currency = $args['currency'] ?? '';
+                $state = $this->states[$id] ?? null;
+                if ($state === null || !isset($state['discrepancies'][$currency]) || $state['at_ms'] === null || (int)floor(microtime(true) * 1000) - $state['at_ms'] > $this->settings['sync_interval_ms'] + $this->settings['timeout_ms']) {
+                    throw new RuntimeException('A recent observed discrepancy is required.');
+                }
+                $token = $this->adjustmentToken($id, $state);
+                if (!hash_equals($token, $args['approve'] ?? '')) {
+                    throw new RuntimeException('Approve the exact discrepancy token from exchange-status.');
+                }
+                $result = $this->reconciler->adjustment($id, $currency, $state['discrepancies'][$currency]['actual'], $args['price'] ?? null, $args['reason'] ?? '', $token);
+                $this->states[$id]['due'] = 0;
+                $this->states[$id]['rest_ok'] = false;
+                return $result;
             }
-            $token = $this->adjustmentToken($id, $state);
-            if (!hash_equals($token, $args['approve'] ?? '')) {
-                throw new RuntimeException('Approve the exact discrepancy token from exchange-status.');
+            if ($command === 'deposit-basis') {
+                return $this->reconciler->basis($args['operation'] ?? '', $args['price'] ?? '', $args['reason'] ?? '');
             }
-            $result = $this->reconciler->adjustment($id, $currency, $state['discrepancies'][$currency]['actual'], $args['price'] ?? null, $args['reason'] ?? '', $token);
-            $this->states[$id]['due'] = 0;
-            $this->states[$id]['rest_ok'] = false;
-            return $result;
-        }
-        if ($command === 'deposit-basis') {
-            return $this->reconciler->basis($args['operation'] ?? '', $args['price'] ?? '', $args['reason'] ?? '');
-        }
-        if ($command === 'transfer-link') {
-            if (($args['approve'] ?? '') !== 'yes') {
-                throw new RuntimeException('Explicit transfer confirmation is required.');
-            }return (new Transfers($this->db, $this->settings, $this->dataDir))->link($args['withdrawal'] ?? '', $args['deposit'] ?? '', true);
-        }
-        if ($command === 'hard-h-propose') {
-            return $this->hard?->capture($args['account'] ?? '', true) ?? [];
-        }
-        if ($command === 'hard-h-promote') {
-            return $this->hard?->promote($args['account'] ?? '', $args['approve'] ?? '') ?? [];
-        }
-        throw new RuntimeException('Unknown exchange command.');
+            if ($command === 'transfer-link') {
+                if (($args['approve'] ?? '') !== 'yes') {
+                    throw new RuntimeException('Explicit transfer confirmation is required.');
+                }return (new Transfers($this->db, $this->settings, $this->dataDir))->link($args['withdrawal'] ?? '', $args['deposit'] ?? '', true);
+            }
+            if ($command === 'hard-h-propose') {
+                return $this->hard?->capture($args['account'] ?? '', true) ?? [];
+            }
+            if ($command === 'hard-h-promote') {
+                return $this->hard?->promote($args['account'] ?? '', $args['approve'] ?? '') ?? [];
+            }
+            throw new RuntimeException('Unknown exchange command.');
+        } finally { $lease->close(); }
+
     }
     private function adjustmentToken(string $id, array $state): string
     {
@@ -565,18 +555,20 @@ final class Runtime
         if ($this->closed) {
             return;
         }$this->closed = true;
-        foreach ($this->priceTasks as $prices) { $prices->close(); }
-        $this->priceTasks = [];
-        $this->mappings?->close();
-        foreach ($this->clients as $id => $client) {
-            $this->generation[$id]++;
-            $client->close();
-        }
-        foreach ($this->tasks as $task) {
-            if (is_object($task) && method_exists($task, 'cancel')) {
-                $task->cancel();
+        try {
+            $this->preparation->close();
+            $this->mappings?->close();
+            foreach ($this->clients as $id => $client) {
+                $this->generation[$id]++;
+                $client->close();
             }
+            foreach ($this->tasks as $task) {
+                if (is_object($task) && method_exists($task, 'cancel')) { $task->cancel(); }
+            }
+        } finally {
+            foreach ($this->financialLeases as $lease) { $lease->close(); }
+            $this->financialLeases = [];
+            $this->tasks = $this->watchers = $this->syncs = [];
         }
-        $this->tasks = $this->watchers = $this->syncs = [];
     }
 }

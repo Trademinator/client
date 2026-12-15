@@ -26,6 +26,12 @@ final class Execution
     {
         $this->authorization->requireWrite($m);$this->qualification->requireQualified($m);
     }
+    private function owned(array $m,callable $work):mixed
+    {
+        // Shared financial ownership is acquired before any exchange I/O or
+        // journal mutation. A busy M3 preparation simply defers the evaluation.
+        return $this->accounting->withOwnership($m,fn()=>$this->journal->locked($m,$work));
+    }
     private function terminal(array $row,string $id,array $m):bool
     {
         if (($row['id']??null)!==$id || ($row['symbol']??null)!==$m['symbol']) {
@@ -67,6 +73,7 @@ final class Execution
         // Funds must match the fresh financial snapshot, not an old wallet cache.
         $balances=$this->exchange->balances($m);
         if ($balances!==$financial['balances']) { throw new RuntimeException('Account balances changed after reconciliation.'); }
+        $this->accounting->assertCurrent($m);
         $this->mark($m,$slot,'reconciled',[]);
         return $balances;
     }
@@ -82,7 +89,7 @@ final class Execution
     public function recover(array $market):array
     {
         $m=Journal::market($market);$this->authorize($m);
-        return $this->journal->locked($m,function()use($m):array {
+        return $this->owned($m,function()use($m):array {
             $old=$this->journal->state($m);
             if ($old===null || in_array($old['phase'],['complete','awaiting_evaluation'],true)) { return ['status'=>'nothing_to_recover']; }
             $slot=(int)$old['slot'];
@@ -105,7 +112,7 @@ final class Execution
     public function evaluate(array $market,int $slot,int $nextEvaluation,callable $consult,callable $strategy):array
     {
         $m=Journal::market($market);$this->authorize($m);
-        return $this->journal->locked($m,function()use($m,$slot,$nextEvaluation,$consult,$strategy):array {
+        return $this->owned($m,function()use($m,$slot,$nextEvaluation,$consult,$strategy):array {
             $old=$this->journal->state($m);
             if ($old!==null && $slot<=(int)$old['slot']) { return ['status'=>'duplicate_or_expired_slot','orders'=>[]]; }
             if ($slot<0 || $slot>$this->now() || $nextEvaluation<=$this->now()) { return ['status'=>'expired_slot','orders'=>[]]; }
@@ -132,7 +139,9 @@ final class Execution
                 if ($this->now()>=$nextEvaluation) {
                     $this->mark($m,$slot,'complete',[]);return ['status'=>'expired_slot','orders'=>[]];
                 }
+                $this->accounting->assertCurrent($m);
                 $signal=$consult($m);
+                $this->accounting->assertCurrent($m);
                 $side=$signal['action']??null;
                 if ($side==='hodl') { $side='hold'; }
                 if (!in_array($side,['hold','buy','sell'],true) || ($side!=='hold' && (!is_int($signal['expires_at_ms']??null) || ($signal['eligible']??null)!==true))) {
@@ -170,9 +179,19 @@ final class Execution
                     $order=Planner::make($m,$rules,$candidates[$role],$side,$role,$nextEvaluation,$free,$this->accounting,$reservedBase);
                     if ($order===null) { break; }
                     if ($role==='backup' && ($side==='buy'?D::cmp($order['price'],$mainPrice)>=0:D::cmp($order['price'],$mainPrice)<=0)) { break; }
+                    // Wallet/order/rule reads above may run async callbacks.
+                    // Recheck after those reads, immediately before the write.
+                    $this->authorize($m);
+                    $this->accounting->assertCurrent($m);
+                    if ($this->now()>=$expires) { break; }
                     $this->mark($m,$slot,'submitting_'.$role,$ids);
                     $this->accounting->invalidate($m);
-                    $ack=$this->exchange->submit($m,$order);
+                    $this->accounting->assertCurrent($m);
+                    $ack=$this->exchange->submit($m,$order,function()use($m,$expires):void {
+                        $this->authorize($m);
+                        $this->accounting->assertCurrent($m);
+                        if ($this->now()>=$expires) { throw new RuntimeException('Live evaluation expired before exchange submission.'); }
+                    });
                     $id=Normalize::id($ack['id']??null);
                     if (in_array($id,$ids,true)) { throw new RuntimeException('Duplicate exchange-issued order identity.'); }
                     $ids[]=$id;$this->mark($m,$slot,'submitting_'.$role,$ids);

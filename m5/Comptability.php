@@ -9,21 +9,58 @@ use Trademinator\Client\M1\Ledger;
 use Trademinator\Client\M3\Accounting;
 use Trademinator\Client\M3\CryptocomHistory;
 use Trademinator\Client\M3\Reconciler;
+use Trademinator\Client\M3\{CoinGeckoMappings,FinancialGeneration,FinancialLease,FinancialPreparation,MovementDecisions,Settings,TransferReviews,MovementReviews};
+use function React\Async\await;
 
 /**
- * Bridge to the existing M3 financial authority. The injected snapshot provider
- * must supply the complete, freshly priced M3 account snapshot, not a cached
- * status, an open-orders list, or an independently maintained ledger.
+ * Shared M3 financial preparation with fresh exchange evidence and exclusive
+ * ownership through evaluation. No exchange writes or authorization are supplied here.
  */
 final class Comptability implements AccountingPort
 {
     private readonly Reconciler $reconciler;
     private readonly Accounting $accounting;
     private readonly Ledger $ledger;
-    private array $verifiedRevision=[];
-    public function __construct(private readonly Database $db,private readonly array $settings,private readonly Closure $snapshot)
+    private readonly FinancialPreparation $preparation;
+    private array $verified=[];
+    private array $ownWriteInvalidation=[];
+    private ?FinancialLease $ownership=null;
+    private ?CcxtSnapshot $ownedReader=null;
+    private bool $reconciling=false;
+    public function __construct(private readonly Database $db,private readonly array $settings,private readonly Closure $snapshot,
+        ?FinancialPreparation $preparation=null,private readonly ?object $publicClient=null)
     {
         $this->reconciler=new Reconciler($db);$this->accounting=new Accounting($db);$this->ledger=new Ledger($db);
+        // The three-argument constructor remains useful for fully prepared offline
+        // snapshots. Production callers supply all managed-account transfer settings.
+        $this->preparation=$preparation??new FinancialPreparation($db,
+            array_replace(Settings::validate([]),['accounts'=>[$settings]]),reconciler:$this->reconciler);
+    }
+
+    public static function create(Database $db,array $exchangeSettings,array $account,?string $dataDir=null,
+        ?CoinGeckoMappings $mappings=null):self
+    {
+        $exchange=(new Accounting($db))->rows('SELECT exchange FROM exchange_accounts WHERE id=?',[$account['account_id']??''])[0]['exchange']??null;
+        if (!is_string($exchange)) { throw new RuntimeException('M3 accounting scope mismatch.'); }
+        $preparation=new FinancialPreparation($db,$exchangeSettings,$dataDir,$mappings);
+        $reader=CcxtSnapshot::create($exchange,$exchangeSettings,$account);
+        $bridge=new self($db,$account,Closure::fromCallable($reader),$preparation,$reader->publicClient());
+        $bridge->ownedReader=$reader;
+        return $bridge;
+    }
+
+    public function withOwnership(array $market,callable $work):mixed
+    {
+        $m=$this->market($market);
+        if (($this->settings['account_id']??null)!==$m['account_id'] || $this->ownership!==null) {
+            throw new RuntimeException('M3 financial preparation ownership conflict.');
+        }
+        $lease=FinancialLease::acquire($this->db);
+        $this->ownership=$lease;
+        $this->verified=$this->ownWriteInvalidation=[];
+        try { return $work(); }
+        catch (\Throwable $error) { $this->verified=$this->ownWriteInvalidation=[];throw $error; }
+        finally { $this->ownership=null;$lease->close(); }
     }
 
     private function market(array $m): array
@@ -36,9 +73,23 @@ final class Comptability implements AccountingPort
 
     public function reconcile(array $market,array $exchangeIds,int $afterMs): array
     {
+        if ($this->reconciling) { throw new RuntimeException('Financial reconciliation is already in progress.'); }
+        if ($this->ownership===null) {
+            return $this->withOwnership($market,fn():array=>$this->reconcile($market,$exchangeIds,$afterMs));
+        }
+        $this->reconciling=true;
+        try { return $this->reconcileOwned($market,$exchangeIds,$afterMs); }
+        finally { $this->reconciling=false; }
+    }
+
+    private function reconcileOwned(array $market,array $exchangeIds,int $afterMs):array
+    {
+        $this->ownership->assertHeld($this->db);
         $m=$this->market($market);$account=$m['account_id'];
         if (($this->settings['account_id']??null)!==$account) { throw new RuntimeException('M3 accounting scope mismatch.'); }
+        unset($this->verified[$account],$this->ownWriteInvalidation[$account]);
         $this->reconciler->invalidate($account);
+        $capturedGeneration=FinancialGeneration::snapshot($this->db);
         $context=$this->reconciler->context($account,$this->settings);
         // Never use an overlap-only cursor for uncertain submission recovery.
         $context['transfer_since_ms']=$context['since_ms'];
@@ -49,6 +100,10 @@ final class Comptability implements AccountingPort
             $context['known_orders'][$id]=$m['symbol'];
         }
         $batch=($this->snapshot)($account,$context);
+        if ($capturedGeneration!==FinancialGeneration::snapshot($this->db)) {
+            throw new RuntimeException('Financial evidence changed during snapshot capture.');
+        }
+        $batch=(new MovementDecisions($this->db))->prepare($account,$batch);
         if (($batch['complete']??null)!==true || !is_int($batch['started_at_ms']??null)
             || $batch['started_at_ms']<$afterMs || !is_int($batch['at_ms']??null) || $batch['at_ms']<$batch['started_at_ms']
             || !is_array($batch['orders']??null)) {
@@ -72,28 +127,53 @@ final class Comptability implements AccountingPort
         foreach ($exchangeIds as $id) {
             if (!isset($terminal[$id])) { throw new RuntimeException('M3 snapshot lacks terminal evidence for an observed exchange order.'); }
         }
-        $this->reconciler->validateInventory($account,$batch,$this->settings);
-        $result=$this->reconciler->apply($account,$batch,$this->settings);
+        $batch=await($this->preparation->prepare($account,$batch,$this->settings,$this->publicClient));
+        $this->ownership->assertHeld($this->db);
+        $result=$this->preparation->apply($account,$batch,$this->settings);
         $state=$this->ledger->marketState($m['id']);
         if (($result['reconciled']??null)!==true || !$this->ledger->accountState($account)['reconciled']
-            || $state['open_orders']!==0 || !$state['acquisition_cost_known'] || bccomp($state['unmatched_sell_quantity'],'0',24)!==0) {
+            || $state['open_orders']!==0 || !$state['acquisition_cost_known'] || bccomp($state['unmatched_sell_quantity'],'0',24)!==0
+            || isset($result['transfer_blocks'][$m['id']])
+            || in_array($account,$result['transfer_blocked_accounts']??[],true)
+            || (new TransferReviews($this->db))->pending($account,1)['count']!==0
+            || (new MovementReviews($this->db))->pending($account,1)['count']!==0) {
             throw new RuntimeException('M3 accounting is not ready for a market signal.');
         }
-        $this->verifiedRevision[$account]=$this->db->revision($account);
-        return ['reconciled'=>true,'balances'=>$result['balances'],'at_ms'=>$batch['at_ms']];
+        if (($result['invalidation_generation']??null)!==FinancialGeneration::current($this->db,$account)) {
+            throw new RuntimeException('Financial evidence changed during final reconciliation.');
+        }
+        $this->verified[$account]=FinancialGeneration::snapshot($this->db);
+        return ['reconciled'=>true,'balances'=>$result['balances'],'at_ms'=>$batch['at_ms'],
+            'financial_preparation'=>'shared_m3_completed'];
     }
 
     public function invalidate(array $market): void
     {
-        $this->reconciler->invalidate($this->market($market)['account_id']);
+        $account=$this->market($market)['account_id'];
+        if (isset($this->verified[$account])) { $this->assertCurrent($market); }
+        $generation=$this->reconciler->invalidate($account,$this->verified[$account][$account]['generation']??null);
+        if (isset($this->verified[$account])) {
+            // Adopt only our exact invalidation, never a later WebSocket event.
+            $this->verified[$account][$account]['generation']=$generation;
+            $this->ownWriteInvalidation[$account]=true;
+        }
     }
 
     public function assertCurrent(array $market): void
     {
         $account=$this->market($market)['account_id'];
-        if (($this->verifiedRevision[$account]??null)!==$this->db->revision($account)) {
+        $this->ownership?->assertHeld($this->db);
+        if (($this->verified[$account]??null)!==FinancialGeneration::snapshot($this->db)
+            || (!isset($this->ownWriteInvalidation[$account]) && !$this->ledger->accountState($account)['reconciled'])) {
             throw new RuntimeException('Comptability changed during the live evaluation.');
         }
+    }
+
+    public function close():void
+    {
+        $this->preparation->close();$this->ownedReader?->close();
+        $this->ownership?->close();$this->ownership=null;
+        $this->verified=$this->ownWriteInvalidation=[];
     }
 
     public function sellCapacity(array $market,string $price,array $rules,string $minimumProfit,string $reservedBase): string

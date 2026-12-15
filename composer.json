@@ -82,7 +82,11 @@
             "@php tests/m4-timing.php",
             "@php tests/m4-timing-live.php",
             "@php tests/m4-operational-status.php",
-            "@php tests/m5.php"
+            "@php tests/m5.php",
+            "@php tests/m3-financial-preparation.php",
+            "@php tests/m5-financial-handoff.php",
+            "@php tests/m5-preparation-copy.php",
+            "@php tests/m5-financial-preparation.php"
         ],
         "lint": "@php tools/lint.php",
         "doctor": "@php bin/client.php doctor",
@@ -115,7 +119,8 @@
             "@php tests/m3-cryptocom-history.php",
             "@php tests/m3-cryptocom-evidence.php",
             "@php tests/m3-cryptocom-snapshot.php",
-            "@php tests/m3-kraken-history.php"
+            "@php tests/m3-kraken-history.php",
+            "@php tests/m3-financial-preparation.php"
         ],
         "test:m4": [
             "@php tests/m4.php",
@@ -142,7 +147,11 @@
             "@php tests/m3-cryptocom-history.php",
             "@php tests/m3-cryptocom-evidence.php",
             "@php tests/m3-cryptocom-snapshot.php",
-            "@php tests/m3-kraken-history.php"
+            "@php tests/m3-kraken-history.php",
+            "@php tests/m3-financial-preparation.php",
+            "@php tests/m5-financial-handoff.php",
+            "@php tests/m5-preparation-copy.php",
+            "@php tests/m5-financial-preparation.php"
         ]
     },
     "config": {
