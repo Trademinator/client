@@ -11,8 +11,8 @@ interface ExchangePort
     public function openOrders(array $market): array;
     public function order(array $market, string $exchangeId): array;
     public function cancel(array $market, string $exchangeId): void;
-    /** Return the exchange-issued acceptance ID, or throw (outcome uncertain). */
-    public function submit(array $market, array $order): array;
+    /** Invoke the financial/expiry guard after all reads and immediately before the exchange write. */
+    public function submit(array $market, array $order, ?\Closure $beforeWrite = null): array;
     /** Complete normalized account free/used/total balances. */
     public function balances(array $market): array;
 }

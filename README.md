@@ -9,6 +9,11 @@ M5.2 extends the **disabled-by-default live-order execution foundation** with
 stock CCXT spot LIMIT adapters, market-level cancellation/recovery, exchange
 order IDs, Main/Backup sequencing, and M3 Comptability gates. No exchange is
 qualified for live writes and the daemon is not connected to this layer.
+M5.2.13 shares M3 historical valuation and managed-transfer preparation with
+the dormant M5 coordinator, with exclusive financial ownership and generation
+checks through the final CCXT write boundary. The new
+`tools/m5-prepare-read-only.php` verifies the shared path in a disposable ledger
+and archive copy; it creates no exchange orders or execution permissions.
 See [M5.2 design, limitations and offline acceptance](docs/M5.2.md).
 [M5.1](docs/M5.1.md) is retained as historical design evidence.
 

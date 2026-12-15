@@ -71,7 +71,7 @@ final class NoTrading implements ExchangePort {
     public function openOrders(array $market):array { return []; }
     public function balances(array $market):array { return $this->wallet; }
     public function order(array $market,string $exchangeId):array { throw new LogicException('Unexpected order lookup'); }
-    public function submit(array $market,array $order):array { throw new LogicException('Unexpected order'); }
+    public function submit(array $market,array $order,?Closure $beforeWrite=null):array { throw new LogicException('Unexpected order'); }
     public function cancel(array $market,string $exchangeId):void { throw new LogicException('Unexpected cancellation'); }
 }
 function qualify(Database $db,string $id,array $policy):array {

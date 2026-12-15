@@ -54,6 +54,43 @@ final class SyncDiagnostics
     ];
 
     private const LOCAL = [
+        'Financial evidence changed during snapshot capture.',
+        'Financial evidence changed before invalidation.',
+        'Financial evidence changed during final reconciliation.',
+        'Financial state changed during preparation.',
+        'Exchange wallet or orders changed during financial preparation.',
+        'Comptability changed during the live evaluation.',
+        'Financial preparation is closed.',
+        'Financial preparation ledger scope mismatch.',
+        'Financial reconciler belongs to another ledger.',
+        'Financial preparation archive scope mismatch.',
+        'Archived financial preparation requires the client data directory.',
+        'Financial reconciliation is already in progress.',
+        'Financial preparation ownership is missing or expired.',
+        'M3 financial preparation ownership conflict.',
+        'Invalid financial generation evidence.',
+        'Invalid financial generation account.',
+        'Unsafe financial generation path.',
+        'Unsafe financial generation lock path.',
+        'Cannot open financial generation lock.',
+        'Cannot secure financial generation lock.',
+        'Cannot lock financial generation.',
+        'Unsafe financial preparation lock path.',
+        'Cannot open financial preparation lock.',
+        'Cannot secure financial preparation lock.',
+        'Financial preparation requires an existing local ledger.',
+        'Cannot resolve qualification ledger directory.',
+        'Archive source does not match the copied ledger.',
+        'Invalid qualification archive identity.',
+        'Cyclic qualification archive ancestry.',
+        'Cannot copy private qualification archive.',
+        'Qualification archive does not match its baseline.',
+        'Cannot publish private qualification archives.',
+        'Unsafe qualification archive path.',
+        'Qualification archive path contains a symbolic link.',
+        'A required qualification archive is missing or unsafe.',
+        'Financial preparation requires existing managed ledger accounts.',
+        'Financial preparation requires unique existing managed ledger accounts.',
         'Conflicting Crypto.com history identity.',
         'Crypto.com account history requires the built-in unfiltered policy.',
         'Crypto.com account scope is inconsistent.',
@@ -312,6 +349,8 @@ final class SyncDiagnostics
             'm3/HistoricalOrder.php', 'm3/LightningInvoice.php', 'm3/Lots.php',
             'm3/Normalize.php', 'm3/Numbers.php', 'm3/Prices.php', 'm3/Reconciler.php',
             'm3/Runtime.php', 'm3/Transfers.php', 'm5/ReadOnlyQualification.php', 'm5/Comptability.php', 'm3/InventoryEvidenceError.php', 'm3/InventoryPreview.php',
+            'm3/FinancialPreparation.php', 'm3/FinancialGeneration.php', 'm3/FinancialLease.php', 'm3/FinancialPreparationBusy.php',
+            'm5/FinancialQualification.php', 'm5/QualificationLedger.php',
         ] as $relative) {
             if ($error->getFile() === realpath($root.'/'.$relative) && $error->getLine() > 0) {
                 return ['source_file' => $relative, 'source_line' => $error->getLine()];
@@ -322,6 +361,10 @@ final class SyncDiagnostics
 
     private static function classify(Throwable $error, string $exchange): array
     {
+        if ($error instanceof FinancialPreparationBusy) {
+            return ['reason'=>'financial_preparation_busy',
+                'detail'=>'Another synchronization or evaluation is preparing this ledger. Retry after it finishes.'];
+        }
         if ($error instanceof HistoryCoverageError) {
             return ['detail' => $error->getMessage()] + $error->diagnostic;
         }

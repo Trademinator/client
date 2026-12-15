@@ -5,6 +5,8 @@ namespace Trademinator\Client\M5;
 /** M3 is the financial authority; a market cycle consumes only verified evidence. */
 interface AccountingPort
 {
+    /** Own shared M3/M5 financial preparation through the complete evaluation or recovery. */
+    public function withOwnership(array $market, callable $work): mixed;
     /** Full account reconciliation after cancellation, with actual terminal IDs and fills. */
     public function reconcile(array $market,array $exchangeIds,int $afterMs): array;
     /** Mark the authoritative ledger unverified before any possible exchange write. */

@@ -313,9 +313,11 @@ final class CcxtExchange implements ExchangePort
         // Return is not proof of terminal status; Execution verifies through order().
     }
 
-    public function submit(array $market,array $order): array
+    public function submit(array $market,array $order,?Closure $beforeWrite=null): array
     {
-        $m=$this->writeScope($market);$r=$this->rules($m);
+        $m=$this->writeScope($market);
+        if ($beforeWrite===null) { throw new RuntimeException('Financial handoff guard is required for exchange submission.'); }
+        $r=$this->rules($m);
         if (($r['live_fee_policy_ready']??true)!==true) {
             throw new RuntimeException('Live fee policy is not fully qualified for this exchange.');
         }
@@ -346,6 +348,10 @@ final class CcxtExchange implements ExchangePort
             }
             $params['fee_instrument_name']=$feeId;
         }
+        // rules() may have fetched a fresh order book. No financial evidence
+        // obtained before that read can authorize a write without this guard.
+        $this->writeScope($m);
+        $beforeWrite();
         $ack=$this->ccxt->create_order($symbol,'limit',$side,$amount,$p,$params);
         $id=Normalize::id($ack['id']??null);
         // A successful create response may contain only the ID (e.g. Bitso).
