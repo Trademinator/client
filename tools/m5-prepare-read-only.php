@@ -5,18 +5,18 @@ require_once dirname(__DIR__).'/vendor/autoload.php';
 require_once dirname(__DIR__).'/m1/bootstrap.php';
 
 use React\EventLoop\Loop;
-use Trademinator\Client\M1\Config;
+use Trademinator\Client\M1\{Config,Paths};
 use Trademinator\Client\M3\{CoinGeckoMappings,CredentialError,FinancialPreparation,HistoryCoverageError,InventoryEvidenceError,LightningHashError,SyncDiagnostics,UnclassifiedMovementError,WithdrawalEvidenceError};
 use Trademinator\Client\M4\Server;
-use Trademinator\Client\M5\{Authorization,CcxtExchange,CcxtSnapshot,ExchangeInformationUnavailable,FinancialQualification,Qualification,QualificationLedger};
+use Trademinator\Client\M5\{Authorization,CcxtExchange,CcxtSnapshot,ExchangeInformationUnavailable,FinancialQualification,Qualification,QualificationLedger,QualificationStore};
 
-$options=getopt('', ['config:','data-dir:','exchange:','symbol:','account:','help']);
+$options=getopt('', ['config:','data-dir:','exchange:','symbol:','account:','record-qualification:','help']);
 if (isset($options['help']) || !is_string($options['config']??null)
     || !is_string($options['exchange']??null) || !is_string($options['symbol']??null)) {
     fwrite(isset($options['help'])?STDOUT:STDERR,
-        "Usage: php tools/m5-prepare-read-only.php --config=FILE --exchange=ID --symbol=BASE/QUOTE [--account=ID] [--data-dir=DIR]\n"
+        "Usage: php tools/m5-prepare-read-only.php --config=FILE --exchange=ID --symbol=BASE/QUOTE [--account=ID] [--data-dir=DIR] [--record-qualification=yes]\n"
         ."Runs shared M3 historical pricing, financial replay and managed transfer matching on a private ledger copy.\n"
-        ."Reads exchange history and public historical prices. No exchange orders or live ledger/configuration changes.\n");
+        ."Reads exchange history and public historical prices. No exchange orders or live ledger/configuration changes. Optional recording requires the daemon stopped.\n");
     exit(isset($options['help'])?0:2);
 }
 $exchange=$options['exchange'];$symbol=$options['symbol'];
@@ -24,7 +24,9 @@ if (!in_array($exchange,['bitso','kraken','ndax','binance','cryptocom'],true)
     || !preg_match('/^[A-Z0-9._-]{1,32}\/[A-Z0-9._-]{1,32}$/D',$symbol)) {
     fwrite(STDERR,"Unsupported exchange or invalid spot symbol.\n");exit(2);
 }
-$copy=$snapshot=$preparation=$mappings=$progressTimer=$mappingTimer=null;
+$copy=$snapshot=$preparation=$mappings=$progressTimer=$mappingTimer=$qualificationStore=$qualificationLock=null;
+$recordQualification=$options['record-qualification']??null;
+if ($recordQualification!==null&&$recordQualification!=='yes') { fwrite(STDERR,"Use --record-qualification=yes or omit the option.\n");exit(2); }
 $stage='configuration';$exit=1;
 $report=['tool'=>'m5-prepare-read-only','exchange'=>$exchange,'symbol'=>$symbol,
     'read_only'=>true,'source_ledger_modified'=>false,'configuration_changed'=>false,
@@ -33,12 +35,19 @@ $report=['tool'=>'m5-prepare-read-only','exchange'=>$exchange,'symbol'=>$symbol,
     'production_financial_preparation'=>'not_qualified','exchange_orders_submitted'=>0,'exchange_orders_cancelled'=>0];
 try {
     $config=Config::load($options['config'],$options['data-dir']??null);
+    if ($recordQualification==='yes') {
+        if ($config->liveExecution['enabled']) { throw new RuntimeException('Disable production live authorization before recording qualification.'); }
+        $qualificationLock=(new Paths($config))->acquireLock();
+        $qualificationStore=new QualificationStore($config->dataDir);
+        if ($qualificationStore->offline()===null) { throw new RuntimeException('Capture offline qualification first.'); }
+    }
     $stage='ledger_copy';fwrite(STDERR,"Creating private, consistent ledger copy...\n");
     $copy=new QualificationLedger($config->dataDir.'/client.sqlite');
     [$settings,$account]=$copy->resolveAccount($config,$exchange,$options['account']??null,true);
     $stage='archive_copy';$copy->copyArchives($config->dataDir);
     $report['managed_account_count']=count($settings['accounts']);
     $market=['account_id'=>$account['account_id'],'exchange'=>$exchange,'symbol'=>$symbol];
+    $qualificationBinding=$qualificationStore?->binding($market,$settings);
     $stage='credentials';
     $adapter=CcxtExchange::create($account,$settings['timeout_ms'],new Authorization(),new Qualification(),new Server($config),static fn()=>null);
     $snapshot=CcxtSnapshot::create($exchange,$settings,$account);
@@ -108,5 +117,24 @@ try {
             'detail'=>'Private preparation resources could not all be closed or removed.'];
     }
 }
+if ($qualificationStore!==null) {
+    $report['qualification_recorded']=false;
+    if ($exit===0) {
+        try {
+            $qualificationStore->assertBuildCurrent();
+            if ($config->sourceSha256!==hash_file('sha256',$config->sourceFile)
+                || $qualificationBinding!==$qualificationStore->binding($market,$settings)) {
+                throw new RuntimeException('Qualification input changed during preparation.');
+            }
+            $qualificationStore->captureReadOnly($market,$settings,$report);
+            $report['qualification_recorded']=true;
+            $report['qualification_review_required']=true;
+        } catch (Throwable) {
+            $report['qualification_recording_status']='failed';
+            $exit=1;
+        }
+    }
+}
+if (is_resource($qualificationLock)) { flock($qualificationLock,LOCK_UN);fclose($qualificationLock); }
 echo json_encode($report,JSON_PRETTY_PRINT|JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR).PHP_EOL;
 exit($exit);

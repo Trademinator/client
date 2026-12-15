@@ -29,7 +29,7 @@ final class CcxtExchange implements ExchangePort
         private readonly Qualification $qualification=new Qualification(),
         private readonly ?ExchangeInformation $information=null,
         private readonly ?Closure $warning=null,?Closure $clock=null,
-        private readonly ?Closure $lifecycle=null)
+        private readonly ?Closure $lifecycle=null,private readonly ?TrialPermit $trial=null)
     {
         $this->clock=$clock??static fn():int=>time();
         if (!in_array($account['exchange']??null,self::TARGETS,true) || ($ccxt->id??null)!==$account['exchange']) {
@@ -39,7 +39,7 @@ final class CcxtExchange implements ExchangePort
 
     /** Only the qualified supervised worker constructs a production write adapter. */
     public static function create(array $account,int $timeout,Authorization $authorization,Qualification $qualification,Server $server,
-        ?Closure $warning=null,?Closure $lifecycle=null): self
+        ?Closure $warning=null,?Closure $lifecycle=null,?TrialPermit $trial=null): self
     {
         $exchange=$account['exchange']??null;
         if (!in_array($exchange,self::TARGETS,true)) { throw new RuntimeException('Unsupported execution exchange.'); }
@@ -48,7 +48,7 @@ final class CcxtExchange implements ExchangePort
         return new self(new $class(Settings::ccxtCredentials($exchange, $account)+[
             'enableRateLimit'=>true,'timeout'=>$timeout,'number'=>'strval',
             'options'=>['defaultType'=>'spot','maxRetriesOnFailure'=>0,'defaultTimeInForce'=>'GTC'],
-        ]),$account,$authorization,$qualification,ExchangeInformation::fromServer($server),$warning,lifecycle:$lifecycle);
+        ]),$account,$authorization,$qualification,ExchangeInformation::fromServer($server),$warning,lifecycle:$lifecycle,trial:$trial);
     }
 
     private function scope(array $m): array
@@ -60,10 +60,12 @@ final class CcxtExchange implements ExchangePort
         return $m;
     }
 
-    private function writeScope(array $m): array
+    private function writeScope(array $m,string $operation,array|string $intent,bool $consume=false): array
     {
         if ($this->lifecycle!==null) { ($this->lifecycle)($m); }
-        $m=$this->scope($m);$this->authorization->requireWrite($m);$this->qualification->requireQualified($m);
+        $m=$this->scope($m);
+        if ($this->trial!==null) { $this->trial->check($m,$operation,$intent,$consume); }
+        else { $this->authorization->requireWrite($m);$this->qualification->requireQualified($m); }
         return $m;
     }
 
@@ -311,23 +313,25 @@ final class CcxtExchange implements ExchangePort
 
     public function cancel(array $market,string $exchangeId): void
     {
-        $m=$this->writeScope($market);
+        $m=$this->writeScope($market,'cancel',$exchangeId);
         // CCXT cancellation may populate these caches before its private write.
         // Complete those reads first, then recheck the parent's revocable lease.
-        if ($this->lifecycle!==null) {
+        if ($this->lifecycle!==null||$this->trial!==null) {
             $this->ccxt->load_markets();
             if ($m['exchange']==='ndax') { $this->ccxt->load_accounts(); }
-            $this->writeScope($m);
+            $this->writeScope($m,'cancel',$exchangeId);
         }
+        $this->writeScope($m,'cancel',$exchangeId,true);
         $this->ccxt->cancel_order(Normalize::id($exchangeId),$m['symbol']);
         // Return is not proof of terminal status; Execution verifies through order().
     }
 
     public function submit(array $market,array $order,?Closure $beforeWrite=null): array
     {
-        $m=$this->writeScope($market);
+        $m=$this->writeScope($market,'submit',$order);
         if ($beforeWrite===null) { throw new RuntimeException('Financial handoff guard is required for exchange submission.'); }
         $r=$this->rules($m);
+        $this->trial?->rules($r);
         if (($r['live_fee_policy_ready']??true)!==true) {
             throw new RuntimeException('Live fee policy is not fully qualified for this exchange.');
         }
@@ -360,8 +364,9 @@ final class CcxtExchange implements ExchangePort
         }
         // rules() may have fetched a fresh order book. No financial evidence
         // obtained before that read can authorize a write without this guard.
-        $this->writeScope($m);
+        $this->writeScope($m,'submit',$order);
         $beforeWrite();
+        $this->writeScope($m,'submit',$order,true);
         $ack=$this->ccxt->create_order($symbol,'limit',$side,$amount,$p,$params);
         $id=Normalize::id($ack['id']??null);
         // A successful create response may contain only the ID (e.g. Bitso).
