@@ -41,14 +41,26 @@ final class CcxtExchange implements ExchangePort
     public static function create(array $account,int $timeout,Authorization $authorization,Qualification $qualification,Server $server,
         ?Closure $warning=null,?Closure $lifecycle=null,?TrialPermit $trial=null): self
     {
+        return new self(self::client($account,$timeout),$account,$authorization,$qualification,
+            ExchangeInformation::fromServer($server),$warning,lifecycle:$lifecycle,trial:$trial);
+    }
+
+    /** Intentionally retain the default-deny write gates and omit all Server dependencies. */
+    public static function observer(array $account,int $timeout): self
+    {
+        return new self(self::client($account,$timeout),$account);
+    }
+
+    private static function client(array $account,int $timeout): object
+    {
         $exchange=$account['exchange']??null;
         if (!in_array($exchange,self::TARGETS,true)) { throw new RuntimeException('Unsupported execution exchange.'); }
         $class='\\ccxt\\'.$exchange;
         if (!class_exists($class)) { throw new RuntimeException('CCXT exchange unavailable.'); }
-        return new self(new $class(Settings::ccxtCredentials($exchange, $account)+[
+        return new $class(Settings::ccxtCredentials($exchange, $account)+[
             'enableRateLimit'=>true,'timeout'=>$timeout,'number'=>'strval',
             'options'=>['defaultType'=>'spot','maxRetriesOnFailure'=>0,'defaultTimeInForce'=>'GTC'],
-        ]),$account,$authorization,$qualification,ExchangeInformation::fromServer($server),$warning,lifecycle:$lifecycle,trial:$trial);
+        ]);
     }
 
     private function scope(array $m): array
@@ -277,6 +289,24 @@ final class CcxtExchange implements ExchangePort
 
     public function openOrders(array $market): array
     {
+        return array_map(static fn(array $row):string => Normalize::id($row['id']), $this->openOrderRows($market));
+    }
+
+    /** One market read normally covers both orders. A sparse response requires an individual read. */
+    public function openOrderStates(array $market): array
+    {
+        $states=[];
+        foreach ($this->openOrderRows($market) as $row) {
+            $id=Normalize::id($row['id']);
+            try { $status=Normalize::order($row)['status']; }
+            catch (Throwable) { $status=null; }
+            $states[$id]=in_array($status,['open','partially_filled'],true)?$status:null;
+        }
+        return $states;
+    }
+
+    private function openOrderRows(array $market): array
+    {
         $m=$this->scope($market);
         // Pinned Bitso CCXT requires a symbol even though the venue API
         // accepts an optional book. Include retail as well as Alpha orders.
@@ -297,7 +327,7 @@ final class CcxtExchange implements ExchangePort
             if ($bitso && ($row['status']??null)!=='open') { throw new RuntimeException('Bitso open-order response contains a non-open or unknown status.'); }
             $id=Normalize::id($row['id']??null);
             if (isset($ids[$id])) { throw new RuntimeException('Duplicate exchange order identity.'); }
-            $ids[$id]=$id;
+            $ids[$id]=$row;
         }
         return array_values($ids);
     }

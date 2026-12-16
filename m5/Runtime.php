@@ -8,22 +8,18 @@ use RuntimeException;
 use Throwable;
 use Trademinator\Client\M1\Config;
 use Trademinator\Client\M1\Database;
-use Trademinator\Client\M1\Paths;
 use Trademinator\Client\M3\{FinancialLease, FinancialPreparationBusy};
+use Trademinator\Client\M4\{Application, MarketChecks};
 
-/** One bounded child owns network work. The parent only supervises local state. */
+/** One execution child and at most one independent read-only observer. Network work stays off the daemon loop. */
 final class Runtime
 {
-    private const MAX_WORKER_MS = 300000;
-    private mixed $process = null;
-    private ?string $directory = null;
-    private ?array $job = null;
-    private ?string $jobHash = null;
-    private int $heartbeatAt = 0;
-    private int $startedAt = 0;
-    private ?float $revokedAt = null;
-    private bool $termSent = false;
-    private bool $killSent = false;
+    private readonly SupervisedChild $execution;
+    private readonly SupervisedChild $observer;
+    /** @var array<string,MarketChecks> Timers are operational and never affect the execution journal. */
+    private array $checks = [];
+    private array $periods = [];
+    private array $estimates = [];
     private bool $closed = false;
     private bool $waitingForFinancial = false;
     private string $generation;
@@ -37,16 +33,17 @@ final class Runtime
     private array $markets = [];
     private array $recoveryAttempted = [];
     private int $retryRecoveryAt = 0;
-    private array $last = [];
     private array $snapshot = [];
 
     /** Extra dependencies are offline fixtures, never configurable qualification records. */
     public function __construct(private Config $config, private readonly Database $database,
         private readonly Closure $log, private readonly ?array $workerCommand = null,
         ?Closure $clock = null, ?Qualification $qualification = null,
-        private ?array $resolvedExchangeSettings = null)
+        private ?array $resolvedExchangeSettings = null, private readonly ?Closure $onWalletReview = null)
     {
         $this->clock = $clock ?? static fn(): int => (int)floor(microtime(true) * 1000);
+        $this->execution = new SupervisedChild($this->clock);
+        $this->observer = new SupervisedChild($this->clock);
         $this->fixtureQualification = $qualification !== null;
         $this->qualification = $qualification ?? Qualification::durable($config->dataDir,
             fn():array => $this->resolvedExchangeSettings ?? $this->config->exchange);
@@ -85,7 +82,7 @@ final class Runtime
     public function ready(array $context): bool
     {
         $market = $context['market'] ?? [];
-        if ($this->closed || !$this->owns($market) || $this->process !== null) { return false; }
+        if ($this->closed || !$this->owns($market) || $this->execution->busy()) { return false; }
         if (!$this->qualified($market)) { return true; }
         $this->refreshLocal();
         if ($this->journalUnavailable || $this->conflictingRecovery($market)) { return false; }
@@ -108,7 +105,7 @@ final class Runtime
         if (!$this->qualified($market)) { $this->result('unqualified', 'reviewed_qualification_required'); return; }
         $now = $this->now();
         if ($slot > $now || $deadline <= $now || $next <= $now) { $this->result('blocked', 'expired_slot'); return; }
-        if ($this->process !== null) { $this->result('deferred', 'worker_busy'); return; }
+        if ($this->execution->busy()) { $this->result('deferred', 'worker_busy'); return; }
         $this->refreshLocal();
         $current = $this->markets[$market['id'] ?? ''] ?? null;
         $subscription = $context['subscription'] ?? null;
@@ -131,7 +128,7 @@ final class Runtime
         catch (Throwable) { return false; }
     }
     public function deferFinancialStart(): bool { return $this->hasWorker() || $this->waitingForFinancial; }
-    public function hasWorker(): bool { return $this->process !== null; }
+    public function hasWorker(): bool { return $this->execution->busy(); }
     private function revokeAbandonedLeases(): void
     {
         // Application constructs this supervisor under the exclusive M1 daemon lock.
@@ -144,7 +141,7 @@ final class Runtime
             if ((file_exists($path) || is_link($path)) && !@unlink($path)) { throw new RuntimeException('Cannot revoke abandoned execution lease.'); }
         }
     }
-    private function result(string $state, string $reason): void { $this->last = ['state' => $state, 'reason' => $reason]; $this->publish(); }
+    private function result(string $state, string $reason): void { $this->execution->result($state, $reason); $this->publish(); }
     private function supportedPeriod(mixed $period): bool
     {
         if (!is_string($period) || !preg_match('/^([1-9][0-9]{0,6})([mhdw])$/D', $period, $match)) { return false; }
@@ -173,7 +170,7 @@ final class Runtime
     /** Hold STOPPING independently of enablement until authoritative M3 terminal evidence exists. */
     public function pending(array $market): bool
     {
-        if ($this->job !== null && self::key($market) === self::key($this->job['market'])) { return true; }
+        if ($this->execution->job() !== null && self::key($market) === self::key($this->execution->job()['market'])) { return true; }
         clearstatcache(true, $this->config->dataDir.'/live/live-orders.sqlite');
         if (is_link($this->config->dataDir.'/live')) { return true; }
         if (!file_exists($this->config->dataDir.'/live/live-orders.sqlite') && !is_link($this->config->dataDir.'/live/live-orders.sqlite')) { return false; }
@@ -246,154 +243,232 @@ final class Runtime
     public function tick(): void
     {
         $this->waitingForFinancial = false;
-        if ($this->config->liveExecution['enabled'] || $this->process !== null || is_file($this->config->dataDir.'/live/live-orders.sqlite')) { $this->refreshLocal(); }
-        if ($this->process !== null) { $this->supervise(); }
-        if (!$this->closed && $this->process === null && !$this->journalUnavailable && $this->now() >= $this->retryRecoveryAt) {
+        if ($this->config->liveExecution['enabled'] || $this->execution->busy() || is_file($this->config->dataDir.'/live/live-orders.sqlite')) { $this->refreshLocal(); }
+        $this->supervise($this->execution);
+        $this->supervise($this->observer);
+        if (!$this->closed && !$this->execution->busy() && !$this->journalUnavailable && $this->now() >= $this->retryRecoveryAt) {
             foreach ($this->markets as $market) {
                 $key = self::key($market); $row = $this->journal[$key] ?? null;
                 if ($row === null || !$this->recoveryPhase($row) || !$this->owns($market) || !$this->qualified($market)
                     || !in_array($market['state'], ['ACTIVE', 'STOPPING'], true)) { continue; }
                 $fingerprint = (int)$row['slot'];
                 if (($this->recoveryAttempted[$key] ?? null) === $fingerprint) { continue; }
-                if (!$this->financialReady()) { $this->last = ['state' => 'deferred', 'reason' => 'financial_preparation_busy']; break; }
+                if (!$this->financialReady()) { $this->execution->result('deferred', 'financial_preparation_busy'); break; }
                 $this->recoveryAttempted[$key] = $fingerprint;
                 $this->start('recover', $market, null, null, 0, 0, 0); break;
             }
         }
+        if (!$this->closed && $this->config->liveExecution['enabled'] && !$this->journalUnavailable) {
+            $this->observeDue();
+        }
         $this->publish();
     }
-    private function start(string $operation, array $market, ?array $subscription, ?string $period, int $slot, int $deadline, int $next): void
+
+    /** M2 alone selects the next evaluation. These checks never claim a slot. */
+    public function scheduleObservation(array $market, string $period, int $nextEvaluationMs): void
     {
-        if ($this->config->sourceFile !== null && ($this->sourceConfigHash === null || $this->configHash($this->config) !== $this->sourceConfigHash)) {
-            $this->result('blocked', 'configuration_changed'); return;
+        if ($this->closed || !$this->owns($market) || ($market['state'] ?? null) !== 'ACTIVE'
+            || !$this->supportedPeriod($period) || $nextEvaluationMs <= 0) { return; }
+        $id = $market['id'];
+        $checks = $this->checksFor($market);
+        if (($this->periods[$id] ?? null) !== $period) {
+            $checks->reschedule(Application::periodMs($period), $this->now());
+            $this->periods[$id] = $period;
         }
-        $base = $this->config->dataDir.'/runtime';
+        $checks->plan($nextEvaluationMs);
+    }
+
+    public function requestCheck(string $reason, ?string $exchange = null, ?string $accountId = null): void
+    {
+        if ($this->closed || !$this->config->liveExecution['enabled'] || !in_array($reason, ['refresh','wallet'], true)) { return; }
+        foreach ($this->markets as $market) {
+            if (($exchange !== null && $market['exchange'] !== $exchange)
+                || ($accountId !== null && $market['account_id'] !== $accountId)
+                || !$this->owns($market) || !in_array($market['state'], ['ACTIVE','STOPPING'], true)) { continue; }
+            $this->checksFor($market)->request($reason);
+        }
+    }
+
+    private function checksFor(array $market): MarketChecks
+    {
+        $id = $market['id'];
+        if (isset($this->checks[$id])) { return $this->checks[$id]; }
+        // No candle-based reads until M2 supplies a valid schedule. Restore a known
+        // partial on restart even for STOPPING, where there is no M2 timetable.
+        $checks = new MarketChecks(60000, $this->now());
+        $checks->unschedule();
         try {
-            if (is_link($base) || (!is_dir($base) && !mkdir($base, 0700, true) && !is_dir($base))) { throw new RuntimeException('Cannot create runtime directory.'); }
-            $this->directory = $base.'/execution-'.bin2hex(random_bytes(16));
-            if (!mkdir($this->directory, 0700)) { throw new RuntimeException('Cannot create execution directory.'); }
-            $values = $this->config->toArray();
-            $values['exchange'] = $this->resolvedExchangeSettings ?? $values['exchange'];
-            Paths::atomicJson($this->directory.'/config.json', $values);
-            $this->job = ['version' => 'm5-worker-v1', 'job_id' => bin2hex(random_bytes(32)), 'generation' => $this->generation,
-                'operation' => $operation, 'market' => $market, 'subscription' => $subscription, 'period' => $period,
-                'slot_ms' => $slot, 'dispatch_deadline_ms' => $deadline, 'next_evaluation_ms' => $next,
-                'config_sha256' => hash_file('sha256', $this->directory.'/config.json')];
-            if ($this->config->sourceFile !== null) {
-                $this->job['source_config_file'] = $this->config->sourceFile;
-                $this->job['source_config_sha256'] = $this->sourceConfigHash;
+            $partial = $this->readM3(static function (PDO $db) use ($market): bool {
+                $query = $db->prepare("SELECT 1 FROM orders WHERE account_id=? AND market_id=? AND status='partially_filled' LIMIT 1");
+                $query->execute([$market['account_id'], $market['id']]);
+                return (bool)$query->fetchColumn();
+            });
+            $checks->orders($partial, $this->now());
+        } catch (Throwable) { /* A busy ledger cannot establish a partial. The next wallet read will check it. */ }
+        return $this->checks[$id] = $checks;
+    }
+
+    private function observeDue(): void
+    {
+        foreach ($this->markets as $id => $market) {
+            if (!$this->owns($market) || $market['state'] === 'STOPPED') {
+                unset($this->checks[$id], $this->periods[$id], $this->estimates[$id]);
+                continue;
             }
-            Paths::atomicJson($this->directory.'/job.json', $this->job);
-            $this->jobHash = hash_file('sha256', $this->directory.'/job.json');
-            $this->renew();
-            $command = $this->workerCommand ?? [PHP_BINARY, '-d', 'memory_limit='.ini_get('memory_limit'), dirname(__DIR__).'/tools/m5-worker.php'];
-            $command[] = $this->directory.'/job.json';
-            $null = PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null';
-            $this->process = proc_open($command, [0 => ['file', $null, 'r'], 1 => ['file', $null, 'w'], 2 => ['file', $null, 'w']], $pipes, null, null, ['bypass_shell' => true]);
-            if (!is_resource($this->process)) { $this->process = null; throw new RuntimeException('Cannot start execution worker.'); }
-            $this->startedAt = $this->now(); $this->revokedAt = null; $this->termSent = false; $this->killSent = false;
-            $this->last = ['state' => $operation === 'recover' ? 'recovering' : 'starting', 'operation' => $operation];
-            ($this->log)('info', 'execution_worker_started', [
+            $checks = $this->checksFor($market);
+            if ($market['state'] === 'STOPPING') {
+                $checks->unschedule();
+                unset($this->periods[$id]);
+            }
+        }
+        if ($this->observer->busy()) { return; }
+        $now = $this->now();
+        $selected = null;
+        foreach ($this->checks as $id => $checks) {
+            $market = $this->markets[$id] ?? null;
+            $due = $checks->due($now);
+            if (!$due || $market === null || !in_array($market['state'], ['ACTIVE','STOPPING'], true)
+                || !$this->owns($market) || !$this->qualified($market) || $this->conflictingRecovery($market)
+                || ($this->execution->job()['market']['account_id'] ?? null) === $market['account_id']) { continue; }
+            $selected ??= $id;
+            if (array_intersect($due, ['pre_evaluation','post_evaluation','before_fill','after_fill'])) {
+                $selected = $id;
+                break;
+            }
+        }
+        if ($selected === null) { return; }
+        // Rotate equally urgent candidates. A slow private request cannot block an evaluation.
+        $checks = $this->checks[$selected];
+        unset($this->checks[$selected]);
+        $this->checks[$selected] = $checks;
+        $market = $this->markets[$selected];
+        $row = $this->journal[self::key($market)] ?? null;
+        $ids = ($row['phase'] ?? null) === 'awaiting_evaluation' ? $row['exchange_ids'] : [];
+        $this->start('observe', $market, null, $this->periods[$selected] ?? null, $now, $now + 30000, 0,
+            ['exchange_ids' => $ids, 'reasons' => $checks->consume($now)]);
+    }
+
+    private function start(string $operation, array $market, ?array $subscription, ?string $period, int $slot, int $deadline, int $next,
+        array $extra = []): void
+    {
+        $child = $operation === 'observe' ? $this->observer : $this->execution;
+        if ($this->config->sourceFile !== null && ($this->sourceConfigHash === null || $this->configHash($this->config) !== $this->sourceConfigHash)) {
+            $child->result('blocked', 'configuration_changed'); return;
+        }
+        if ($child === $this->execution && ($this->observer->job()['market']['account_id'] ?? null) === $market['account_id']) {
+            $this->observer->revoke('execution_started');
+        }
+        $values = $this->config->toArray();
+        $values['exchange'] = $this->resolvedExchangeSettings ?? $values['exchange'];
+        $job = ['version' => 'm5-worker-v1', 'job_id' => bin2hex(random_bytes(32)), 'generation' => $this->generation,
+            'operation' => $operation, 'market' => $market, 'subscription' => $subscription, 'period' => $period,
+            'slot_ms' => $slot, 'dispatch_deadline_ms' => $deadline, 'next_evaluation_ms' => $next] + $extra;
+        if ($this->config->sourceFile !== null) {
+            $job['source_config_file'] = $this->config->sourceFile;
+            $job['source_config_sha256'] = $this->sourceConfigHash;
+        }
+        $started = $child->start($this->config->dataDir.'/runtime', $values, $job, $this->workerCommand);
+        if ($started && $child === $this->execution) {
+            $this->emit('info', 'execution_worker_started', [
                 'operation' => $operation, 'market_id' => $market['id'],
                 'exchange' => $market['exchange'], 'symbol' => $market['symbol'],
             ], 'Execution work was delegated to the supervised child.');
-        } catch (Throwable) {
-            $this->last = ['state' => 'failed', 'reason' => 'worker_start_failed'];
-            $this->revoke('worker_start_failed');
-            if ($this->process === null) { $this->cleanup(); }
         }
     }
-    private function renew(): void
+
+    private function supervise(SupervisedChild $child): void
     {
-        if ($this->directory === null || $this->job === null) { return; }
-        $this->heartbeatAt = $this->now();
-        Paths::atomicStatusJson($this->directory.'/lease.json', ['job_id' => $this->job['job_id'], 'generation' => $this->generation,
-            'job_sha256' => $this->jobHash, 'heartbeat_ms' => $this->heartbeatAt]);
-    }
-    private function readChild(): void
-    {
-        if ($this->directory === null || $this->job === null || $this->revokedAt !== null) { return; }
-        $path = $this->directory.'/status.json';
-        clearstatcache(true, $path);
-        if (!is_file($path) || is_link($path) || filesize($path) > 8192) { return; }
-        try { $state = json_decode((string)file_get_contents($path), true, 16, JSON_THROW_ON_ERROR); }
-        catch (Throwable) { return; }
-        if (!is_array($state) || ($state['version'] ?? null) !== 'm5-worker-status-v1'
-            || ($state['job_id'] ?? null) !== $this->job['job_id'] || ($state['generation'] ?? null) !== $this->job['generation']
-            || ($state['operation'] ?? null) !== $this->job['operation'] || !is_int($state['updated_at_ms'] ?? null)
-            || !in_array($state['state'] ?? null, ['starting', 'recovering', 'evaluating', 'completed', 'recovered', 'blocked', 'deferred', 'failed', 'revoked'], true)) { return; }
-        $this->last = array_intersect_key($state, array_flip(['state', 'operation', 'updated_at_ms']));
-        if (in_array($state['reason'] ?? null, ['validating_job','authorization_required','qualification_required','dispatch_window_expired',
-            'recovering_journal','recovered','nothing_to_recover','evaluating_slot','evaluation_complete','duplicate_or_expired_slot',
-            'expired_slot','blocked_shared_currency','blocked_exchange_information','blocked_fee_policy','hold','expired_signal','no_order','submitted',
-            'configuration_changed','market_scope_changed','evaluation_expired','financial_preparation_busy','worker_failed',
-            'supervisor_lease_invalid','supervisor_lease_removed','supervisor_lease_unreadable','supervisor_generation_changed',
-            'supervisor_job_changed','supervisor_clock_invalid','supervisor_heartbeat_expired'], true)) { $this->last['reason'] = $state['reason']; }
-    }
-    private function supervise(): void
-    {
-        $this->readChild();
-        $state = proc_get_status($this->process);
-        if (!$state['running']) {
-            $this->readChild();
-            if (!in_array($this->last['state'] ?? null, ['completed', 'recovered', 'blocked', 'deferred', 'failed', 'revoked'], true)) {
-                $this->last = ['state' => 'failed', 'reason' => 'worker_exited'];
-            }
-            if (($this->last['state'] ?? null) === 'deferred' && $this->job['operation'] === 'recover') {
-                unset($this->recoveryAttempted[self::key($this->job['market'])]);
-                $this->retryRecoveryAt = $this->now() + 1000;
-            }
-            $this->cleanup(); $this->refreshLocal(); return;
+        $job = $child->job();
+        if ($job === null) { return; }
+        $market = $this->markets[$job['market']['id']] ?? null;
+        $validState = $job['operation'] === 'evaluate' ? ['ACTIVE'] : ['ACTIVE', 'STOPPING'];
+        if (!$child->revoked() && ($market === null || !$this->sameMarket($market, $job['market'])
+            || !in_array($market['state'], $validState, true) || !$this->owns($market) || !$this->qualified($market))) {
+            $child->revoke('market_scope_changed');
         }
-        $market = $this->markets[$this->job['market']['id']] ?? null;
-        $validState = $this->job['operation'] === 'recover' ? ['ACTIVE', 'STOPPING'] : ['ACTIVE'];
-        if ($this->revokedAt === null && ($market === null || !$this->sameMarket($market, $this->job['market'])
-            || !in_array($market['state'], $validState, true) || !$this->owns($market) || !$this->qualified($market))) { $this->revoke('market_scope_changed'); }
-        if ($this->revokedAt === null && $this->config->sourceFile !== null && $this->configHash($this->config) !== $this->sourceConfigHash) { $this->revoke('configuration_changed'); }
-        if ($this->revokedAt === null && (($this->job['operation'] === 'evaluate' && $this->now() >= $this->job['next_evaluation_ms'])
-            || $this->now() - $this->startedAt >= self::MAX_WORKER_MS)) { $this->revoke('worker_deadline_expired'); }
-        if ($this->revokedAt !== null) {
-            $age = microtime(true) - $this->revokedAt;
-            if ($age >= 0.25 && !$this->termSent) { proc_terminate($this->process); $this->termSent = true; }
-            if ($age >= 0.75 && !$this->killSent) { proc_terminate($this->process, 9); $this->killSent = true; }
-        } elseif ($this->now() - $this->heartbeatAt >= 1000) {
-            try { $this->renew(); } catch (Throwable) { $this->revoke('supervisor_lease_failed'); }
+        if (!$child->revoked() && $this->config->sourceFile !== null && $this->configHash($this->config) !== $this->sourceConfigHash) {
+            $child->revoke('configuration_changed');
         }
-    }
-    private function revoke(string $reason): void
-    {
-        if ($this->directory !== null) {
-            $path = $this->directory.'/lease.json';
-            if ((file_exists($path) || is_link($path)) && !@unlink($path)) {
-                // If the lease cannot be removed, stop the owned process immediately.
-                if (is_resource($this->process)) { proc_terminate($this->process, 9); }
+        $result = $child->poll();
+        if ($result === null) { return; }
+        if (($child->status()['state'] ?? null) === 'deferred' && $job['operation'] === 'recover') {
+            unset($this->recoveryAttempted[self::key($job['market'])]);
+            $this->retryRecoveryAt = $this->now() + 1000;
+        }
+        if ($child === $this->execution) { $this->refreshLocal(); }
+        if ($market === null || $this->closed || $job['generation'] !== $this->generation) { return; }
+        if ($child === $this->observer) {
+            $this->observed($market, $job, $result);
+            return;
+        }
+        if (($result['wallet_reviewed'] ?? null) === true) {
+            $this->requestCheck('wallet', $market['exchange'], $market['account_id']);
+            try { $this->onWalletReview?->__invoke($market['exchange'], $market['account_id']); }
+            catch (Throwable) { /* An auxiliary paper refresh must not disrupt live supervision. */ }
+        }
+        if (($result['state'] ?? null) === 'failed' && ($result['partial'] ?? null) === true) {
+            $this->checksFor($market)->orders(true, $result['updated_at_ms']);
+        }
+        if ($job['operation'] === 'evaluate' && ($result['state'] ?? null) === 'completed') {
+            $checks = $this->checksFor($market);
+            $checks->evaluated($result['updated_at_ms']);
+            if (is_bool($result['partial'] ?? null) && is_array($result['fill_estimates_ms'] ?? null)) {
+                $estimates = array_intersect_key($result['fill_estimates_ms'], [0, 1]);
+                $this->estimates[$market['id']] = $estimates;
+                $checks->orders($result['partial'], $result['updated_at_ms'], $estimates);
             }
         }
-        $this->revokedAt ??= microtime(true);
-        if ($this->job !== null) { $this->last = ['state' => 'revoked', 'reason' => $reason, 'operation' => $this->job['operation']]; }
     }
-    private function cleanup(): void
+
+    private function observed(array $market, array $job, array $result): void
     {
-        if (is_resource($this->process)) { proc_close($this->process); }
-        $this->process = null;
-        if ($this->directory !== null) {
-            foreach (glob($this->directory.'/*') ?: [] as $path) { if (is_file($path) || is_link($path)) { @unlink($path); } }
-            @rmdir($this->directory);
+        $id = $market['id'];
+        $context = ['market_id' => $id, 'exchange' => $market['exchange'], 'symbol' => $market['symbol'],
+            'reasons' => $job['reasons']];
+        if (($result['state'] ?? null) !== 'observed' || !is_bool($result['partial'] ?? null)
+            || !is_bool($result['open'] ?? null) || !is_array($result['open_indices'] ?? null)
+            || !array_is_list($result['open_indices'])) {
+            // One unresolved order must not hide a confirmed partial in another order.
+            if (($result['partial'] ?? null) === true) { $this->checksFor($market)->orders(true, $result['updated_at_ms']); }
+            if (($this->observer->status()['state'] ?? null) !== 'revoked') {
+                $this->emit('warning', 'live_market_check_failed', $context, 'Read-only order status unavailable.');
+            }
+            return;
         }
-        $this->directory = null; $this->job = null; $this->jobHash = null; $this->revokedAt = null;
+        $open = array_filter($result['open_indices'], static fn(mixed $index): bool => is_int($index) && isset($job['exchange_ids'][$index]));
+        $estimates = array_intersect_key($this->estimates[$id] ?? [], array_flip($open));
+        $this->estimates[$id] = $estimates;
+        $this->checksFor($market)->orders($result['partial'], $result['updated_at_ms'], $estimates);
+        $this->emit('info', 'live_market_event', $context + ['partial' => $result['partial'], 'open' => $result['open']],
+            'Read-only order status checked.');
     }
+
+    private function emit(string $level, string $name, array $context, string $message): void
+    {
+        try { ($this->log)($level, $name, $context, $message); }
+        catch (Throwable) { /* A telemetry failure cannot alter supervision or the dispatch window. */ }
+    }
+
     /** M2 calls this immediately when the pinned subscription, period, schedule or freshness changes. */
     public function invalidate(string $marketId): void
     {
-        if ($this->job !== null && $this->job['operation'] === 'evaluate' && $this->job['market']['id'] === $marketId) {
-            $this->revoke('market_context_invalidated'); $this->publish();
+        if (isset($this->checks[$marketId])) {
+            $this->checks[$marketId]->unschedule();
+            unset($this->periods[$marketId]);
+        }
+        if (($this->observer->job()['market']['id'] ?? null) === $marketId) { $this->observer->revoke('market_context_invalidated'); }
+        $job = $this->execution->job();
+        if ($job !== null && $job['operation'] === 'evaluate' && $job['market']['id'] === $marketId) {
+            $this->execution->revoke('market_context_invalidated'); $this->publish();
         }
     }
     public function reconfigure(Config $config, ?array $resolvedExchangeSettings = null): void
     {
         if ($this->closed) { throw new RuntimeException('Cannot reload a stopped execution supervisor.'); }
         $generation = bin2hex(random_bytes(32)); $hash = $config->sourceSha256;
-        $this->revoke('configuration_reloaded');
+        $this->execution->revoke('configuration_reloaded');
+        $this->observer->revoke('configuration_reloaded');
+        $this->checks = $this->periods = $this->estimates = [];
         $this->config = $config; $this->generation = $generation; $this->sourceConfigHash = $hash;
         $this->resolvedExchangeSettings = $resolvedExchangeSettings;
         $this->recoveryAttempted = []; $this->retryRecoveryAt = 0;
@@ -401,14 +476,16 @@ final class Runtime
     }
     public function stop(): void
     {
-        $this->closed = true; $this->revoke('supervisor_stopped'); $this->publish();
+        $this->closed = true; $this->execution->revoke('supervisor_stopped'); $this->observer->revoke('supervisor_stopped'); $this->publish();
     }
     public function close(): void
     {
         $this->stop();
         $deadline = microtime(true) + 1.25;
-        while ($this->process !== null && microtime(true) < $deadline) {
-            $this->supervise(); if ($this->process !== null) { usleep(10000); }
+        while (($this->execution->busy() || $this->observer->busy()) && microtime(true) < $deadline) {
+            $this->supervise($this->execution);
+            $this->supervise($this->observer);
+            if ($this->execution->busy() || $this->observer->busy()) { usleep(10000); }
         }
         $this->publish();
     }
@@ -417,20 +494,21 @@ final class Runtime
         $qualified = 0;
         foreach ($this->config->liveExecution['scopes'] as $scope) { if ($this->qualified($scope)) { $qualified++; } }
         $recovery = count(array_filter($this->journal, fn(array $row): bool => $this->recoveryPhase($row)));
-        $state = $this->closed ? ($this->process === null ? 'stopped' : 'stopping')
+        $state = $this->closed ? (!$this->execution->busy() && !$this->observer->busy() ? 'stopped' : 'stopping')
             : (!$this->config->liveExecution['enabled'] ? 'disabled'
-                : ($qualified === 0 ? 'unqualified' : ($this->process !== null
-                    ? ($this->revokedAt !== null ? 'revoking' : ($this->job['operation'] === 'recover' ? 'recovering' : 'running'))
+                : ($qualified === 0 ? 'unqualified' : ($this->execution->busy()
+                    ? ($this->execution->revoked() ? 'revoking' : ($this->execution->job()['operation'] === 'recover' ? 'recovering' : 'running'))
                     : ($this->journalUnavailable || $recovery > 0 ? 'recovery_required'
-                        : (($this->last['state'] ?? null) === 'deferred' ? 'waiting_for_reconciliation' : 'waiting_for_schedule')))));
+                        : (($this->execution->status()['state'] ?? null) === 'deferred' ? 'waiting_for_reconciliation' : 'waiting_for_schedule')))));
         $this->snapshot = ['enabled' => $this->config->liveExecution['enabled'], 'state' => $state,
             'live_order_execution' => !$this->fixtureQualification && !$this->closed && $qualified > 0,
             'writes_enabled' => !$this->fixtureQualification && !$this->closed && $qualified > 0,
             'qualification_source' => $this->fixtureQualification ? 'offline_fixture' : 'reviewed_records_required',
             'scope_count' => count($this->config->liveExecution['scopes']), 'qualified_scope_count' => $qualified,
-            'worker_count' => $this->process === null ? 0 : 1, 'max_workers' => 1,
+            'worker_count' => (int)$this->execution->busy(), 'max_workers' => 1,
+            'observer_count' => (int)$this->observer->busy(), 'last_observer' => $this->observer->status(),
             'recovery_required_count' => $recovery, 'journal_available' => !$this->journalUnavailable,
-            'last_worker' => $this->last];
+            'last_worker' => $this->execution->status()];
     }
     public function status(): array { return $this->snapshot; }
 }

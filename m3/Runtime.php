@@ -37,7 +37,7 @@ final class Runtime
     private bool $closed = false;
     private array $transferCandidates = [];
     private array $transferBlocks = [];
-    public function __construct(private Database $db, private array $settings, ?callable $factory = null, ?callable $sink = null, private ?HardPoints $hard = null, private ?string $dataDir = null, private ?CoinGeckoMappings $mappings = null)
+    public function __construct(private Database $db, private array $settings, ?callable $factory = null, ?callable $sink = null, private ?HardPoints $hard = null, private ?string $dataDir = null, private ?CoinGeckoMappings $mappings = null, private ?\Closure $onWalletReview = null)
     {
         $settings = AccountSetup::resolve($db, $settings, $dataDir);
         $this->settings = $settings;
@@ -271,6 +271,13 @@ final class Runtime
                         function (array $progress) use ($id): void {
                             $this->syncs[$id] = array_replace($this->syncs[$id], $progress);
                         });
+                    // Only a completed wallet read counts. WS invalidations and status rendering do not.
+                    if ($this->onWalletReview !== null && isset($result['balances'])) {
+                        try { ($this->onWalletReview)($this->accountExchanges[$id], $id); }
+                        catch (Throwable) {
+                            $this->emit('warning', 'market_check_unavailable', ['account_id'=>$id], 'Wallet market check could not be queued.');
+                        }
+                    }
                     $financial = array_intersect_key($result, array_flip(['reconciled','discrepancies','at_ms','balances']));
                     $this->states[$id] = array_replace($this->states[$id], $financial, ['quotes' => $batch['quotes'] ?? $this->states[$id]['quotes'],'rest_ok' => $result['reconciled'],'state' => $result['reconciled'] ? 'READY' : 'RECONCILING','warning' => $result['reconciled'] ? null : 'wallet_discrepancy','failures' => 0,'due' => (int)floor(microtime(true) * 1000) + $this->settings['sync_interval_ms']]);
                     if ($result['reconciled']) {

@@ -57,6 +57,9 @@ final class Engine
                 // Identical REST snapshots do not replenish previously consumed depth.
                 $this->state['books'][$symbol]=['time_ms'=>$observed,'hash'=>$hash,'bids'=>$old!==null&&$old['hash']===$hash?$old['bids']:$bids,'asks'=>$old!==null&&$old['hash']===$hash?$old['asks']:$asks];
             }
+            if (($e['checkpoint_sample']??false) === true) {
+                $this->state['assumptions']['checkpoint_sampling']='Scheduled snapshots and available trades only. Intervening book changes and fills may be missed.';
+            }
             if(isset($e['approximation'])) { $this->state['assumptions']['ohlcv']=$e['approximation']; }
             if(in_array($e['transport']??null,['websocket','rest'],true)) {
                 $live=$this->state['live_observations'][$symbol]??['first_ms'=>$t,'last_ms'=>$t,'books'=>0];$live['last_ms']=$t;$live['books']++;$this->state['live_observations'][$symbol]=$live;

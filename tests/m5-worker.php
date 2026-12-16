@@ -104,6 +104,8 @@ try {
  workerCheck($result['reason']==='supervisor_job_changed'&&$f->factoryCalls===0,'lease binds exact immutable job bytes');
  $f=new WorkerFixture($root);$f->venue->manual('manual-before-slot');$result=$f->run();
  workerCheck($result['state']==='completed'&&$result['reason']==='submitted'&&count($f->venue->submissions)===2,'one qualified job runs existing Main and Backup evaluation');
+ workerCheck($result['wallet_reviewed'] && $result['open'] && !$result['partial'] && $result['open_indices']===[0,1]
+  && $result['fill_estimates_ms']===[], 'wallet and acceptance flags survive the worker boundary without invented estimates');
  workerCheck(array_search('cancel:manual-before-slot',$f->venue->log)<array_search('comptability',$f->venue->log)
   &&array_search('comptability',$f->venue->log)<array_search('server',$f->venue->log),'worker preserves cancellation then M3 then Server sequencing');
  $before=$f->venue->log;$result=$f->run();

@@ -116,7 +116,7 @@ try {
     ok(D::cmp(D::add($result['orders'][0]['reserve_amount'],$result['orders'][1]['reserve_amount']),'100')<=0,'Main and Backup cannot overspend shared free funds');
     ok($journal->state($m)['exchange_ids']===['exchange-1','exchange-2'],'journal uses only exchange-issued identities');
     ok($service->evaluate($m,$now,$now+60000,$consult,$strategy)['status']==='duplicate_or_expired_slot','same slot cannot issue another signal or write');
-    ok($service->recover($m)['status']==='nothing_to_recover','normal accepted orders are not monitored or cancelled between evaluations');
+    ok($service->recover($m)['status']==='nothing_to_recover','recovery leaves accepted orders untouched between evaluations');
 
     $now+=60000;$venue->loseCancel=true;$venue->log=[];
     refuses(fn()=>$service->evaluate($m,$now,$now+60000,$consult,$strategy),'failed cancellation suspends the market');

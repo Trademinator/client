@@ -7,7 +7,7 @@ require_once dirname(__DIR__).'/m1/bootstrap.php';
 use Trademinator\Client\M1\{Backup,Config,Database,Ledger};
 use Trademinator\Client\M3\{Normalize,Numbers};
 use Trademinator\Client\M4\{Decimal as D,Server};
-use Trademinator\Client\M5\{Authorization,ExchangePort,Execution,Journal,
+use Trademinator\Client\M5\{Authorization,ExchangePort,Execution,Journal,OrderObservation,
     Qualification,ServerSignal,Strategy,StrategyAccountingPort,StrategyLedger,StrategyProvider};
 
 $checks=0;
@@ -322,11 +322,12 @@ try {
         $qual=$scenario==='unqualified'?new Qualification():new Qualification([
             $scope+['offline'=>true,'read_only'=>true,'controlled_live'=>true]]);
         $journal=new Journal($directory.'/'.$scenario);
-        $execution=new Execution($journal,$venue,$accounting,$auth,$qual,$timeNow);
+        $monitor=new OrderObservation();
+        $execution=new Execution($journal,$venue,$accounting,$auth,$qual,$timeNow,observation:$monitor);
         $result=null;$failed=false;
         try { $result=$execution->evaluate($scope,240000,365000,$serverSignal,$strategy); }
         catch (RuntimeException) { $failed=true; }
-        return ['failed'=>$failed,'result'=>$result,'reads'=>$reads,'submitted'=>$venue->submitted,
+        return ['monitor'=>$monitor->afterEvaluation(),'failed'=>$failed,'result'=>$result,'reads'=>$reads,'submitted'=>$venue->submitted,
             'attempts'=>$venue->submitAttempts,'orders'=>$venue->orders,'cancellations'=>$venue->cancellations,
             'exchange_reads'=>$venue->openReads+$venue->ruleReads+$venue->walletReads,
             'state'=>$journal->state($scope)];
@@ -338,6 +339,10 @@ try {
     providerCheck(($normal['result']['strategy']['strategy_version']??null)===Strategy::VERSION
         && $normal['reads']===['risk','candles','book'] && $normal['cancellations']===0,
         'matching strategy and accounting ledger scope allows one capture with redacted provenance');
+    $eta=$normal['monitor']['fill_estimates_ms'];
+    providerCheck($normal['monitor']['open_indices']===[0,1] && !$normal['monitor']['partial']
+        && count($eta)===2 && $eta[0]>=245000 && $eta[1]>$eta[0],
+        'both accepted orders have activity-based estimates from their original book and candles');
     $out=$execute('wrong_database');
     providerCheck($out['failed'] && $out['reads']===[] && $out['exchange_reads']===0
         && $out['attempts']===0 && $out['cancellations']===0 && $out['state']===null,

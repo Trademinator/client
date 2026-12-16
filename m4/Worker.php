@@ -46,7 +46,8 @@ final class Worker
             $store = new Store($config->dataDir.'/paper');
             $sequence = 0;
             $emit = static function (array $record) use (&$status, &$sequence, $publish): void {
-                $status['state'] = 'running';
+                // A startup book can precede the first evaluation by several seconds.
+                if ($record['event'] !== 'paper_market_event') { $status['state'] = 'running'; }
                 $symbol = $record['context']['symbol'] ?? null;
                 if (is_string($symbol)) {
                     $status['markets'][$symbol] = ['state' => $record['event'] === 'paper_paused' ? 'paused' : 'running',
@@ -56,7 +57,16 @@ final class Worker
                 $status['events'] = array_slice($status['events'], -64);
                 $publish();
             };
-            Live::run($store, $status['run_id'], $server, 0, $emit, $feedFactory, $keepRunning);
+            $requests = static function () use ($directory): array {
+                $due = [];
+                foreach (['refresh','wallet'] as $reason) {
+                    $path = $directory.'/check-'.$reason;
+                    clearstatcache(true, $path);
+                    if (is_file($path) && @unlink($path)) { $due[] = $reason; }
+                }
+                return $due;
+            };
+            Live::run($store, $status['run_id'], $server, 0, $emit, $feedFactory, $keepRunning, $requests);
             return $stop();
         } catch (\Throwable $error) {
             $status['state'] = 'failed'; $status['error'] = EventRecord::safeText($error->getMessage());

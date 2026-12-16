@@ -50,6 +50,11 @@ final class M5DispatchFixtureOwner
     public bool $throwDispatch = false;
     public bool $throwPending = false;
     public array $symbols = ['ATOM/USD'];
+    public array $observations = [];
+    public function scheduleObservation(array $market, string $period, int $nextEvaluationMs): void
+    {
+        $this->observations[$market['id']] = [$period, $nextEvaluationMs];
+    }
     public array $readiness = [];
     public array $dispatched = [];
     public array $invalidated = [];
@@ -171,7 +176,10 @@ $f->api->respond($f->detail()); $f->tick(20001);
 dispatchCheck(count($f->runtime->opportunities()) === 1, 'M2-only signal validation remains available');
 
 $owner = new M5DispatchFixtureOwner();
-$f = new M5DispatchFixture($owner); $f->ready(); $id = $f->activate(); $f->tick(20000);
+$f = new M5DispatchFixture($owner); $f->ready(); $id = $f->activate(); $f->tick(16000);
+dispatchCheck($owner->observations[$id] === ['1m', M5DispatchFixture::BASE+20000] && $owner->dispatched === [],
+    'the observation timetable is available before the slot and never claims it');
+$f->tick(20000);
 $context = $owner->dispatched[0];
 dispatchCheck(count($owner->dispatched) === 1 && $f->api->marketRequests() === [], 'one claimed slot has one execution owner and no M2 signal request');
 dispatchCheck($context['market']['id'] === $id && $context['market']['account_id'] === $f->account

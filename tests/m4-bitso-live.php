@@ -63,8 +63,7 @@ try {
             }
             public function close():void{}
         };
-        // Six seconds can leave both modes at five polls on a busy runner.
-        // Observe several complete cycles under the same latency and duration.
+        // Allow startup plus one post-evaluation check on each market.
         $report=Live::run($store,$run,$server,12,static function(array $e):void {},static fn()=> $feed);
         $results[$run]=[$report,$feed->calls,$store->replay($run,$run.'-replay')['matched']];
     }
@@ -74,8 +73,8 @@ try {
         'Both modes preserve book-history completeness in a healthy fixture');
     verifyLive($normalReplay && $priorityReplay,
         'Both modes preserve deterministic ledger replay');
-    verifyLive($priorityCalls['XRP/USD']['book']>$normalCalls['XRP/USD']['book'],
-        'Priority mode increases XRP/USD book observations under equal synthetic latency');
+    verifyLive($priorityCalls['XRP/USD']['book']===2 && $normalCalls['XRP/USD']['book']===2,
+        'Priority mode cannot create extra checks outside the schedule');
     verifyLive($priorityCalls['SOL/USD']['book']>0 && $priorityCalls['XRP/MXN']['book']>0,
         'Both slower markets continue receiving book and trade observations');
     verifyLive($normal['live_orders_submitted']===0 && $priority['live_orders_submitted']===0,

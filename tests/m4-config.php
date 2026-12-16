@@ -102,6 +102,14 @@ try {
     check(poll($runtime, fn() => $runtime->status()['state'] === 'running'), 'Daemon supervisor starts a live paper worker');
     check(count($store->run('trial-01')['state']['fills']) === 1, 'Worker performs inference and commits a paper fill through the real pipeline');
     check(in_array('paper_resumed', $events, true) && in_array('paper_evaluated', $events, true), 'Paper lifecycle and decisions reach the daemon event sink');
+    $runtime->requestCheck('wallet','ndax');
+    $runtime->requestCheck('refresh');
+    $reasons = static fn() => $runtime->status()['markets']['ATOM/USD']['reasons'] ?? [];
+    check(poll($runtime, fn() => in_array('refresh', $reasons(), true)) && !in_array('wallet', $reasons(), true),
+        'Manual refresh reaches the supervised child while unrelated wallet reviews do not');
+    $runtime->requestCheck('wallet','bitso');
+    check(poll($runtime, fn() => in_array('wallet', $reasons(), true)) && count(array_keys($events,'paper_evaluated',true))===1,
+        'Matching wallet reaches the paper worker without an early evaluation');
     $duplicate = new Runtime($config, $log, [PHP_BINARY, __FILE__, '--worker']);
     check(poll($duplicate, fn() => $duplicate->status()['state'] === 'failed'), 'A second worker reports the run lock failure');
     check(str_contains($duplicate->status()['error'] ?? '', 'already running'), 'Status exposes an actionable worker failure');

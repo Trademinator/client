@@ -19,6 +19,8 @@ Already running M6? Use a second terminal for setup. The daemon notices enrollme
 - **Sessions** remain open for monitoring when administrative access expires after 30 minutes. Ordinary tokens are scoped to the browser tab and expire after 24 hours without contact. Remembered tokens have a 30-day lifetime. Session tokens survive a daemon restart. The daemon stores only token digests. Use **Instance** to revoke another session after confirming your password. Sign out on a shared device.
 - **Activity** shows the newest 100 matches. Click an event name to inspect redacted JSON. Exchange, market and severity filters match exact values without regard to case. Event and search use substrings. Pause affects this view only. Resuming loads a fresh snapshot. The daemon and other browsers continue independently. Recent history is bounded to 1,024 scanned entries, 512 KiB of input and 192 KiB per Web response. Compressed archives are offline records.
 
+- **Refresh** on Activity or Instance requests a read-only [market check](M4-INSTALL.md#market-checks) across the instance. The daemon combines clicks within two seconds. Open a `paper_market_event` or `live_market_event` to see the reasons. Acknowledgement means the request was queued. Results arrive asynchronously. Automatic status updates and browser reloads do not request checks.
+
 ## Instances and languages
 
 Each data directory has a persistent UUIDv7, private setup and last successful automatic port. Existing configurations default to loopback and automatic selection from 8765–8864. A fixed port conflict emits a warning and leaves native control available. Changes to the listener require a restart. Example optional top-level fields follow.

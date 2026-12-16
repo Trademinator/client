@@ -69,6 +69,8 @@
             "@php tests/m3-cryptocom-snapshot.php",
             "@php tests/m3-kraken-history.php",
             "@php tests/m4.php",
+            "@php tests/m4-market-checks.php",
+            "@php tests/m4-fill-estimate.php",
             "@php tests/m4-config.php",
             "@php tests/m4-discovery.php",
             "@php tests/m4-server.php",
@@ -96,6 +98,8 @@
             "@php tests/m5-strategy-parity.php",
             "@php tests/m5-dispatch.php",
             "@php tests/m5-worker.php",
+            "@php tests/m5-observe.php",
+            "@php tests/m5-monitor-runtime.php",
             "@php tests/m5-supervision.php",
             "@php tests/m5-qualification.php",
             "@test:m6"
@@ -136,6 +140,8 @@
         ],
         "test:m4": [
             "@php tests/m4.php",
+            "@php tests/m4-market-checks.php",
+            "@php tests/m4-fill-estimate.php",
             "@php tests/m4-config.php",
             "@php tests/m4-discovery.php",
             "@php tests/m4-server.php",
@@ -170,12 +176,16 @@
             "@php tests/m5-strategy-parity.php",
             "@php tests/m5-dispatch.php",
             "@php tests/m5-worker.php",
+            "@php tests/m5-observe.php",
+            "@php tests/m5-monitor-runtime.php",
             "@php tests/m5-supervision.php",
             "@php tests/m5-qualification.php"
         ],
         "test:m5-worker": [
             "@php tests/m5-dispatch.php",
             "@php tests/m5-worker.php",
+            "@php tests/m5-observe.php",
+            "@php tests/m5-monitor-runtime.php",
             "@php tests/m5-supervision.php"
         ],
         "test:m5-strategy": [
@@ -187,6 +197,7 @@
         "test:m5-qualification": "@php tests/m5-qualification.php",
         "test:m6": [
             "@php tests/m6-auth.php",
+            "@php tests/m6-refresh.php",
             "@php tests/m6-activity.php",
             "@php tests/m6-instances.php",
             "@php tests/m6-language.php",

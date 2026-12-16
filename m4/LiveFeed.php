@@ -48,12 +48,21 @@ final class LiveFeed
     {
         return MarketRules::from($this->market($symbol), $this->rest->precisionMode, $this->rest->fees['trading'] ?? []);
     }
-    public function book(string $symbol): array
+    public function book(string $symbol, ?int $maxAgeMs=null): array
     {
         $this->lastBookWebsocketFailureClass=null;
         if($this->ws!==null && ($this->ws->has['watchOrderBook']??false)) {
             $this->lastTransport='websocket';
-            try { $book=self::bookArray(await(timeout($this->ws->watch_order_book($symbol,50),5)));$book['transport']='websocket';return $book; }
+            try {
+                $book=self::bookArray(await(timeout($this->ws->watch_order_book($symbol,50),5)));
+                // An idle WebSocket may return a buffered update from before the checkpoint.
+                if ($maxAgeMs!==null && is_int($book['timestamp']??null) && $book['timestamp']>=0
+                    && (int)floor(microtime(true)*1000)-$book['timestamp']>$maxAgeMs) {
+                    throw new RuntimeException('Buffered WebSocket book is stale.');
+                }
+                $book['transport']='websocket';
+                return $book;
+            }
             catch(\Throwable $error) {
                 // WebSocket fallback remains unchanged; preserve the exception type
                 // only if the subsequent REST attempt also fails.

@@ -87,7 +87,10 @@
         <div class="headline">
           <h1 data-i18n="activity">Activity</h1>
           <span id="stream-state" class="signal" role="status"></span>
-          <button type="button" id="toggle" class="btn btn-sm btn-primary"><svg aria-hidden="true"><use href="#pause"/></svg><span data-i18n="pause">Pause</span></button>
+          <div class="d-flex ms-auto flex-wrap gap-2">
+            <button type="button" id="market-refresh" class="btn btn-sm btn-outline-secondary" hidden><svg aria-hidden="true"><use href="#reset"/></svg><span data-i18n="refresh" aria-live="polite">Refresh</span></button>
+            <button type="button" id="toggle" class="btn btn-sm btn-primary"><svg aria-hidden="true"><use href="#pause"/></svg><span data-i18n="pause">Pause</span></button>
+          </div>
         </div>
         <div class="panel">
           <button type="button" id="filter-switch" aria-controls="filters" aria-expanded="false">
@@ -146,7 +149,7 @@
       <section id="instance" aria-labelledby="instance-tab" hidden>
         <div class="headline">
           <h1 data-i18n="instance">Instance</h1>
-          <button type="button" id="refresh" class="btn btn-sm btn-primary"><svg aria-hidden="true"><use href="#reset"/></svg><span data-i18n="refresh">Refresh</span></button>
+          <button type="button" id="refresh" class="btn btn-sm btn-primary"><svg aria-hidden="true"><use href="#reset"/></svg><span data-i18n="refresh" aria-live="polite">Refresh</span></button>
         </div>
         <div class="row g-3">
           <div class="col-lg-6">

@@ -120,6 +120,7 @@ async function translate(locale) {
     el('nav').setAttribute('aria-label', t('navigation'));
     el('nav-toggle').setAttribute('aria-label', t('toggle_navigation'));
     el('language').disabled = false;
+    el('market-refresh').hidden = data.market_refresh !== true;
     el('setup').hidden = data.configured;
     el('hint').hidden = el('login').hidden = !data.configured;
     el('otp').hidden = !data.totp;
@@ -279,7 +280,28 @@ function showInstance(show) {
 }
 el('activity-tab').onclick = () => showInstance(false);
 el('instance-tab').onclick = () => showInstance(true);
-el('refresh').onclick = () => refresh().catch(report);
+// Only an explicit button press requests a market check. The worker reports results through Activity.
+async function manualRefresh(event) {
+    const button = event.currentTarget;
+    if (!active || button.disabled) return;
+    button.disabled = true;
+    displayError('error');
+    try {
+        const tasks = [];
+        if (button.id === 'refresh') tasks.push(refresh());
+        if (hello.market_refresh) tasks.push(rpc('market.refresh'));
+        await Promise.all(tasks);
+        if (active && hello.market_refresh) {
+            button.querySelector('span').textContent = t('refresh_requested');
+            await new Promise(resolve => setTimeout(resolve, 2000));
+        }
+    } catch (error) { report(error); }
+    finally {
+        button.querySelector('span').textContent = t('refresh');
+        button.disabled = false;
+    }
+}
+el('refresh').onclick = el('market-refresh').onclick = manualRefresh;
 
 async function updateStatus() {
     const result = await rpc('status');
