@@ -173,6 +173,8 @@ try {
         foreach(['out','err'] as $key){if(is_resource($worker[$key])){fclose($worker[$key]);}}
         if(is_resource($worker['process'])){proc_close($worker['process']);}
     }
+    unset($fixtureDb, $db, $store);
+    gc_collect_cycles();
     if(is_dir($directory)) {
         $files=new RecursiveIteratorIterator(new RecursiveDirectoryIterator($directory,FilesystemIterator::SKIP_DOTS),RecursiveIteratorIterator::CHILD_FIRST);
         foreach($files as $file){if($file->isDir()&&!$file->isLink()){rmdir($file->getPathname());}else{unlink($file->getPathname());}}

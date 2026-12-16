@@ -108,7 +108,8 @@ foreach (['/app.css'=>'text/css', '/trademinator-logo.webp'=>'image/webp',
     $s = client($server);
     $expected = file_get_contents(dirname(__DIR__).'/m6/web'.$path);
     if ($path === '/app.css') { $expected = file_get_contents(dirname(__DIR__).'/m6/web/branding.css')."\n".$expected; }
-    $response = exchangeBytes($server, $s, "GET $path HTTP/1.1\r\nHost: $host\r\n\r\n", strlen($expected));
+    // Header bytes must not count toward the expected body. HTTP assets close after the last byte.
+    $response = exchangeBytes($server, $s, "GET $path HTTP/1.1\r\nHost: $host\r\n\r\n", PHP_INT_MAX);
     check(str_contains($response, "Content-Type: $mime") && str_ends_with($response, $expected), 'complete bundled asset '.$path);
     fclose($s);
 }
