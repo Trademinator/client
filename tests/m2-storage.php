@@ -182,7 +182,8 @@ try {
     unset($backup, $ledger, $db);
     gc_collect_cycles();
     $result = Backup::restoreLatest($root, true);
-    $assert($result['source'] === $manual['path'], 'Recovery selected the wrong snapshot.');
+    $assert(is_file($result['source']) && realpath($result['source']) === realpath($manual['path']),
+        'Recovery selected the wrong snapshot.');
     $db = new Database($root . '/client.sqlite');
     $row = $db->pdo()->query('SELECT state,subscription_id,checks_per_candle FROM markets')->fetch();
     $assert($row === ['state' => 'STOPPING', 'subscription_id' => null, 'checks_per_candle' => null], 'Backup recovery failed to retain monitoring for an open order.');
