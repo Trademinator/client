@@ -5,7 +5,8 @@ require_once dirname(__DIR__).'/vendor/autoload.php';
 require_once dirname(__DIR__).'/m1/bootstrap.php';
 
 use Ratchet\RFC6455\Messaging\Frame;
-use Trademinator\Client\M6\Listener;
+use Trademinator\Client\M6\{ExclusiveTcpServer, Listener};
+use React\EventLoop\StreamSelectLoop;
 
 $checks = 0;
 function check(bool $ok, string $label): void
@@ -50,6 +51,39 @@ function exchangeBytes(Listener $listener, $s, string $request, int $min = 1): s
 function frame(string $text, bool $final = true, int $op = Frame::OP_TEXT): string
 {
     return (new Frame($text, $final, $op))->maskPayload()->getContents();
+}
+
+if (extension_loaded('sockets')) {
+    $loop = new StreamSelectLoop();
+    $native = new ExclusiveTcpServer('127.0.0.1', 0, $loop);
+    $address = $native->getAddress();
+    $port = (int)parse_url($address, PHP_URL_PORT);
+    check($port > 0, 'Native listener reports the actual ephemeral port');
+    $native->pause();
+    try {
+        $other = new ExclusiveTcpServer('127.0.0.1', $port, $loop);
+        $other->close();
+        $busy = false;
+    } catch (RuntimeException $error) {
+        $busy = in_array($error->getCode(), [48,98,10048], true);
+    }
+    check($busy, 'Pausing accepts keeps the TCP reservation');
+    $native->resume();
+    $native->resume();
+    $accepted = 0;
+    $native->on('connection', static function ($conn) use (&$accepted): void {
+        ++$accepted;
+        $conn->end('ok');
+    });
+    $socket = stream_socket_client($address, $errno, $why, 1);
+    stream_set_timeout($socket, 1);
+    $loop->addTimer(0.1, $loop->stop(...));
+    $loop->run();
+    check($accepted === 1 && fread($socket, 2) === 'ok', 'Native listener passes an accepted TCP stream to React once');
+    fclose($socket);
+    $native->close();
+    $native->close();
+    check($native->getAddress() === null, 'Closing the native listener releases its stream');
 }
 
 $requests = [];

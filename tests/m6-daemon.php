@@ -86,6 +86,11 @@ try {
     $token = rpc($ws,'auth.login',compact('password'))['data']['token'];
     $other = launch($b,['web_ui'=>['port'=>$instance['port']]]);
     check($other['web_ui']['state'] === 'unavailable' && !$other['trading_enabled'], 'Fixed conflict isolates listener failure');
+    check($other['web_ui']['instance'] === [] && $other['mode'] === 'local_core',
+        'Fixed conflict leaves local control available with no published Web UI');
+    $probe = connectWeb($instance['port']);
+    check(rpc($probe,'hello')['data']['instance'] === $instance, 'The original instance still serves new connections');
+    fclose($probe);
     stopFixture($b);
     $other = launch($b,$config)['web_ui']['instance'];
     check($other['id'] !== $instance['id'] && $other['port'] !== $instance['port'],'Distinct instances');
