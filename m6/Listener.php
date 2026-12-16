@@ -17,6 +17,9 @@ final class Listener
         '/app.css' => 'text/css',
         '/bootstrap.min.css' => 'text/css',
         '/trademinator-icon.webp' => 'image/webp',
+        '/trademinator-logo.webp' => 'image/webp',
+        '/instrument-sans-latin-wght-normal.woff2' => 'font/woff2',
+        '/instrument-sans-latin-ext-wght-normal.woff2' => 'font/woff2',
     ];
 
     private readonly StreamSelectLoop $loop;
@@ -188,11 +191,14 @@ final class Listener
             return;
         }
         $asset = file_get_contents(__DIR__.'/web'.$path);
+        // Couple the font and full-logo declarations to the listener that can serve them.
+        // An already running, older daemon can still load the rest of the skin on refresh.
+        if ($path === '/app.css') { $asset = file_get_contents(__DIR__.'/web/branding.css')."\n".$asset; }
         $charset = str_starts_with(self::ASSETS[$path], 'text/') ? '; charset=utf-8' : '';
         $socketOrigin = ($this->secure ? 'wss://' : 'ws://').$host;
         $conn->end("HTTP/1.1 200 OK\r\nConnection: close\r\nCache-Control: no-store\r\n"
             ."Content-Type: ".self::ASSETS[$path].$charset."\r\n"
-            ."Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+            ."Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; "
             ."connect-src ".$socketOrigin."; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\n"
             ."Cross-Origin-Resource-Policy: same-origin\r\nX-Frame-Options: DENY\r\n"
             ."X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n"
