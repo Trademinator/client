@@ -251,4 +251,9 @@ try {
 
     echo json_encode(['suite'=>'m5-financial-handoff','status'=>'passed','checks'=>$checks,
         'network_requests'=>0,'exchange_orders_submitted'=>0,'exchange_orders_cancelled'=>0],JSON_UNESCAPED_SLASHES).PHP_EOL;
-} finally { Backup::removeTree($directory); }
+} finally {
+    // Windows requires both ledger handles and the fixture's journal to close before cleanup.
+    unset($f,$lease,$released,$disk,$secondHandle);
+    gc_collect_cycles();
+    Backup::removeTree($directory);
+}

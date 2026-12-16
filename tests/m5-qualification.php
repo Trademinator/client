@@ -178,4 +178,9 @@ try {
     qcheck(!str_contains(json_encode($store->record($market)),'fixture-secret'),'private record contains no credential value');
     echo json_encode(['suite'=>'m5-qualification','status'=>'passed','checks'=>$checks,'network_requests'=>0,
         'exchange_orders_submitted'=>0,'exchange_orders_cancelled'=>0],JSON_THROW_ON_ERROR).PHP_EOL;
-} finally { putenv('M5216_FAKE_KEY');putenv('M5216_FAKE_SECRET');Backup::removeTree($root); }
+} finally {
+    putenv('M5216_FAKE_KEY');putenv('M5216_FAKE_SECRET');
+    unset($factory,$venue,$acct,$trial,$journal);
+    gc_collect_cycles();
+    Backup::removeTree($root);
+}

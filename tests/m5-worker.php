@@ -154,6 +154,8 @@ try {
  workerCheck($result['reason']==='financial_preparation_busy'&&$f->venue->log===[],'concurrent M3 ownership defers before any venue request');
  echo json_encode(['suite'=>'m5-worker','status'=>'passed','checks'=>$checks,'network_requests'=>0,'exchange_orders_submitted'=>0,'exchange_orders_cancelled'=>0],JSON_THROW_ON_ERROR).PHP_EOL;
 } finally {
+ unset($f,$financial,$lease);
+ gc_collect_cycles();
  $iterator=new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root,FilesystemIterator::SKIP_DOTS),RecursiveIteratorIterator::CHILD_FIRST);
  foreach($iterator as $entry){if($entry->isDir()){rmdir($entry->getPathname());}else{unlink($entry->getPathname());}}rmdir($root);
 }

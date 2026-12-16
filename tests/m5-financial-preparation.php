@@ -156,7 +156,9 @@ try {
     preparationCheck($source===$ledger->accountSnapshot($account,true),'invalid service scope cannot write to the source financial state');
 } finally {
     $preparation?->close();$copy?->close();
-    unset($db,$ledger);Backup::removeTree($root);
+    unset($run,$db,$ledger);
+    gc_collect_cycles();
+    Backup::removeTree($root);
 }
 echo json_encode(['suite'=>'m5-financial-preparation','status'=>'passed','checks'=>$checks,'network_requests'=>0,
     'exchange_orders_submitted'=>0,'exchange_orders_cancelled'=>0],JSON_THROW_ON_ERROR).PHP_EOL;

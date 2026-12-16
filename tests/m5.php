@@ -336,7 +336,7 @@ try {
             'password_file'=>$root.'/nonexistent-personal-password'];
         $ndaxSettings=\Trademinator\Client\M3\Settings::validate(['accounts'=>[$ndaxAccount]],$root);
         $ndaxAccount=$ndaxSettings['accounts'][0];
-        ok($ndaxAccount['login_file']===$ndaxLogin,'NDAX login file is accepted and resolved relative to config');
+        ok($ndaxAccount['login_file']===\Trademinator\Client\M1\Paths::absolute($ndaxLogin),'NDAX login file is accepted and resolved relative to config');
         $credentialOptions=\Trademinator\Client\M3\Settings::ccxtCredentials('ndax',$ndaxAccount);
         ok($credentialOptions['login']===$ndaxEnv['M5_NDAX_LOGIN']&&$credentialOptions['uid']===$ndaxEnv['M5_NDAX_UID']
             &&!isset($credentialOptions['password'])&&$credentialOptions['requiredCredentials']===['password'=>false],
@@ -899,6 +899,6 @@ try {
     }
     echo json_encode(['milestone'=>'M5.2','status'=>'passed','checks'=>$checks,'network_requests'=>0,'exchange_orders_submitted'=>0,'exchange_orders_cancelled'=>0],JSON_THROW_ON_ERROR).PHP_EOL;
 } finally {
-    unset($bridge,$math,$db,$ledger,$journal,$reopened,$restored,$service,$off,$notQualified,$blockedExec,$blockedJournal);
+    unset($nested,$partialBridge,$bridge,$math,$db,$ledger,$journal,$reopened,$restored,$service,$off,$notQualified,$blockedExec,$blockedJournal);
     gc_collect_cycles();Backup::removeTree($root);
 }
