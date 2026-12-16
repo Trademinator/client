@@ -59,7 +59,9 @@ final class Listener
         $this->inbox = new \SplQueue();
         $this->loop = new StreamSelectLoop();
         $host = str_contains($bind, ':') ? '['.$bind.']' : $bind;
-        $socket = new SocketServer($host.':'.$port, [], $this->loop);
+        $socket = PHP_OS_FAMILY === 'Windows'
+            ? new ExclusiveTcpServer($bind, $port, $this->loop)
+            : new SocketServer($host.':'.$port, [], $this->loop);
         $this->port = (int)parse_url($socket->getAddress(), PHP_URL_PORT);
         // Count pending TLS handshakes and slow HTTP clients in the same socket budget.
         $this->server = new LimitingServer($socket, $socketBudget, true);

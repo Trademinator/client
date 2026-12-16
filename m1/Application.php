@@ -239,7 +239,8 @@ final class Application
         self::output(['milestone'=>'M6','web_ui'=>[
             'listener'=>is_file(dirname(__DIR__).'/vendor/ratchet/rfc6455/src/Messaging/MessageBuffer.php')
                 && is_file(dirname(__DIR__).'/vendor/react/socket/src/SocketServer.php')
-                && is_file(dirname(__DIR__).'/m6/web/index.html'),
+                && is_file(dirname(__DIR__).'/m6/web/index.html')
+                && (PHP_OS_FAMILY !== 'Windows' || extension_loaded('sockets')),
             'argon2id'=>defined('PASSWORD_ARGON2ID'), 'totp'=>extension_loaded('sodium'),
             'lan_discovery'=>extension_loaded('sockets'),
         ],'status'=>$ready?'ready':'missing_requirements','php'=>PHP_VERSION,'platform'=>PHP_OS_FAMILY,

@@ -23,6 +23,8 @@ Already running M6? Use a second terminal for setup. The daemon notices enrollme
 
 ## Instances and languages
 
+On Windows the Web UI requires PHP's sockets extension to reserve its TCP address exclusively. Enable `extension=sockets` in the CLI `php.ini` and check `web_ui.listener` with `php bin/client.php doctor`. If sockets are unavailable, the daemon keeps local control available and reports the Web UI as unavailable.
+
 Each data directory has a persistent UUIDv7, private setup and last successful automatic port. Existing configurations default to loopback and automatic selection from 8765–8864. A fixed port conflict emits a warning and leaves native control available. Changes to the listener require a restart. Example optional top-level fields follow.
 
 ```json
