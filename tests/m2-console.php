@@ -140,7 +140,7 @@ try {
     $broken = new Daemon(new Config(['data_dir'=>$dir]), static function() use ($secret): void { throw new RuntimeException('Fixture '.$secret); }, null, null,
         static function(array $event) use (&$lifecycle): void { $lifecycle[]=$event; });
     check($broken->run() === 1, 'Initialization error still exits unsuccessfully with an event sink.');
-    check(array_column($lifecycle,'event') === ['daemon_starting','daemon_failed','daemon_stopped'], 'Initialization failure emits a complete event lifecycle.');
+    check(array_column($lifecycle,'event') === ['daemon_starting','daemon_failed','daemon_stopping','daemon_stopped'], 'Initialization failure emits a complete event lifecycle.');
     check(!str_contains(json_encode($lifecycle),$secret) && !str_contains((string)$broken->status()['last_error'],$secret), 'Lifecycle errors and crash status redact registered credentials.');
 
     // An undrained subprocess pipe used to freeze foreground daemons. The sink

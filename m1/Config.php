@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Trademinator\Client\M1;
 
 use InvalidArgumentException;
+use Trademinator\Client\M6\{Registry, Settings};
 
 /** Fully validated immutable candidate; reload swaps it only after validation. */
 final class Config
@@ -15,6 +16,10 @@ final class Config
     public readonly int $tickMs;
     public readonly int $logMaxBytes;
     public readonly int $logKeep;
+    public readonly bool $legacyRotation;
+    public readonly array $webUi;
+    public readonly array $logging;
+    public readonly array $commandAliases;
     public readonly string $logLevel;
     public readonly string $serverUrl;
     public readonly string $serverApiKeyEnv;
@@ -33,9 +38,14 @@ final class Config
     {
         $allowed = ['data_dir', 'tick_ms', 'log_max_bytes', 'log_keep', 'log_level',
             'server_url', 'server_api_key_env', 'server_api_key_file', 'checks_per_candle',
-            'server_timeout_ms', 'server_catalog_interval_ms', 'server_risk_interval_ms', 'server_min_request_interval_ms', 'exchange', 'paper_trading', 'live_execution'];
+            'server_timeout_ms', 'server_catalog_interval_ms', 'server_risk_interval_ms', 'server_min_request_interval_ms', 'exchange', 'paper_trading', 'live_execution',
+            'web_ui', 'logging', 'command_aliases'];
         $unknown = array_diff(array_keys($values), $allowed);
         if ($unknown !== []) { throw new InvalidArgumentException('Unknown configuration field(s): '.implode(', ', $unknown)); }
+        $this->webUi = Settings::web(array_key_exists('web_ui', $values) ? $values['web_ui'] : [], $baseDir);
+        $this->logging = Settings::logging(array_key_exists('logging', $values) ? $values['logging'] : []);
+        $this->commandAliases = Registry::aliases(array_key_exists('command_aliases', $values) ? $values['command_aliases'] : []);
+        $this->legacyRotation = array_key_exists('log_keep', $values);
         $path = $dataDirOverride ?? (array_key_exists('data_dir', $values) ? $values['data_dir'] : Paths::defaultDataDir());
         if (!is_string($path)) { throw new InvalidArgumentException('data_dir must be a local path string.'); }
         $this->dataDir = Paths::absolute($path, $baseDir);
@@ -54,7 +64,7 @@ final class Config
         $this->liveExecution = \Trademinator\Client\M5\Settings::validate($values['live_execution'] ?? null);
         foreach ([
             'tick_ms' => ['tickMs', 250, 50, 10000],
-            'log_max_bytes' => ['logMaxBytes', 5242880, 4096, 1073741824],
+            'log_max_bytes' => ['logMaxBytes', 104857600, 4096, 1073741824],
             'log_keep' => ['logKeep', 5, 1, 100],
             'checks_per_candle' => ['checksPerCandle', 3, 1, 59],
             'server_timeout_ms' => ['serverTimeoutMs', 10000, 100, 60000],
@@ -67,7 +77,7 @@ final class Config
             $this->$property = $value;
         }
         $level = array_key_exists('log_level', $values) ? $values['log_level'] : 'info';
-        if (!is_string($level) || !in_array($level, ['debug', 'info', 'warning', 'error'], true)) { throw new InvalidArgumentException('Invalid log_level.'); }
+        if (!is_string($level) || !isset(EventRecord::LEVELS[$level])) { throw new InvalidArgumentException('Invalid log_level.'); }
         $this->logLevel = $level;
         $url = $values['server_url'] ?? ((isset($values['server_api_key_env']) || isset($values['server_api_key_file']) || $this->paperTrading['enabled'] || $this->liveExecution['enabled']) ? 'https://server.trademinator.com' : '');
         if (!is_string($url) || strlen($url) > 2048) { throw new InvalidArgumentException('server_url must be an HTTPS origin.'); }
@@ -113,6 +123,9 @@ final class Config
         if (\Trademinator\Client\M4\PaperConfig::fingerprint($candidate->paperTrading) !== \Trademinator\Client\M4\PaperConfig::fingerprint($this->paperTrading)) {
             throw new InvalidArgumentException('Changing paper_trading requires stop and restart. Use a new run_id when changing simulation settings.');
         }
+        if ($candidate->webUi !== $this->webUi) {
+            throw new InvalidArgumentException('Changing web_ui requires a restart.');
+        }
         if ($this->paperTrading['enabled']) {
             foreach (['serverUrl', 'serverApiKeyEnv', 'serverApiKeyFile', 'serverTimeoutMs'] as $property) {
                 if ($candidate->$property !== $this->$property) { throw new InvalidArgumentException('Changing the paper Server connection requires stop and restart.'); }
@@ -124,7 +137,9 @@ final class Config
     public function toArray(): array
     {
         return ['data_dir' => $this->dataDir, 'tick_ms' => $this->tickMs,
-            'log_max_bytes' => $this->logMaxBytes, 'log_keep' => $this->logKeep, 'log_level' => $this->logLevel,
+            'log_max_bytes' => $this->logMaxBytes, ...($this->legacyRotation ? ['log_keep' => $this->logKeep] : []),
+            'log_level' => $this->logLevel, 'web_ui' => $this->webUi,
+            'logging' => $this->logging, 'command_aliases' => $this->commandAliases,
             'server_url' => $this->serverUrl, 'server_api_key_env' => $this->serverApiKeyEnv,
             'server_api_key_file' => $this->serverApiKeyFile, 'checks_per_candle' => $this->checksPerCandle,
             'server_timeout_ms' => $this->serverTimeoutMs, 'server_catalog_interval_ms' => $this->serverCatalogIntervalMs,

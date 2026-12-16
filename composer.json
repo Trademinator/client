@@ -14,6 +14,8 @@
         "ext-openssl": "*",
         "ext-pdo_sqlite": "*",
         "ccxt/ccxt": "^4.5",
+        "guzzlehttp/psr7": "^2.7",
+        "ratchet/rfc6455": "^0.4.1",
         "react/async": "^4.3",
         "react/http": "^1.11",
         "react/promise-timer": "^1.11",
@@ -29,7 +31,8 @@
             "Trademinator\\Client\\M2\\": "m2/",
             "Trademinator\\Client\\M3\\": "m3/",
             "Trademinator\\Client\\M4\\": "m4/",
-            "Trademinator\\Client\\M5\\": "m5/"
+            "Trademinator\\Client\\M5\\": "m5/",
+            "Trademinator\\Client\\M6\\": "m6/"
         },
         "files": [
             "compat/typephp-polyfills.php"
@@ -94,7 +97,8 @@
             "@php tests/m5-dispatch.php",
             "@php tests/m5-worker.php",
             "@php tests/m5-supervision.php",
-            "@php tests/m5-qualification.php"
+            "@php tests/m5-qualification.php",
+            "@test:m6"
         ],
         "lint": "@php tools/lint.php",
         "doctor": "@php bin/client.php doctor",
@@ -180,7 +184,17 @@
             "@php tests/m5-strategy-provider.php",
             "@php tests/m5-strategy-parity.php"
         ],
-        "test:m5-qualification": "@php tests/m5-qualification.php"
+        "test:m5-qualification": "@php tests/m5-qualification.php",
+        "test:m6": [
+            "@php tests/m6-auth.php",
+            "@php tests/m6-activity.php",
+            "@php tests/m6-instances.php",
+            "@php tests/m6-language.php",
+            "@php tests/m6-listener.php",
+            "@php tests/m6-logs.php",
+            "@php tests/m6-protocol.php",
+            "@php tests/m6-daemon.php"
+        ]
     },
     "config": {
         "sort-packages": true,

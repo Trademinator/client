@@ -18,6 +18,7 @@ use function React\Async\await;
 final class Runtime
 {
     private array $clients = [];
+    private array $accountExchanges = [];
     private array $states = [];
     private array $tasks = [];
     private array $syncs = [];
@@ -50,6 +51,7 @@ final class Runtime
         foreach ($settings['accounts'] as $account) {
             $id = $account['account_id'];
             $row = $this->accounting->rows('SELECT exchange FROM exchange_accounts WHERE id=?', [$id])[0] ?? throw new RuntimeException('Configured exchange account does not exist.');
+            $this->accountExchanges[$id] = $row['exchange'];
             $this->states[$id] = ['state' => 'RECONCILING','rest_ok' => false,'ws' => [],'due' => 0,'failures' => 0,'at_ms' => null,'warning' => 'startup_reconciliation','balances' => [],'quotes' => [],'discrepancies' => [],'last_event_ms' => null,'event_sequence' => 0,'cursor_ms' => null];
             $this->generation[$id] = 0;
             try {
@@ -550,6 +552,10 @@ final class Runtime
     private function emit(string $level, string $event, array $context, string $message): void
     {
         if ($this->sink !== null) {
+            $accountId = $context['account_id'] ?? null;
+            if (is_string($accountId) && isset($this->accountExchanges[$accountId])) {
+                $context['exchange'] ??= $this->accountExchanges[$accountId];
+            }
             ($this->sink)($level, $event, $context, $message);
         }
     }

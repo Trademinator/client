@@ -5,7 +5,8 @@ declare(strict_types=1);
 // Exercise the real CLI boundary, including stdout/stderr separation. Every
 // invocation uses an isolated local-core configuration and cannot contact Server.
 $root = dirname(__DIR__);
-$dir = sys_get_temp_dir().'/tm2-console-cli-'.bin2hex(random_bytes(6));
+// Darwin has a long per-user TMPDIR and a short Unix domain socket path limit.
+$dir = sys_get_temp_dir().'/tm2-'.bin2hex(random_bytes(6));
 $count = 0;
 $skips = [];
 
@@ -101,7 +102,7 @@ try {
     }
 
     $result = cli(['version']);
-    check($result['code'] === 0 && $result['err'] === '' && jsonDocument($result['out']) === ['milestone' => 'M3', 'version' => '3.0.0-rc1'], 'Version remains a plain JSON command with the new release number.');
+    check($result['code'] === 0 && $result['err'] === '' && jsonDocument($result['out']) === ['milestone' => 'M6', 'version' => '6.0.7'], 'Version remains a plain JSON command with the new release number.');
     $result = cli(['doctor']);
     $doctor = jsonDocument($result['out']);
     check($result['code'] === 0 && $result['err'] === '' && $doctor['status'] === 'ready', 'Doctor reports this fully provisioned test environment ready.');
@@ -142,7 +143,7 @@ try {
         && (str_contains($failure, 'Operation not permitted') || str_contains($failure, 'Permission denied'))) {
         $skips[] = ['check' => 'native_daemon_lifecycle', 'reason' => $failure];
     } else {
-        check($result['code'] === 0 && $failures === [], 'Local-core daemon completes a timed run successfully.');
+        check($result['code'] === 0 && $failures === [], 'Local-core daemon completes a timed run successfully. '.$failure);
         check(in_array('daemon_started', $names, true) && in_array('server_disabled', $names, true), 'Timed run reports startup and deliberately disabled Server integration.');
         check(array_slice($names, -2) === ['daemon_stopping', 'daemon_stopped'], 'Timed run emits its normal shutdown lifecycle.');
     }

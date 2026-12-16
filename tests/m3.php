@@ -51,7 +51,7 @@ try {
  $r->apply($account,$two,$a);
  $uncertain=$r->uncertain(['account_id'=>$account,'market_id'=>$market,'client_order_id'=>'client-1','side'=>'BUY','quantity'=>'1','price'=>'10']);
  check($ledger->openOrdersCount($account,$market)===1,'uncertain submission blocks affected market');
- unset($r,$ledger,$math,$db);$db=new Database($root.'/client.sqlite');$ledger=new Ledger($db);$r=new Reconciler($db);$math=new Accounting($db);
+ unset($transfer,$r,$ledger,$math,$db);$db=new Database($root.'/client.sqlite');$ledger=new Ledger($db);$r=new Reconciler($db);$math=new Accounting($db);
  check($ledger->openOrdersCount($account,$market)===1,'uncertain submission survives restart');
  $r->apply($account,$two,$a);check($ledger->openOrdersCount($account,$market)===1,'absence from exchange history cannot resolve uncertainty');
  $b3=fill('t3','b3','BUY','1','10',$t+5000);$o3=order($b3);$o3['client_order_id']='client-1';$three=batch([$b1,$b2,$b3],[$w],['USD'=>'830','ATOM'=>'11'],$t+6000,[order($b1),order($b2),$o3]);
@@ -101,4 +101,9 @@ try {
  $large=batch($events,[],['USD'=>'105000'],$t+20000);$start=microtime(true);$r->apply($big,$large,config($big));$rev=$db->revision($big);$r->apply($big,$large,config($big));
  check($db->revision($big)===$rev&&$ledger->marketState($bm)['holdings']==='0','10,000 financial events reconcile and replay without duplicates');
  echo json_encode(['milestone'=>'M3','status'=>'passed','checks'=>$checks,'events'=>10000,'event_seconds'=>round(microtime(true)-$start,3),'peak_memory_bytes'=>memory_get_peak_usage(true),'network_requests'=>0,'exchange_orders_submitted'=>0],JSON_PRETTY_PRINT)."\n";
-}finally{unset($h,$r,$ledger,$math,$db);gc_collect_cycles();Backup::removeTree($root);}
+} finally {
+    // Windows keeps the SQLite files locked while any fixture retains the connection.
+    unset($lh,$transfer,$h,$r,$ledger,$math,$db);
+    gc_collect_cycles();
+    Backup::removeTree($root);
+}

@@ -55,7 +55,7 @@ function removeTree(string $path): void {
 }
 
 try {
-    check($config->tickMs === 100 && $config->dataDir === $temporary.'/state', 'configuration reads and resolves');
+    check($config->tickMs === 100 && $config->dataDir === Paths::absolute($temporary.'/state'), 'configuration reads and resolves');
     check(rejects(fn() => new Config(['tick_ms' => '100'])), 'configuration rejects wrong types');
     check(rejects(fn() => new Config(['tick_ms' => null])), 'configuration rejects explicit null');
     check(rejects(fn() => new Config(['data_dir' => PHP_OS_FAMILY === 'Windows' ? 'C:/' : '/'])), 'filesystem roots cannot be state directories');

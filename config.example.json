@@ -1,4 +1,11 @@
 {
+    "web_ui": {
+        "enabled": true,
+        "bind": "127.0.0.1",
+        "port": "auto",
+        "advertise": false,
+        "locale": "en"
+    },
     "server_api_key_env": "TRADEMINATOR_API_KEY",
     "exchange": {
         "accounts": [

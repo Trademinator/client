@@ -63,7 +63,9 @@ try {
             }
             public function close():void{}
         };
-        $report=Live::run($store,$run,$server,6,static function(array $e):void {},static fn()=> $feed);
+        // Six seconds can leave both modes at five polls on a busy runner.
+        // Observe several complete cycles under the same latency and duration.
+        $report=Live::run($store,$run,$server,12,static function(array $e):void {},static fn()=> $feed);
         $results[$run]=[$report,$feed->calls,$store->replay($run,$run.'-replay')['matched']];
     }
     [$normal,$normalCalls,$normalReplay]=$results['baseline'];

@@ -56,7 +56,12 @@ final class Runtime
             foreach ($snapshot['events'] ?? [] as $event) {
                 if ($event['sequence'] <= $this->lastEvent) { continue; }
                 $this->lastEvent = $event['sequence']; $record = $event['record'];
-                ($this->log)($record['level'], $record['event'], ['paper_run_id' => $this->status['run_id'], ...$record['context']], $record['message'] ?? '');
+                ($this->log)($record['level'], $record['event'], [
+                    'paper_run_id' => $this->status['run_id'],
+                    'source_exchange' => $this->config->paperTrading['source_exchange'] ?? null,
+                    'execution_exchange' => $this->config->paperTrading['execution_exchange'] ?? null,
+                    ...$record['context'],
+                ], $record['message'] ?? '');
             }
         }
         $process = proc_get_status($this->process);

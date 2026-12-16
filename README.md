@@ -1,4 +1,12 @@
-# Trademinator Client — M4
+# Trademinator Client — M6 Foundation
+
+The [local Web UI](docs/M6-foundation.md) follows activity from the running
+Client, including filtered updates and redacted JSON details. Set the instance
+password with `php bin/client.php web-setup --config=config.local.json` and find
+its local URL with `php bin/client.php instances`. Web access does not authorize
+orders. Existing paper and exchange settings remain in effect.
+
+## Earlier milestones
 
 M3 adds read-only CCXT exchange connectivity, account reconciliation, manual
 activity accounting, deposit cost estimates, LIFO withdrawals and linked transfers.
