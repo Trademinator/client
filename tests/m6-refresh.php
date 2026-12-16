@@ -59,5 +59,7 @@ try {
     $web?->close();
     unset($call, $web);
     foreach ($old as $key => $value) { putenv($value === false ? $key : $key.'='.$value); }
+    // The WebSocket callbacks can retain Foundation and its auth.sqlite handle in a cycle.
+    gc_collect_cycles();
     Backup::removeTree($root);
 }

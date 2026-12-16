@@ -149,6 +149,8 @@ try {
 } finally {
     $runtime?->close(); $duplicate?->close(); $slow?->close();
     if ($previous === false) { putenv('TM4_UNIFIED_KEY'); } else { putenv('TM4_UNIFIED_KEY='.$previous); }
+    unset($store);
+    gc_collect_cycles();
     $files = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::CHILD_FIRST);
     foreach ($files as $file) { if ($file->isDir() && !$file->isLink()) { rmdir($file->getPathname()); } else { unlink($file->getPathname()); } }
     rmdir($dir);
