@@ -122,6 +122,9 @@ SQL);
     $q->execute([$checkpoint]);
     $refs = json_decode($q->fetchColumn(), true, 512, JSON_THROW_ON_ERROR);
     check(in_array($buy, $refs['order_ids'], true), 'SELL checkpoint includes its foreign-market acquisition source');
+    // A prepared statement holds its SQLite connection even after the fixture reopens the database.
+    $q->closeCursor();
+    unset($q);
 
     $thirdMarket = $ledger->registerMarket($account, 'ETH/USD', 'ETH', 'USD');
     rejects(fn () => $ledger->allocate(array_replace($input, ['allocation_key' => 'wrong-currency','inventory_market_id' => $thirdMarket])), 'allocation rejects a different inventory currency');
@@ -154,7 +157,8 @@ SQL);
     $db = new Database($root.'/client.sqlite');
     check(count((new Backup($db, $root))->list('pre-migration')) === 1, 'reopening the current schema does not repeat migration or create another backup');
 } finally {
-    unset($pdo, $db, $ledger, $restored, $restoredLedger);
+    unset($q, $pdo, $db, $ledger, $restored, $restoredLedger);
+    gc_collect_cycles();
     Backup::removeTree($root);
 }
 echo json_encode(['suite' => 'm3-schema5','status' => 'passed','checks' => $checks], JSON_PRETTY_PRINT).PHP_EOL;

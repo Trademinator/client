@@ -116,7 +116,7 @@ try {
     ok(D::cmp(D::add($result['orders'][0]['reserve_amount'],$result['orders'][1]['reserve_amount']),'100')<=0,'Main and Backup cannot overspend shared free funds');
     ok($journal->state($m)['exchange_ids']===['exchange-1','exchange-2'],'journal uses only exchange-issued identities');
     ok($service->evaluate($m,$now,$now+60000,$consult,$strategy)['status']==='duplicate_or_expired_slot','same slot cannot issue another signal or write');
-    ok($service->recover($m)['status']==='nothing_to_recover','normal accepted orders are not monitored or cancelled between evaluations');
+    ok($service->recover($m)['status']==='nothing_to_recover','recovery leaves accepted orders untouched between evaluations');
 
     $now+=60000;$venue->loseCancel=true;$venue->log=[];
     refuses(fn()=>$service->evaluate($m,$now,$now+60000,$consult,$strategy),'failed cancellation suspends the market');
@@ -336,7 +336,7 @@ try {
             'password_file'=>$root.'/nonexistent-personal-password'];
         $ndaxSettings=\Trademinator\Client\M3\Settings::validate(['accounts'=>[$ndaxAccount]],$root);
         $ndaxAccount=$ndaxSettings['accounts'][0];
-        ok($ndaxAccount['login_file']===$ndaxLogin,'NDAX login file is accepted and resolved relative to config');
+        ok($ndaxAccount['login_file']===\Trademinator\Client\M1\Paths::absolute($ndaxLogin),'NDAX login file is accepted and resolved relative to config');
         $credentialOptions=\Trademinator\Client\M3\Settings::ccxtCredentials('ndax',$ndaxAccount);
         ok($credentialOptions['login']===$ndaxEnv['M5_NDAX_LOGIN']&&$credentialOptions['uid']===$ndaxEnv['M5_NDAX_UID']
             &&!isset($credentialOptions['password'])&&$credentialOptions['requiredCredentials']===['password'=>false],
@@ -899,6 +899,6 @@ try {
     }
     echo json_encode(['milestone'=>'M5.2','status'=>'passed','checks'=>$checks,'network_requests'=>0,'exchange_orders_submitted'=>0,'exchange_orders_cancelled'=>0],JSON_THROW_ON_ERROR).PHP_EOL;
 } finally {
-    unset($bridge,$math,$db,$ledger,$journal,$reopened,$restored,$service,$off,$notQualified,$blockedExec,$blockedJournal);
+    unset($nested,$partialBridge,$bridge,$math,$db,$ledger,$journal,$reopened,$restored,$service,$off,$notQualified,$blockedExec,$blockedJournal);
     gc_collect_cycles();Backup::removeTree($root);
 }

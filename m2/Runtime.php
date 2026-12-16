@@ -100,6 +100,21 @@ final class Runtime
         if ($this->dispatcher !== null) { $this->contextWarning($nowMs); }
         // Advancing even while throttled drops expired windows without a catch-up burst.
         $due = $this->scheduler->due($nowMs);
+        // Share the next live timetable before request throttling. No slot is claimed here.
+        if ($this->dispatcher !== null && is_callable([$this->dispatcher, 'scheduleObservation'])
+            && $this->observedContextWarning === null && $this->configured !== []) {
+            foreach ($this->markets->all() as $market) {
+                $id = $market['id'];
+                if (!isset($this->configured[$id]) || $market['state'] !== 'ACTIVE') { continue; }
+                try {
+                    if (!$this->ownsExecution($market)) { continue; }
+                    $schedule = $this->scheduler->status($id, $nowMs);
+                    if (is_int($schedule['next_check_at_ms'] ?? null)) {
+                        $this->dispatcher->scheduleObservation($market, $schedule['period'], $schedule['next_check_at_ms']);
+                    }
+                } catch (Throwable) { $this->dispatchFailure($market); }
+            }
+        }
         if ($this->api->pending() !== 0 || $nowMs < max($this->nextRequestAt, $this->blockedUntil)) { return; }
         if ($nowMs >= $this->catalogDue) { $this->start('catalog', [], $nowMs); return; }
         if ($nowMs >= $this->riskDue) { $this->start('risk', [], $nowMs); return; }

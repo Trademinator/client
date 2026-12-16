@@ -32,7 +32,7 @@ final class Daemon
     private ?string $lastError = null;
     private array $componentStatus = [];
 
-    public function __construct(private Config $config, ?callable $onTick = null, ?callable $statusProvider = null, ?callable $onReload = null, ?callable $eventSink = null)
+    public function __construct(private Config $config, ?callable $onTick = null, ?callable $statusProvider = null, ?callable $onReload = null, ?callable $eventSink = null, private readonly ?\Closure $marketRefresh = null)
     {
         $this->paths = new Paths($config);
         $this->runId = bin2hex(random_bytes(12));
@@ -58,7 +58,7 @@ final class Daemon
         $this->state = 'starting';
         $signals = [];
         try {
-            $this->foundation = new Foundation($this->config, $this->status(...));
+            $this->foundation = new Foundation($this->config, $this->status(...), $this->marketRefresh);
             if (!$this->config->legacyRotation) {
                 $this->archive = new LogArchive($this->paths->logDir, $this->config->logging);
             }

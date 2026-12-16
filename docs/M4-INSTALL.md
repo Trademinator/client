@@ -180,6 +180,44 @@ supplies the market stream; the execution exchange supplies the simulation rules
 captured in the run. Exact base/quote identities are required (USD is not USDT).
 The configured rules are deliberately frozen for reproducible comparisons.
 
+### Market checks
+
+The paper worker reads the book and available trades at checkpoints. The
+separate evaluation timer still controls candle history and Server inference.
+Each `paper_market_event` includes `reasons`, `partial` and any pending
+`fill_estimates_ms`. Real orders use the same timetable with a separate
+read-only worker that publishes `live_market_event`.
+
+| Reason | When the Client requests a check |
+| --- | --- |
+| `pre_evaluation` | Three seconds before the scheduled evaluation. At startup the first book is taken immediately, with a one-second lead. |
+| `post_evaluation` | Three seconds after completion. |
+| `lower_candle` | Once per next shorter Server selection interval. The fixed sequence is 1d → 4h → 1h → 30m → 15m → 5m → 3m → 1m, with a one-minute floor. |
+| `wallet` | After a balance review for the same exchange. Live checks also match the account. |
+| `refresh` | When a signed-in operator clicks Refresh in Activity or Instance. |
+| `before_fill` and `after_fill` | 15 seconds either side of each outstanding order's estimated fill time. If the lead has elapsed, check at the next opportunity. |
+| `partial` | Every minute while a partially filled order remains open. Cancellation, expiry or another terminal result ends that order's reminders. |
+
+The daemon combines overlapping reasons for a market. Additional reads leave
+the hourly timer and the evaluation schedule intact. For example, a 4h market
+with three evaluations per candle still evaluates every 80 minutes in paper
+mode. A wallet reviewed every minute can also trigger checks every minute.
+Timings are targets. Exchange throttling, network latency and other pending
+markets can delay checks.
+
+The estimate uses visible depth at executable prices, queue size, price
+distance and recent activity. Paper uses opposing public trades when available.
+Both paths can use closed bars as an estimate of volume and movement. A lack
+of usable evidence leaves the estimate empty. No timer proves a fill.
+Deadlines live in memory. The Client rebuilds them on fresh observations and
+order acknowledgements. A restart can discard outstanding ETA reminders.
+
+Long planned gaps between snapshots mark the run with
+`assumptions.checkpoint_sampling`. These runs can replay exactly from the
+recorded inputs, but intervening depth and trades may be missing. They do
+not count as verified continuous 24-hour observations. Restart gaps, invalid
+books and exchange failures still follow pause and recovery rules.
+
 At each evaluation, old residual orders are cancelled before intelligence refresh.
 A replacement waits for cancellation acknowledgement. The order expiry timer also
 requests cancellation at the next evaluation deadline if no new signal arrives. A failed feed or inference
@@ -203,9 +241,9 @@ payloads and sequence numbers remain available for exact replay, while each batc
 writes the resulting state once. Invalid books remain unavailable; backoff never
 turns them into accepted liquidity.
 
-The 24-hour acceptance run must be performed on your machine with the patched
-Server and selected models. `live_observations`, gaps and `live_24h_observed` are
-reported. This implementation's automated tests are not a completed live soak.
+Reports retain `live_observations`, gaps and `live_24h_observed` for comparison
+with historical continuous runs. A checkpoint run does not substitute for
+the original uninterrupted 24-hour acceptance test.
 There is no profitability threshold for M4 acceptance.
 
 ## Historical OHLCV replay

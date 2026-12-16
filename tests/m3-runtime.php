@@ -21,7 +21,7 @@ $db=new Database(':memory:');$ledger=new Ledger($db);$id=$ledger->createAccount(
 $a=['account_id'=>$id,'api_key_env'=>'M3_TEST_KEY','secret_env'=>'M3_TEST_SECRET','history_since_ms'=>0];$s=Settings::validate(['accounts'=>[$a]]);$f=new ExchangeFixture();
 $now=(int)floor(microtime(true)*1000);$good=['at_ms'=>$now,'since_ms'=>0,'complete'=>true,'orders'=>[],'trades'=>[],'operations'=>[],'prices'=>[],'balances'=>['USD'=>['total'=>'100','free'=>'100','used'=>'0']]];
 $f->batches=[$good,new RuntimeException('SECRET_NETWORK_FAILURE'),$good,new ccxt\AuthenticationError('SECRET_API_KEY')];$events=[];
-$r=new Runtime($db,$s,fn($e,$settings,$a)=>$f,function($l,$e,$c,$m)use(&$events){$events[]=[$l,$e,$c,$m];});
+$reviews=[];$r=new Runtime($db,$s,fn($e,$settings,$a)=>$f,function($l,$e,$c,$m)use(&$events){$events[]=[$l,$e,$c,$m];},onWalletReview:static function($venue,$account)use(&$reviews){$reviews[]=[$venue,$account];});
 check(!$r->ready($m)['ready'],'startup requires exchange reconciliation');$r->tick($now);check($r->ready($m)['ready'],'REST-only may be ready after complete reconciliation');
 check($r->status()['accounts'][$id]['transport']==='rest','quiet or unavailable WebSocket does not masquerade as connected');
 $f->watches[0]->resolve(['USD'=>['total'=>'100']]);check(!$r->ready($m)['ready'],'private WebSocket event invalidates prior REST authorization');
@@ -30,6 +30,7 @@ $r->tick($now+200000);check($r->ready($m)['ready'],'retry recovers using authori
 $r->tick($now+300000);check($r->status()['accounts'][$id]['state']==='AUTH_BLOCKED','credential rejection enters AUTH_BLOCKED');
 $calls=$f->calls;$r->tick($now+400000);check($f->calls===$calls,'AUTH_BLOCKED awaits credential reload instead of retry storm');
 check(!str_contains(json_encode([$events,$r->status()]),'SECRET'),'transport error messages cannot expose credentials');
+check($reviews===[['fixture',$id],['fixture',$id]],'Each completed balance review requests a scoped check. Failed reads and private hints do not.');
 $r->close();check($f->closed,'shutdown closes exchange transport');
 $missing=new Runtime($db,$s,fn($e,$settings,$a)=>throw new ccxt\AuthenticationError('missing-secret'));
 check($missing->status()['accounts'][$id]['state']==='AUTH_BLOCKED','unavailable local credentials block the account without killing the daemon');

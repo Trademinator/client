@@ -100,6 +100,18 @@ foreach($fixture['snapshots'] as $snapshot) {
         && sameNumber($normalized['bids'][0][0],$expected['best_bid']) && sameNumber($normalized['asks'][0][0],$expected['best_ask']),'LiveFeed container normalization preserves the recorded levels for '.$symbol);
     $engine=engineFor($symbol);captureBook($engine,$normalized);
     check(($engine->state['live_observations'][$symbol]['books']??0)===1 && $engine->state['orders']===[] && $engine->state['fills']===[],'Pro initialized snapshot passes the real Engine without creating trades for '.$symbol);
+    $reflection->getProperty('ws')->setValue($feed, new class($normalized) {
+        public array $has=['watchOrderBook'=>true];
+        public function __construct(private array $book) {}
+        public function watch_order_book(string $symbol,int $limit) { return \React\Promise\resolve(['timestamp'=>1] + $this->book); }
+        public function close(): void {}
+    });
+    $freshRest = new class($books['REST']) {
+        public function __construct(private array $book) {}
+        public function fetch_order_book(string $symbol,int $limit): array { return ['timestamp'=>(int)floor(microtime(true)*1000)] + $this->book; }
+    };
+    $reflection->getProperty('rest')->setValue($feed,$freshRest);
+    check($feed->book($symbol,30000)['transport']==='rest','A buffered stale Pro book falls back to REST after a scheduled wait');
     $feed->close();
     $restFeed=$reflection->newInstanceWithoutConstructor();
     $reflection->getProperty('ws')->setValue($restFeed,null);

@@ -7,7 +7,7 @@ use RuntimeException;
 use Trademinator\Client\M1\Database;
 use Trademinator\Client\M2\{Intelligence,ServerApi};
 use Trademinator\Client\M3\Numbers;
-use Trademinator\Client\M4\{Application,Decimal as D,PaperConfig,Server};
+use Trademinator\Client\M4\{Application,Decimal as D,FillEstimate,PaperConfig,Server};
 
 /** Fresh read-only inputs for the versioned strategy. Does not size or authorize orders. */
 final class StrategyProvider
@@ -191,6 +191,14 @@ final class StrategyProvider
         }
         $this->signal($m,$c['inputs']['signal'],$now);
         $this->ledger->assertCurrent($m,$c['ledger']);
+    }
+
+    /** Reuse the pre-order queue and completed bars. This hint cannot authorize a write. */
+    public function estimateFill(int $atMs, string $side, string $price, string $remaining): ?int
+    {
+        $evidence=$this->captured['inputs']['evidence']??null;
+        if ($evidence===null) { return null; }
+        return FillEstimate::at($atMs,$side,$price,$remaining,$evidence['book'],[],$evidence['candles']);
     }
 
     /** Private immutable-by-value inputs for an explicitly scoped offline decision replay. */

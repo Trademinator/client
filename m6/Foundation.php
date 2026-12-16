@@ -20,7 +20,10 @@ final class Foundation
     private string $state = 'disabled';
     private array $budgets = [];
 
-    public function __construct(private Config $config, private readonly \Closure $status)
+    private float $nextRefreshAt = 0.0;
+
+    public function __construct(private Config $config, private readonly \Closure $status,
+        private readonly ?\Closure $marketRefresh = null)
     {
         $this->configure($config);
     }
@@ -145,6 +148,7 @@ final class Foundation
                 return [
                     'instance'=>$this->instances->identity(), 'configured'=>$this->auth->configured(),
                     'totp'=>$this->auth->totpEnabled(), 'locale'=>$locale,
+                    'market_refresh'=>$this->marketRefresh !== null,
                     'locales'=>$this->languages->available(), 'messages'=>$this->languages->catalog($locale),
                 ];
             case 'auth.login':
@@ -166,6 +170,16 @@ final class Foundation
                 unset($this->subscriptions[$id]);
                 $this->auth->logout($id);
                 return ['authenticated'=>false];
+            case 'market.refresh':
+                if ($this->marketRefresh === null) { throw new RuntimeException('unknown_command'); }
+                // All authenticated tabs share the same workers. Collapse double clicks into one request.
+                $now = hrtime(true) / 1e9;
+                $coalesced = $now < $this->nextRefreshAt;
+                if (!$coalesced) {
+                    ($this->marketRefresh)();
+                    $this->nextRefreshAt = $now + 2;
+                }
+                return ['requested'=>true, 'coalesced'=>$coalesced];
             case 'activity.subscribe':
                 $filters = Activity::filters($args);
                 $data = $this->read('activity.history', $filters, 'web');

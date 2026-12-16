@@ -86,7 +86,8 @@ WRITER);
     // proc_get_status can consume exit code, so validate final publication too.
     $final=json_decode(file_get_contents($file),true,32,JSON_THROW_ON_ERROR);
     verifyOperational($consistent && $reads>5 && ($final['sequence']??null)===249 && $stderr==='',
-        'Concurrent readers never observe a partial status snapshot');
+        'Concurrent readers never observe a partial status snapshot'.($consistent?'':' (torn read)')
+        .' (reads='.$reads.', final='.($final['sequence']??'none').', exit='.$exit.') '.trim($stderr));
     verifyOperational($exit===0 || $exit===-1,'Fixture publisher exits without a detected error');
     echo json_encode(['suite'=>'m4-operational-status','checks'=>$checks,'status'=>'passed',
         'network_requests'=>0,'exchange_orders_submitted'=>0],JSON_PRETTY_PRINT).PHP_EOL;

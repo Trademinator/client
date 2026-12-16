@@ -28,7 +28,10 @@ final class Worker
         $lease = null;
         $ports = null;
         $stoppedReason = null;
-        $publish = static function (string $state, string $reason) use (&$status, $statusFile, $clock): void {
+        $observation = new OrderObservation();
+        $publish = static function (string $state, string $reason) use (&$status, $statusFile, $clock, $observation): void {
+            if ($state === 'failed' && $observation->sawPartial()) { $status['partial'] = true; }
+            if ($observation->walletReviewed()) { $status['wallet_reviewed'] = true; }
             $status['state'] = $state;
             $status['reason'] = $reason;
             $status['updated_at_ms'] = $clock();
@@ -69,13 +72,13 @@ final class Worker
             try { $qualification->requireQualified($market); }
             catch (Throwable) { $publish('blocked', 'qualification_required'); return 0; }
             // No exchange client or financial database is opened before both gates pass.
-            if ($job['operation'] === 'evaluate' && !self::dispatchCurrent($job, $clock())) {
+            if ($job['operation'] !== 'recover' && !self::dispatchCurrent($job, $clock())) {
                 $publish('deferred', 'dispatch_window_expired'); return 0;
             }
             if (!is_file($config->dataDir.'/client.sqlite') || is_link($config->dataDir.'/client.sqlite')) {
                 throw new RuntimeException('Worker requires an existing registered financial ledger.');
             }
-            $db = new Database($config->dataDir.'/client.sqlite');
+            $db = new Database($config->dataDir.'/client.sqlite', readOnly: $job['operation'] === 'observe');
             $guard = static function (array $intent) use ($lease, $checkFiles, $job, $db, $clock, $market, &$stoppedReason): void {
                 if ($stoppedReason !== null) { throw new RuntimeException('M5 worker scope was revoked.'); }
                 $lease->assertActive();
@@ -90,6 +93,10 @@ final class Worker
                     $stoppedReason = 'market_scope_changed';
                     throw new RuntimeException('M5 registered market scope changed.');
                 }
+                if ($job['operation'] === 'observe' && !self::dispatchCurrent($job, $clock())) {
+                    $stoppedReason = 'dispatch_window_expired';
+                    throw new RuntimeException('Observation deadline expired.');
+                }
                 if ($job['operation'] === 'evaluate' && $clock() >= $job['next_evaluation_ms']) {
                     $stoppedReason = 'evaluation_expired';
                     throw new RuntimeException('M5 evaluation is no longer current.');
@@ -100,14 +107,22 @@ final class Worker
                 ? self::production($config, $db, $job, $authorization, $qualification, $guard)
                 : $factory($config, $db, $job, $authorization, $qualification);
             $guard($market);
-            if (!is_array($ports) || !($ports['exchange'] ?? null) instanceof ExchangePort
-                || !($ports['accounting'] ?? null) instanceof AccountingPort
+            if (!is_array($ports) || !($ports['exchange'] ?? null) instanceof ExchangePort) {
+                throw new RuntimeException('Invalid worker exchange.');
+            }
+            if ($job['operation'] === 'observe') {
+                // Never construct a writable journal or run recovery, accounting, strategy or evaluation.
+                $status += $observation->read($ports['exchange'], $market, $job['exchange_ids'], $guard);
+                $publish('observed', 'market_observed');
+                return 0;
+            }
+            if (!($ports['accounting'] ?? null) instanceof AccountingPort
                 || ($job['operation'] === 'evaluate'
                     && (!is_callable($ports['consult'] ?? null) || !is_callable($ports['strategy'] ?? null)))) {
                 throw new RuntimeException('Invalid worker dependencies.');
             }
             $journal = new Journal($config->dataDir.'/live');
-            $execution = new Execution($journal, $ports['exchange'], $ports['accounting'], $authorization, $qualification, $clock, $guard);
+            $execution = new Execution($journal, $ports['exchange'], $ports['accounting'], $authorization, $qualification, $clock, $guard, $observation);
             if ($job['operation'] === 'recover') {
                 $publish('recovering', 'recovering_journal');
                 $result = $execution->recover($market);
@@ -131,11 +146,14 @@ final class Worker
             }
             $state = str_starts_with($reason, 'blocked_') ? 'blocked'
                 : (in_array($reason, ['duplicate_or_expired_slot', 'expired_slot', 'expired_signal'], true) ? 'deferred' : 'completed');
+            if ($observation->walletReviewed() && $reason !== 'duplicate_or_expired_slot') {
+                $status += $observation->afterEvaluation();
+            }
             $publish($state, $reason);
             return 0;
         } catch (Throwable $error) {
             if ($stoppedReason !== null) {
-                $publish($stoppedReason === 'evaluation_expired' ? 'deferred' : 'revoked', $stoppedReason); return 0;
+                $publish(in_array($stoppedReason, ['evaluation_expired', 'dispatch_window_expired'], true) ? 'deferred' : 'revoked', $stoppedReason); return 0;
             }
             if ($lease !== null && !$lease->active()) {
                 $publish('revoked', $lease->state()['reason']); return 0;
@@ -156,7 +174,8 @@ final class Worker
 
     private static function dispatchCurrent(array $job, int $now): bool
     {
-        return $job['slot_ms'] <= $now && $now < $job['dispatch_deadline_ms'] && $now < $job['next_evaluation_ms'];
+        return $job['slot_ms'] <= $now && $now < $job['dispatch_deadline_ms']
+            && ($job['operation'] === 'observe' || $now < $job['next_evaluation_ms']);
     }
 
     private static function readFile(string $path, int $maximum): string
@@ -173,7 +192,7 @@ final class Worker
     private static function job(mixed $job): array
     {
         if (!is_array($job) || ($job['version'] ?? null) !== self::JOB_VERSION
-            || !in_array($job['operation'] ?? null, ['evaluate', 'recover'], true) || !is_array($job['market'] ?? null)) {
+            || !in_array($job['operation'] ?? null, ['evaluate', 'recover', 'observe'], true) || !is_array($job['market'] ?? null)) {
             throw new RuntimeException('Invalid M5 worker job.');
         }
         foreach (['job_id', 'generation', 'config_sha256'] as $field) {
@@ -190,6 +209,18 @@ final class Worker
         }
         foreach (['slot_ms', 'dispatch_deadline_ms', 'next_evaluation_ms'] as $field) {
             if (!is_int($job[$field] ?? null) || $job[$field] < 0) { throw new RuntimeException('Invalid M5 job timing.'); }
+        }
+        if ($job['operation'] === 'observe') {
+            $ids = $job['exchange_ids'] ?? null;
+            if (!is_array($ids) || !array_is_list($ids) || count($ids) > 2
+                || $job['dispatch_deadline_ms'] <= $job['slot_ms'] || $job['next_evaluation_ms'] !== 0
+                || isset($job['subscription'])) {
+                throw new RuntimeException('Invalid observation scope.');
+            }
+            foreach ($ids as $id) {
+                if (!is_string($id) || $id === '' || strlen($id) > 200) { throw new RuntimeException('Invalid observation identity.'); }
+            }
+            if ($ids !== array_unique($ids, SORT_STRING)) { throw new RuntimeException('Duplicate observation identity.'); }
         }
         if ($job['operation'] === 'evaluate') {
             $subscription = $job['subscription'] ?? null;
@@ -230,6 +261,9 @@ final class Worker
             throw new RuntimeException('Worker account settings do not match the approved scope.');
         }
         $account = $matches[0] + ['exchange' => $job['market']['exchange']];
+        if ($job['operation'] === 'observe') {
+            return ['exchange' => CcxtExchange::observer($account, $config->exchange['timeout_ms'])];
+        }
         $server = new Server($config);
         $mappings = new CoinGeckoMappings($config->serverSettings());
         $accounting = Comptability::create($db, $config->exchange, $account, $config->dataDir, $mappings,

@@ -36,6 +36,7 @@ final class Report
         }
         foreach($c['balances'] as $currency=>$amount) { if($currency!==$c['reporting_currency'] && D::cmp($amount,$represented[$currency]??'0')!==0) { $basisComplete=false; } }
         $complete=$basisComplete && $coverage===$sells;
+        $continuous = $s['gaps']===[] && !isset($s['assumptions']['checkpoint_sampling']);
         return ['recovery'=>$c['recovery']??null,'engine'=>Engine::VERSION,'reporting_currency'=>$c['reporting_currency'],'source_exchange'=>$c['source_exchange'],'execution_exchange'=>$c['execution_exchange'],
             'intelligence'=>array_map(static fn(array $m): ?array => $m['intelligence'] ?? null, ($run['resolved_config'] ?? $c)['markets']),
             'realized_net_profit'=>$coverage===$sells?$profit:null,'converted_realized_subtotal'=>$profit,'realized_profit_by_currency'=>$original,'fees_by_currency'=>$fees,
@@ -44,8 +45,8 @@ final class Report
             'orders'=>count($s['orders']),'fills'=>count($s['fills']),'partial_orders'=>$partials,'cancelled_orders'=>$cancelled,'time_to_fill_ms'=>self::distribution($durations),'roles'=>$roles,
             'earnings_distribution'=>self::distribution($earnings),'filled_order_size_distribution'=>self::distribution($sizes),
             'valuation_coverage'=>['converted_sales'=>$coverage,'sales'=>$sells,'opening_basis_complete'=>$basisComplete],
-            'gaps'=>$s['gaps'],'verified'=>$s['gaps']===[],'assumptions'=>$s['assumptions'],'balances'=>$s['balances'],
-            'live_observations'=>$s['live_observations'], 'live_24h_observed'=>$s['gaps']===[] && $s['live_observations']!==[] && min(array_map(fn($v)=>$v['last_ms']-$v['first_ms'],$s['live_observations']))>=86400000,
+            'gaps'=>$s['gaps'],'verified'=>$continuous,'assumptions'=>$s['assumptions'],'balances'=>$s['balances'],
+            'live_observations'=>$s['live_observations'], 'live_24h_observed'=>$continuous && $s['live_observations']!==[] && min(array_map(fn($v)=>$v['last_ms']-$v['first_ms'],$s['live_observations']))>=86400000,
             'live_orders_submitted'=>0,'events'=>$s['sequence'],'state_sha256'=>hash('sha256',json_encode($s,JSON_THROW_ON_ERROR))];
     }
     public static function distribution(array $samples): array

@@ -22,6 +22,7 @@ final class Registry
         'auth.revoke'          => ['reauth', ['id','confirm'], 'ack'],
         'commands'             => ['read', [], 'commands'],
         'status'               => ['read', [], 'status'],
+        'market.refresh'       => ['read', [], 'ack'],
         'instances.list'       => ['read', [], 'instances'],
         'activity.history'     => ['read', self::FILTERS, 'events'],
         'activity.subscribe'   => ['read', self::FILTERS, 'stream'],

@@ -16,7 +16,7 @@ final class Database
     private PDO $connection;
     private int $depth = 0;
 
-    public function __construct(private readonly string $filename)
+    public function __construct(private readonly string $filename, bool $readOnly = false)
     {
         if (!extension_loaded('pdo_sqlite') || !extension_loaded('bcmath')) {
             throw new RuntimeException('M1 requires PDO SQLite and BCMath.');
@@ -25,14 +25,27 @@ final class Database
         if ($filename !== ':memory:' && is_file($directory . '/backups/restore-pending.json')) {
             throw new RuntimeException('Backup restore interrupted; run recover-backup --approve=yes.');
         }
-        if ($filename !== ':memory:' && !is_dir($directory) && !mkdir($directory, 0700, true) && !is_dir($directory)) {
+        if ($readOnly && (is_link($filename) || !is_file($filename))) {
+            throw new RuntimeException('Existing ledger required.');
+        }
+        if (!$readOnly && $filename !== ':memory:' && !is_dir($directory) && !mkdir($directory, 0700, true) && !is_dir($directory)) {
             throw new RuntimeException('Unable to create database directory.');
         }
-        $this->connection = new PDO('sqlite:' . $filename, null, null, [
+        $options = [
             PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
             PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
             PDO::ATTR_STRINGIFY_FETCHES => false,
-        ]);
+        ];
+        if ($readOnly) { $options[PDO::SQLITE_ATTR_OPEN_FLAGS] = PDO::SQLITE_OPEN_READONLY; }
+        $this->connection = new PDO('sqlite:' . $filename, null, null, $options);
+        if ($readOnly) {
+            // Observation workers validate scope against the current ledger without migrating it.
+            $this->connection->exec('PRAGMA query_only = ON; PRAGMA busy_timeout = 0');
+            if (self::schemaVersion($this->connection) !== self::SCHEMA_VERSION) {
+                throw new RuntimeException('Read-only observer requires the current ledger schema.');
+            }
+            return;
+        }
         $this->assertSupportedSchema();
         $this->connection->exec('PRAGMA foreign_keys = ON');
         $this->connection->exec('PRAGMA busy_timeout = 5000');

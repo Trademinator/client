@@ -13,7 +13,7 @@ final class QualificationStore
     public const SUITES = ['m5','m3-exchange-events','m3-cryptocom-history','m3-cryptocom-evidence',
         'm3-cryptocom-snapshot','m3-kraken-history','m3-financial-preparation','m5-financial-handoff',
         'm5-preparation-copy','m5-financial-preparation','m5-strategy','m5-strategy-ledger','m5-strategy-provider',
-        'm5-strategy-parity','m5-dispatch','m5-worker','m5-supervision','m5-qualification'];
+        'm5-strategy-parity','m5-dispatch','m5-worker','m5-observe','m5-monitor-runtime','m5-supervision','m5-qualification'];
     private readonly string $directory;
     private readonly string $build;
 

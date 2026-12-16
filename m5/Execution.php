@@ -18,7 +18,7 @@ final class Execution
     public function __construct(private readonly Journal $journal,private readonly ExchangePort $exchange,
         private readonly AccountingPort $accounting,private readonly Authorization $authorization=new Authorization(),
         private readonly Qualification $qualification=new Qualification(),?Closure $clock=null,
-        private readonly ?Closure $lifecycle=null)
+        private readonly ?Closure $lifecycle=null,private readonly ?OrderObservation $observation=null)
     {
         $this->clock=$clock??static fn():int=>(int)floor(microtime(true)*1000);
     }
@@ -81,6 +81,7 @@ final class Execution
         if ($this->exchange->openOrders($m)!==[]) { throw new RuntimeException('New exchange orders appeared during reconciliation.'); }
         // Funds must match the fresh financial snapshot, not an old wallet cache.
         $balances=$this->exchange->balances($m);
+        $this->observation?->markWalletReviewed();
         if ($balances!==$financial['balances']) { throw new RuntimeException('Account balances changed after reconciliation.'); }
         $this->accounting->assertCurrent($m);
         $this->mark($m,$slot,'reconciled',[]);
@@ -190,6 +191,7 @@ final class Execution
                     $openNow=$this->exchange->openOrders($m);
                     if (array_diff($openNow,$ids)!==[]) { throw new RuntimeException('New unrelated order appeared during evaluation.'); }
                     $walletNow=$this->exchange->balances($m);
+                    $this->observation?->markWalletReviewed();
                     if ($role==='main' && $walletNow!==$balances) { throw new RuntimeException('Wallet changed after obtaining the Server signal.'); }
                     $fresh=self::free($walletNow);
                     foreach ($free as $currency=>$amount) { $free[$currency]=D::min($amount,$fresh[$currency]??'0'); }
@@ -228,10 +230,10 @@ final class Execution
                         || D::cmp(D::value($confirmed['price']??null,true),$order['price'])!==0) {
                         throw new RuntimeException('Exchange acknowledgement does not match the intended LIMIT order.');
                     }
-                    if (!in_array($confirmed['status']??null,['open','partially_filled','filled'],true)) {
-                        if (!$this->terminal($confirmed,$id,$m)) { throw new RuntimeException('Unverified exchange acceptance.'); }
-                        break;
-                    }
+                    $accepted=in_array($confirmed['status']??null,['open','partially_filled','filled'],true);
+                    if (!$accepted && !$this->terminal($confirmed,$id,$m)) { throw new RuntimeException('Unverified exchange acceptance.'); }
+                    $this->observation?->submitted($confirmed,$order,$strategy,$this->now());
+                    if (!$accepted) { break; }
                     $orders[]=['exchange_order_id'=>$id,'role'=>$role,'status'=>$confirmed['status']]+$order;
                     $free[$order['reserve_currency']]=D::sub($free[$order['reserve_currency']],$order['reserve_amount']);
                     if ($order['reserve_currency']===$base) { $reservedBase=D::add($reservedBase,$order['reserve_amount']); }

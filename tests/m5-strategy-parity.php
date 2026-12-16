@@ -375,6 +375,8 @@ try {
         'legacy_engine_version'=>Engine::VERSION,'legacy_equivalence'=>false,'network_requests'=>0,
         'exchange_orders_submitted'=>0,'exchange_orders_cancelled'=>0],JSON_THROW_ON_ERROR).PHP_EOL;
 } finally {
+    unset($buy,$revised,$oldCopy,$newAccounting,$baseFee,$small,$mainOnly,$campaign,$sell,$baseSell,$loss,$failed,$fresh);
+    gc_collect_cycles();
     $iterator=new RecursiveIteratorIterator(new RecursiveDirectoryIterator($directory,FilesystemIterator::SKIP_DOTS),RecursiveIteratorIterator::CHILD_FIRST);
     foreach ($iterator as $file) { $file->isDir()?rmdir($file->getPathname()):unlink($file->getPathname()); }
     rmdir($directory);

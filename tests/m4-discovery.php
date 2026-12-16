@@ -434,6 +434,8 @@ try {
 } finally {
     $runtime?->close();if($before===false){putenv('TM4_DISCOVERY_KEY');}else{putenv('TM4_DISCOVERY_KEY='.$before);}
     if($beforeMode===false){putenv('TM4_DISCOVERY_MODE_FILE');}else{putenv('TM4_DISCOVERY_MODE_FILE='.$beforeMode);}
+    unset($runtimeStore,$partialStore,$store,$db,$legacy);
+    gc_collect_cycles();
     $files=new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir,FilesystemIterator::SKIP_DOTS),RecursiveIteratorIterator::CHILD_FIRST);
     foreach($files as $file){if($file->isDir()&&!$file->isLink()){rmdir($file->getPathname());}else{unlink($file->getPathname());}}rmdir($dir);
 }

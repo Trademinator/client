@@ -30,6 +30,19 @@ final class Runtime
         }
     }
 
+    /** Each worker has a private directory. A flag coalesces concurrent refreshes while it is busy. */
+    public function requestCheck(string $reason, ?string $exchange = null): void
+    {
+        if (!in_array($reason, ['wallet','refresh'], true) || !$this->status['enabled']) { return; }
+        foreach ($this->sessions ?? [] as $session) { $session->requestCheck($reason, $exchange); }
+        if ($this->directory === null || !isset($this->config->paperTrading['markets'])
+            || ($exchange !== null && $exchange !== $this->config->paperTrading['execution_exchange'])) { return; }
+        $flag = $this->directory.'/check-'.$reason;
+        if (!@touch($flag)) {
+            ($this->log)('warning', 'paper_check_unavailable', ['reason'=>$reason], 'Could not queue paper market check.');
+        }
+    }
+
     public function tick(): void
     {
         if ($this->sessions !== null) {

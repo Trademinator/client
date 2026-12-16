@@ -104,6 +104,8 @@ try {
  workerCheck($result['reason']==='supervisor_job_changed'&&$f->factoryCalls===0,'lease binds exact immutable job bytes');
  $f=new WorkerFixture($root);$f->venue->manual('manual-before-slot');$result=$f->run();
  workerCheck($result['state']==='completed'&&$result['reason']==='submitted'&&count($f->venue->submissions)===2,'one qualified job runs existing Main and Backup evaluation');
+ workerCheck($result['wallet_reviewed'] && $result['open'] && !$result['partial'] && $result['open_indices']===[0,1]
+  && $result['fill_estimates_ms']===[], 'wallet and acceptance flags survive the worker boundary without invented estimates');
  workerCheck(array_search('cancel:manual-before-slot',$f->venue->log)<array_search('comptability',$f->venue->log)
   &&array_search('comptability',$f->venue->log)<array_search('server',$f->venue->log),'worker preserves cancellation then M3 then Server sequencing');
  $before=$f->venue->log;$result=$f->run();
@@ -152,6 +154,8 @@ try {
  workerCheck($result['reason']==='financial_preparation_busy'&&$f->venue->log===[],'concurrent M3 ownership defers before any venue request');
  echo json_encode(['suite'=>'m5-worker','status'=>'passed','checks'=>$checks,'network_requests'=>0,'exchange_orders_submitted'=>0,'exchange_orders_cancelled'=>0],JSON_THROW_ON_ERROR).PHP_EOL;
 } finally {
+ unset($f,$financial,$lease);
+ gc_collect_cycles();
  $iterator=new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root,FilesystemIterator::SKIP_DOTS),RecursiveIteratorIterator::CHILD_FIRST);
  foreach($iterator as $entry){if($entry->isDir()){rmdir($entry->getPathname());}else{unlink($entry->getPathname());}}rmdir($root);
 }

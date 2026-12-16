@@ -81,7 +81,15 @@ final class Application
                     throw new RuntimeException('seconds must be an integer from 0 to 604800.');
                 }
                 $db = null; $backup = null; $hard = null; $runtime = null; $exchange = null; $paper = null; $live = null; $nextMaintenance = 0.0; $hardCandidates = [];
-                $tick = function (Daemon $daemon, Config $config) use (&$db, &$backup, &$hard, &$runtime, &$exchange, &$paper, &$live, &$nextMaintenance, &$hardCandidates): void {
+                $wallet = static function (string $venue, string $account) use (&$paper, &$live): void {
+                    $paper?->requestCheck('wallet', $venue);
+                    $live?->requestCheck('wallet', $venue, $account);
+                };
+                $refresh = static function () use (&$paper, &$live): void {
+                    $paper?->requestCheck('refresh');
+                    $live?->requestCheck('refresh');
+                };
+                $tick = function (Daemon $daemon, Config $config) use (&$db, &$backup, &$hard, &$runtime, &$exchange, &$paper, &$live, &$nextMaintenance, &$hardCandidates, $wallet): void {
                     if ($db === null) {
                         $db = new Database($config->dataDir.'/client.sqlite');
                         $backup = new Backup($db, $config->dataDir);
@@ -94,10 +102,13 @@ final class Application
                             fn(string $level, string $event, array $context, string $message) => $daemon->log($level, $event, $context, $message),
                             new \Trademinator\Client\M3\HardPoints($db, $config->dataDir), $config->dataDir,
                             new \Trademinator\Client\M3\CoinGeckoMappings($settings, sink:
-                                fn(string $level, string $event, array $context, string $message) => $daemon->log($level, $event, $context, $message)));
+                                fn(string $level, string $event, array $context, string $message) => $daemon->log($level, $event, $context, $message)), $wallet);
                         $live = new \Trademinator\Client\M5\Runtime($config, $db,
                             fn(string $level, string $event, array $context, string $message) => $daemon->log($level, $event, $context, $message),
-                            resolvedExchangeSettings: $exchange->resolvedSettings());
+                            resolvedExchangeSettings: $exchange->resolvedSettings(),
+                            onWalletReview: static function (string $venue, string $account) use (&$paper): void {
+                                $paper?->requestCheck('wallet', $venue);
+                            });
                         $runtime = new \Trademinator\Client\M2\Runtime($db, $settings, null, null,
                             fn(string $level, string $event, array $context, string $message) => $daemon->log($level, $event, $context, $message), $live);
                         $paper = new \Trademinator\Client\M4\Runtime($config,
@@ -140,19 +151,19 @@ final class Application
                         'exchange'=>$exchange?->status(), 'accounts'=>$db ? (int)$db->pdo()->query('SELECT COUNT(*) FROM exchange_accounts')->fetchColumn() : 0,
                         'server'=>$runtime?->status(), 'paper_trading'=>$paper?->status(), 'live_execution'=>$executionStatus];
                 };
-                $reload = function (Config $candidate) use (&$runtime, &$exchange, &$live, &$db, &$daemon): void {
+                $reload = function (Config $candidate) use (&$runtime, &$exchange, &$live, &$db, &$daemon, $wallet): void {
                     $settings = $candidate->serverSettings();
                     EventRecord::hideSecret($settings['token']);
                     $nextExchange = new \Trademinator\Client\M3\Runtime($db, $candidate->exchange, null,
                         fn(string $level, string $event, array $context, string $message) => $daemon->log($level, $event, $context, $message),
                         new \Trademinator\Client\M3\HardPoints($db, $candidate->dataDir), $candidate->dataDir,
                         new \Trademinator\Client\M3\CoinGeckoMappings($settings, sink:
-                            fn(string $level, string $event, array $context, string $message) => $daemon->log($level, $event, $context, $message)));
+                            fn(string $level, string $event, array $context, string $message) => $daemon->log($level, $event, $context, $message)), $wallet);
                     $live?->reconfigure($candidate, $nextExchange->resolvedSettings());
                     $runtime?->reconfigure($settings);
                     $exchange?->close(); $exchange = $nextExchange;
                 };
-                $daemon = new Daemon($config, $tick, $status, $reload, [$console, 'write']);
+                $daemon = new Daemon($config, $tick, $status, $reload, [$console, 'write'], $refresh);
                 $daemon->setStopHandler(function () use (&$live): void { $live?->stop(); });
                 $daemon->setShutdownHandler(function () use (&$paper, &$exchange, &$live): void { $live?->close(); $paper?->close(); $exchange?->close(); });
                 $daemon->setHandler(function (string $command, array $arguments) use (&$runtime, &$db, &$exchange, $daemon): array {

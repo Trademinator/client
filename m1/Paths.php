@@ -140,7 +140,19 @@ final class Paths
             @chmod($temp, 0600);
         } catch (\Throwable $error) { fclose($handle); @unlink($temp); throw $error; }
         fclose($handle);
-        // PHP rename replaces an existing ordinary destination on supported local Windows filesystems too.
+        // A Windows status reader can briefly deny replacement. Keep the previous snapshot
+        // intact throughout the retry. Durable files retain their original publication path.
+        if (!$durable && PHP_OS_FAMILY === 'Windows') {
+            for ($attempt = 0; $attempt < 10; ++$attempt) {
+                clearstatcache(true, $path);
+                if (is_link($path)) { break; }
+                if (@rename($temp, $path)) { return; }
+                if (!is_file($path)) { break; }
+                usleep(1000);
+            }
+            @unlink($temp);
+            throw new RuntimeException('Cannot publish operational status: '.$path);
+        }
         if (!rename($temp, $path)) { @unlink($temp); throw new RuntimeException('Cannot atomically replace file: '.$path); }
         if ($durable && PHP_OS_FAMILY !== 'Windows' && function_exists('fsync')) {
             $directory = fopen(dirname($path), 'r');
