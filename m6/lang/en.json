@@ -100,5 +100,8 @@
     "command.instances_list": "List local and saved instances.",
     "command.activity_history": "Read recent events matching the filters.",
     "command.activity_subscribe": "Read recent events and follow matching updates.",
-    "command.activity_unsubscribe": "Pause updates for this connection."
+    "command.activity_unsubscribe": "Pause updates for this connection.",
+    "navigation": "Navigation",
+    "toggle_navigation": "Toggle navigation",
+    "platform": "Platform"
 }

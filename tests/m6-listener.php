@@ -100,6 +100,18 @@ $asset = exchangeBytes($server, $s, "GET /bootstrap.min.css HTTP/1.1\r\nHost: $h
 check(str_starts_with($asset, 'HTTP/1.1 200') && str_contains($asset, "frame-ancestors 'none'")
     && str_contains($asset, "connect-src ws://$host") && strlen($asset) > 50000, 'serve only bundled assets with same-origin CSP');
 fclose($s);
+check(str_contains($index, 'data-bs-theme="dark"') && str_contains($index, "font-src 'self'"),
+    'fixed Trademinator theme and same-origin fonts');
+foreach (['/app.css'=>'text/css', '/trademinator-logo.webp'=>'image/webp',
+          '/instrument-sans-latin-wght-normal.woff2'=>'font/woff2',
+          '/instrument-sans-latin-ext-wght-normal.woff2'=>'font/woff2'] as $path => $mime) {
+    $s = client($server);
+    $expected = file_get_contents(dirname(__DIR__).'/m6/web'.$path);
+    if ($path === '/app.css') { $expected = file_get_contents(dirname(__DIR__).'/m6/web/branding.css')."\n".$expected; }
+    $response = exchangeBytes($server, $s, "GET $path HTTP/1.1\r\nHost: $host\r\n\r\n", strlen($expected));
+    check(str_contains($response, "Content-Type: $mime") && str_ends_with($response, $expected), 'complete bundled asset '.$path);
+    fclose($s);
+}
 fclose($slow);
 
 $s = client($server);

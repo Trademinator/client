@@ -32,6 +32,35 @@ function forget() {
     storage('localStorage', tokenKey(), null);
 }
 
+// The portal sidebar stays open on desktop and opens on demand on narrow screens.
+const compactNav = matchMedia('(max-width: 991.98px)');
+function setNavigation(open) {
+    const expanded = active && open;
+    el('nav').hidden = !expanded;
+    el('nav-toggle').setAttribute('aria-expanded', String(expanded));
+    document.body.classList.toggle('nav-open', expanded);
+}
+function syncNavigation() {
+    setNavigation(!compactNav.matches && storage('localStorage', 'trademinator.sidebar') !== 'collapsed');
+}
+el('nav-toggle').onclick = () => {
+    const show = el('nav').hidden;
+    setNavigation(show);
+    if (!compactNav.matches) storage('localStorage', 'trademinator.sidebar', show ? 'open' : 'collapsed');
+};
+compactNav.addEventListener('change', syncNavigation);
+document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && compactNav.matches && !el('nav').hidden) {
+        setNavigation(false);
+        el('nav-toggle').focus();
+    }
+});
+document.addEventListener('click', event => {
+    if (compactNav.matches && !el('nav').hidden && !event.target.closest('#nav, #nav-toggle')) {
+        setNavigation(false);
+    }
+});
+
 function rpc(command, args = {}) {
     return new Promise((resolve, reject) => {
         if (socket?.readyState !== WebSocket.OPEN) return reject(new Error('disconnected'));
@@ -78,7 +107,8 @@ function setConnection(state) {
 async function translate(locale) {
     const data = await rpc('hello', locale ? {locale} : {});
     hello = data;
-    messages = data.messages;
+    // An older running listener may still have the previous language catalogue in memory.
+    messages = {navigation: 'Navigation', platform: 'Platform', toggle_navigation: 'Toggle navigation', ...data.messages};
     document.documentElement.lang = data.locale.replaceAll('_', '-');
     document.title = data.instance.name + ' · ' + t('app.title');
     document.querySelectorAll('[data-i18n]').forEach(node => node.textContent = t(node.dataset.i18n));
@@ -87,6 +117,8 @@ async function translate(locale) {
     el('language').replaceChildren(...data.locales.map(code => new Option(code.toUpperCase(), code)));
     el('language').value = data.locales.includes(data.locale) ? data.locale : 'en';
     el('logout').setAttribute('aria-label', t('sign_out'));
+    el('nav').setAttribute('aria-label', t('navigation'));
+    el('nav-toggle').setAttribute('aria-label', t('toggle_navigation'));
     el('language').disabled = false;
     el('setup').hidden = data.configured;
     el('hint').hidden = el('login').hidden = !data.configured;
@@ -157,7 +189,8 @@ function lock() {
     revision++;
     clearInterval(statusTimer);
     clearTimeout(filterTimer);
-    el('nav').hidden = el('workspace').hidden = el('logout').hidden = true;
+    setNavigation(false);
+    el('nav-toggle').hidden = el('workspace').hidden = el('logout').hidden = true;
     el('gate').hidden = false;
     el('reauth').close();
     el('detail').close();
@@ -180,7 +213,8 @@ function enter() {
     active = true;
     el('login').reset();
     el('gate').hidden = true;
-    el('nav').hidden = el('workspace').hidden = el('logout').hidden = false;
+    el('nav-toggle').hidden = el('workspace').hidden = el('logout').hidden = false;
+    syncNavigation();
     showInstance(false);
     updateStatus().catch(report);
     statusTimer = setInterval(() => updateStatus().catch(report), 10000);
@@ -233,6 +267,10 @@ el('retry').onclick = connect;
 el('reload').onclick = () => location.reload();
 
 function showInstance(show) {
+    if (compactNav.matches && !el('nav').hidden) {
+        setNavigation(false);
+        el('nav-toggle').focus();
+    }
     el('instance').hidden = !show;
     el('stream').hidden = show;
     el(show ? 'instance-tab' : 'activity-tab').setAttribute('aria-current', 'page');

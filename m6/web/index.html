@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-bs-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -9,8 +9,9 @@
   <link rel="stylesheet" href="/app.css">
   <script defer src="/app.js"></script>
 </head>
-<body>
+<body class="tr-site tr-site--inner">
   <svg class="sprites" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="menu" viewBox="0 0 24 24"><path d="M3 5h18M3 12h18M3 19h18"/></symbol>
     <symbol id="wave" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></symbol>
     <symbol id="server" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h1m-1 11h1"/></symbol>
     <symbol id="exit" viewBox="0 0 24 24"><path d="M10 4H4v16h6m6-13 5 5-5 5m5-5H9"/></symbol>
@@ -21,12 +22,16 @@
     <symbol id="reset" viewBox="0 0 24 24"><path d="M3 4v6h6M3 10a9 9 0 1 1 2 8"/></symbol>
     <symbol id="globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4" ry="10"/><path d="M2 12h20"/></symbol>
   </svg>
-  <header>
-    <div class="page topbar">
-      <div class="brand"><img src="/trademinator-icon.webp" alt="" width="38" height="38">
+  <header class="tr-header">
+    <div class="topbar">
+      <button id="nav-toggle" class="icon-button" type="button" aria-label="Toggle navigation" aria-controls="nav" aria-expanded="false" hidden>
+        <svg aria-hidden="true"><use href="#menu"/></svg>
+      </button>
+      <div class="tr-brand"><img class="tr-brand-icon" src="/trademinator-icon.webp" alt="" width="44" height="44">
         <span>Trademinator <small>Client</small></span>
       </div>
-      <nav id="nav" hidden>
+      <nav id="nav" aria-label="Navigation" hidden>
+        <div class="nav-group" data-i18n="platform">Platform</div>
         <button type="button" id="activity-tab" aria-controls="stream" aria-current="page">
           <svg aria-hidden="true"><use href="#wave"/></svg><span data-i18n="activity">Activity</span>
         </button>
@@ -34,6 +39,10 @@
           <svg aria-hidden="true"><use href="#server"/></svg><span data-i18n="instance">Instance</span>
         </button>
       </nav>
+      <div id="summary">
+        <div class="eyebrow"><svg aria-hidden="true"><use href="#server"/></svg><span class="instance-name"></span></div>
+        <span id="mode"></span><span id="access" data-i18n="read_only">Read-only</span>
+      </div>
       <div class="tools">
         <span class="signal" id="connection" role="status">Connecting</span>
         <label class="locale">
@@ -46,14 +55,15 @@
   </header>
   <main class="page">
     <div id="gate">
-      <section class="panel login">
+      <section class="login">
+        <div class="login-mark" aria-hidden="true"></div>
         <div class="eyebrow"><svg aria-hidden="true"><use href="#server"/></svg><span class="instance-name">Trademinator Client</span></div>
         <h1 data-i18n="sign_in">Sign in</h1>
         <p id="hint" class="subtle" data-i18n="login_hint">Use the administrator password for this instance.</p>
         <div id="setup" hidden>
           <p data-i18n="setup">Set up an administrator password in the Client terminal first.</p>
           <code>php bin/client.php web-setup --config=config.local.json</code>
-          <button id="reload" type="button" class="btn btn-dark mt-3" data-i18n="reload">Reload</button>
+          <button id="reload" type="button" class="btn btn-primary mt-3" data-i18n="reload">Reload</button>
         </div>
         <form id="login" method="post">
           <fieldset id="credentials" disabled>
@@ -64,7 +74,7 @@
               <input class="form-control" id="code" type="text" autocomplete="one-time-code" inputmode="numeric" maxlength="6" pattern="[0-9]{6}">
             </div>
             <label class="remember"><input class="form-check-input" id="remember" type="checkbox"><span data-i18n="remember">Remember me for 30 days</span></label>
-            <button type="submit" class="btn btn-dark w-100"><span data-i18n="sign_in">Sign in</span><svg aria-hidden="true"><use href="#arrow"/></svg></button>
+            <button type="submit" class="btn btn-primary w-100"><span data-i18n="sign_in">Sign in</span><svg aria-hidden="true"><use href="#arrow"/></svg></button>
           </fieldset>
         </form>
         <p id="login-error" class="error" role="alert" hidden></p>
@@ -72,16 +82,12 @@
       </section>
     </div>
     <div id="workspace" hidden>
-      <div id="summary">
-        <div class="eyebrow"><svg aria-hidden="true"><use href="#server"/></svg><span class="instance-name"></span></div>
-        <span id="mode"></span><span id="access" data-i18n="read_only">Read-only</span>
-      </div>
       <p id="error" class="alert alert-danger" role="alert" hidden></p>
-      <section id="stream">
+      <section id="stream" aria-labelledby="activity-tab">
         <div class="headline">
           <h1 data-i18n="activity">Activity</h1>
           <span id="stream-state" class="signal" role="status"></span>
-          <button type="button" id="toggle" class="btn btn-sm btn-light"><svg aria-hidden="true"><use href="#pause"/></svg><span data-i18n="pause">Pause</span></button>
+          <button type="button" id="toggle" class="btn btn-sm btn-primary"><svg aria-hidden="true"><use href="#pause"/></svg><span data-i18n="pause">Pause</span></button>
         </div>
         <div class="panel">
           <button type="button" id="filter-switch" aria-controls="filters" aria-expanded="false">
@@ -115,7 +121,7 @@
               <label><span data-i18n="event">Event</span>
                 <input class="form-control" id="event" maxlength="64" list="event-names" placeholder="Any">
               </label>
-              <button type="reset" class="btn btn-sm btn-light"><svg aria-hidden="true"><use href="#reset"/></svg><span data-i18n="reset">Reset</span></button>
+              <button type="reset" class="btn btn-sm btn-outline-secondary"><svg aria-hidden="true"><use href="#reset"/></svg><span data-i18n="reset">Reset</span></button>
             </fieldset>
             <datalist id="exchange-names"></datalist><datalist id="market-names"></datalist><datalist id="event-names"></datalist>
           </form>
@@ -137,10 +143,10 @@
           <footer><span data-i18n="events">Events</span> <strong id="count">0</strong> / 100</footer>
         </div>
       </section>
-      <section id="instance" hidden>
+      <section id="instance" aria-labelledby="instance-tab" hidden>
         <div class="headline">
           <h1 data-i18n="instance">Instance</h1>
-          <button type="button" id="refresh" class="btn btn-sm btn-light"><svg aria-hidden="true"><use href="#reset"/></svg><span data-i18n="refresh">Refresh</span></button>
+          <button type="button" id="refresh" class="btn btn-sm btn-primary"><svg aria-hidden="true"><use href="#reset"/></svg><span data-i18n="refresh">Refresh</span></button>
         </div>
         <div class="row g-3">
           <div class="col-lg-6">
@@ -163,7 +169,7 @@
   <dialog id="detail" class="panel" aria-labelledby="detail-title">
     <div class="headline">
       <h2 id="detail-title" data-i18n="details">Event details</h2>
-      <button id="close" type="button" class="btn btn-light btn-sm" data-i18n="close">Close</button>
+      <button id="close" type="button" class="btn btn-sm btn-outline-secondary" data-i18n="close">Close</button>
     </div>
     <pre id="payload"></pre>
   </dialog>
@@ -173,8 +179,8 @@
       <label for="admin-password" data-i18n="password">Password</label>
       <input class="form-control" id="admin-password" type="password" autocomplete="current-password" required>
       <div class="d-flex gap-2 mt-4">
-        <button type="submit" class="btn btn-dark" data-i18n="verify">Verify</button>
-        <button type="button" class="btn btn-light" id="cancel" data-i18n="close">Close</button>
+        <button type="submit" class="btn btn-primary" data-i18n="verify">Verify</button>
+        <button type="button" class="btn btn-outline-secondary" id="cancel" data-i18n="close">Close</button>
       </div>
     </form>
     <p class="error" id="reauth-error" role="alert" hidden></p>
