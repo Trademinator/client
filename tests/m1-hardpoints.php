@@ -133,7 +133,9 @@ unset($backup, $failedBackup, $failing, $racing, $hard, $ledger, $db);
 gc_collect_cycles();
 file_put_contents($root . '/client.sqlite', 'corrupt primary');
 $fallback = Backup::restoreLatest($root, true);
-$assert($fallback['source'] === $migration['path'], 'Recovery did not skip newest corrupt snapshot');
+// Windows may return different separators after the restore path is normalized.
+$assert(is_file($fallback['source']) && realpath($fallback['source']) === realpath($migration['path']),
+    'Recovery did not skip newest corrupt snapshot');
 $assert(count($fallback['skipped']) >= 1, 'Recovery did not report corrupt fallback');
 $reopened = new Database($root . '/client.sqlite');
 $assert($reopened->integrityCheck()['ok'], 'Recovered primary failed integrity check');

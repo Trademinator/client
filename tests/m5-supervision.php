@@ -81,7 +81,8 @@ final class SupervisionCancelVenue {
     public function load_accounts():array {$this->read?->__invoke();return [];}
     public function cancel_order(string $id,string $symbol):array {++$this->cancelled;return [];}
 }
-$root=sys_get_temp_dir().'/tm-m5-supervision-'.bin2hex(random_bytes(8));Backup::ensureDirectory($root);
+// Leave room for ipc-data/runtime/control.sock under the macOS temporary directory.
+$root=sys_get_temp_dir().'/m5-'.bin2hex(random_bytes(6));Backup::ensureDirectory($root);
 $runtime=$process=null;
 try {
     $data=$root.'/data';Backup::ensureDirectory($data);
