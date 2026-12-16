@@ -41,7 +41,7 @@ try {
     $error = failed(fn()=>$reconciler->validateInventory($id,$bad,$settings));
     check($error instanceof InventoryEvidenceError && $error->diagnostic['inventory_shortfall']==='0.25', 'disk validation preserves chronological inventory rejection');
     $info = $reconciler->inventoryPreview($id); $path = $info['path'];
-    check($path === $root.'/reconciliation/inventory-'.$id.'.sqlite' && is_file($path), 'failed preview remains at the documented account-specific disk path');
+    check($path === realpath($root).'/reconciliation/inventory-'.$id.'.sqlite' && is_file($path), 'failed preview remains at the documented account-specific disk path');
     check($info['status']==='failed' && $info['stage']==='rebuild' && $info['finished_at_ms'] >= $info['started_at_ms'], 'preview metadata identifies the failed stage and timestamps');
     $copy = readPreview($path);
     check((int)$copy->query('SELECT COUNT(*) FROM operations')->fetchColumn()===3, 'failed rebuild retains ingested history for SQLite inspection');
@@ -73,7 +73,7 @@ try {
     check(is_file($path), 'disk preview survives reconciler destruction');
 
     $held = new InventoryPreview($db,$id); $heldDb = $held->database();
-    check($heldDb->pdo()->query('PRAGMA database_list')->fetchAll(PDO::FETCH_ASSOC)[0]['file']===$path,
+    check(realpath($heldDb->pdo()->query('PRAGMA database_list')->fetchAll(PDO::FETCH_ASSOC)[0]['file'])===realpath($path),
         'validation connection actually uses the disk database');
     check((int)$heldDb->pdo()->query('PRAGMA cache_size')->fetchColumn()===-8192
         && (int)$heldDb->pdo()->query('PRAGMA temp_store')->fetchColumn()===1,

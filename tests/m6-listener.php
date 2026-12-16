@@ -168,8 +168,8 @@ $conf = tempnam(sys_get_temp_dir(), 'm6-openssl-');
 try {
     // CI hosts need not have a default openssl.cnf.
     file_put_contents($conf, "[req]\ndistinguished_name = dn\n[dn]\n[ext]\nsubjectAltName = DNS:localhost\nbasicConstraints = critical,CA:TRUE\n");
-    $options = ['config' => $conf, 'digest_alg' => 'sha256'];
-    $key = openssl_pkey_new($options + ['private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1']);
+    $options = ['config' => $conf, 'digest_alg' => 'sha256', 'private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA];
+    $key = openssl_pkey_new($options);
     $csr = openssl_csr_new(['commonName' => 'localhost'], $key, $options);
     $x509 = openssl_csr_sign($csr, null, $key, 1, $options + ['x509_extensions' => 'ext']);
     openssl_x509_export($x509, $pem);

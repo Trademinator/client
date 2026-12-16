@@ -410,7 +410,8 @@ final class Backup
 
     public static function syncFile(string $path): void
     {
-        $fh = fopen($path, 'rb');
+        // Windows FlushFileBuffers requires write access. Reopen without truncation.
+        $fh = fopen($path, PHP_OS_FAMILY === 'Windows' ? 'r+b' : 'rb');
         if ($fh === false) {
             throw new RuntimeException('Cannot reopen snapshot for synchronization.');
         }
