@@ -22,7 +22,7 @@ jobs:
       - uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
-          extensions: bcmath, curl, gmp, mbstring, pdo_sqlite
+          extensions: bcmath, curl, gmp, mbstring, pdo_sqlite, sodium, sockets, zip
           coverage: none
           tools: composer:v2
       - run: composer install --no-interaction --prefer-dist --no-progress
