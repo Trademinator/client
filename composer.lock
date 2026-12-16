@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "34983237cfb71faac34933722c8fdeb0",
+    "content-hash": "cc990eaa8414c12edb1f78676951068b",
     "packages": [
         {
             "name": "ccxt/ccxt",

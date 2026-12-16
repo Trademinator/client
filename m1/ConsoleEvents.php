@@ -49,7 +49,7 @@ final class ConsoleEvents
                 $level = (string) ($record['level'] ?? 'info');
                 $event = (string) ($record['event'] ?? 'event');
                 $color = match ($level) {
-                    'error' => 'red', 'warning' => 'yellow', 'debug' => 'gray',
+                    'error', 'critical' => 'red', 'warning' => 'yellow', 'debug' => 'gray',
                     default => str_contains($event, 'request') ? 'cyan' : 'green',
                 };
                 $escape = static fn(string $text): string => OutputFormatter::escape(EventRecord::safeText($text));

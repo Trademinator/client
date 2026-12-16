@@ -11,6 +11,10 @@ use RuntimeException;
 /** One bounded, credential-safe event shared by local log and console sinks. */
 final class EventRecord
 {
+    public const LEVELS = [
+        'debug' => 0, 'info' => 1, 'notice' => 2, 'success' => 3, 'warning' => 4, 'error' => 5, 'critical' => 6,
+    ];
+
     private static array $secrets = [];
 
     public static function hideSecret(string $secret): void
@@ -20,7 +24,7 @@ final class EventRecord
 
     public static function create(string $level, string $event, array $context, string $runId, string $message = ''): array
     {
-        if (!in_array($level, ['debug', 'info', 'warning', 'error'], true)) { throw new RuntimeException('Unknown event level.'); }
+        if (!isset(self::LEVELS[$level])) { throw new RuntimeException('Unknown event level.'); }
         $nodes = 128;
         $bytes = 16384;
         return [
@@ -38,6 +42,17 @@ final class EventRecord
     public static function safeText(string $value, int $limit = 2048): string
     {
         if (self::$secrets !== []) { $value = strtr($value, self::$secrets); }
+        // Diagnostic messages may echo URL credentials, headers or serialized authentication fields.
+        if (strpbrk($value, " :=\t") !== false) {
+            $value = preg_replace('~(://)[^/\s@]+@~', '$1[REDACTED]@', $value) ?? '[REDACTED]';
+            $value = preg_replace('~\b(Bearer|Basic)\h+\S+~i', '$1 [REDACTED]', $value) ?? '[REDACTED]';
+            $value = preg_replace(
+                '~((?:api[-_]?key|access[-_]?key|password|passwd|passphrase|secret|token|signature|authorization|cookie|totp|otp|recovery[-_]?code)["\x27]?\s*[:=]\s*).*~is',
+                '$1[REDACTED]', $value
+            ) ?? '[REDACTED]';
+        }
+        // Most market fields are printable ASCII. Avoid a JSON round trip on the daemon's hot path.
+        if (strlen($value) <= $limit && preg_match('/^[\x20-\x7e]*$/D', $value) === 1) { return $value; }
         $value = json_decode(json_encode($value, JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR), true, 512, JSON_THROW_ON_ERROR);
         $value = preg_replace_callback('/[\x{0000}-\x{001f}\x{007f}-\x{009f}\p{Cf}\x{2028}\x{2029}]/u',
             static fn(array $match): string => substr(json_encode($match[0], JSON_THROW_ON_ERROR), 1, -1), $value) ?? '[invalid text]';
@@ -85,6 +100,6 @@ final class EventRecord
     private static function sensitiveKey(string $key): bool
     {
         $key = strtolower(preg_replace('/[^a-zA-Z0-9]/', '', $key) ?? '');
-        return $key === 'key' || (bool) preg_match('/password|passwd|passphrase|secret|token|authorization|cookie|credential|apikey|accesskey|privatekey|mnemonic|seedphrase|signature/', $key);
+        return in_array($key, ['key', 'otp'], true) || (bool) preg_match('/password|passwd|passphrase|secret|token|authorization|cookie|credential|apikey|accesskey|privatekey|mnemonic|seedphrase|signature|totp|otpcode|recoverycode|sessionid|sessionkey|signingkey/', $key);
     }
 }

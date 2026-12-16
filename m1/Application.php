@@ -14,6 +14,11 @@ final class Application
         $console = null;
         $daemon = null;
         try {
+            if (in_array($command, ['web-setup','instances','languages','ui'], true)) {
+                require_once dirname(__DIR__).'/vendor/autoload.php';
+                self::output(\Trademinator\Client\M6\Cli::run($command, array_slice($argv, 2)));
+                return 0;
+            }
             $options = [];
             foreach (array_slice($argv, 2) as $arg) {
                 if (in_array($arg, ['--verbose', '-v'], true)) {
@@ -27,7 +32,7 @@ final class Application
                 $options[$m[1]] = $m[2];
             }
             if ($command === 'help') { $this->help(); return 0; }
-            if ($command === 'version') { self::output(['milestone'=>'M4','version'=>'4.0.0-rc2']); return 0; }
+            if ($command === 'version') { self::output(['milestone'=>'M6','version'=>\Trademinator\Client\M6\Foundation::VERSION]); return 0; }
             if ($command === 'doctor') { return $this->doctor(); }
             if ($command === 'run') {
                 $autoload = dirname(__DIR__).'/vendor/autoload.php';
@@ -220,7 +225,13 @@ final class Application
             && is_file(dirname(__DIR__).'/vendor/symfony/console/Output/StreamOutput.php')
             && is_file(dirname(__DIR__).'/vendor/symfony/service-contracts/ResetInterface.php');
         $ready = PHP_VERSION_ID>=80300 && PHP_INT_SIZE===8 && extension_loaded('pdo_sqlite') && extension_loaded('bcmath') && extension_loaded('curl') && extension_loaded('openssl') && extension_loaded('gmp') && extension_loaded('mbstring') && $asyncDns && $consoleAvailable;
-        self::output(['milestone'=>'M2','status'=>$ready?'ready':'missing_requirements','php'=>PHP_VERSION,'platform'=>PHP_OS_FAMILY,
+        self::output(['milestone'=>'M6','web_ui'=>[
+            'listener'=>is_file(dirname(__DIR__).'/vendor/ratchet/rfc6455/src/Messaging/MessageBuffer.php')
+                && is_file(dirname(__DIR__).'/vendor/react/socket/src/SocketServer.php')
+                && is_file(dirname(__DIR__).'/m6/web/index.html'),
+            'argon2id'=>defined('PASSWORD_ARGON2ID'), 'totp'=>extension_loaded('sodium'),
+            'lan_discovery'=>extension_loaded('sockets'),
+        ],'status'=>$ready?'ready':'missing_requirements','php'=>PHP_VERSION,'platform'=>PHP_OS_FAMILY,
             'architecture_bits'=>PHP_INT_SIZE*8,'extensions'=>['pdo_sqlite'=>extension_loaded('pdo_sqlite'),'bcmath'=>extension_loaded('bcmath'),'curl'=>extension_loaded('curl'),'openssl'=>extension_loaded('openssl'),'gmp'=>extension_loaded('gmp'),'mbstring'=>extension_loaded('mbstring')],
             'console_dependencies'=>$consoleAvailable, 'console_dependency_hint'=>$consoleAvailable?null:'Run composer install from the Client directory.',
             'curl_async_dns'=>$asyncDns,
@@ -237,7 +248,11 @@ final class Application
     private function help(): void
     {
         echo <<<'HELP'
-Trademinator Client M4 — exchange reconciliation and paper trading (no live order execution)
+Trademinator Client M6 — local Web UI and activity
+  php bin/client.php web-setup [--config=PATH] [--data-dir=PATH] [--replace] [--totp | --password-stdin]
+  php bin/client.php instances [--lan] [--manual=URL] [--save=URL --label=NAME | --forget=URL]
+  php bin/client.php languages [--config=PATH] [--template=LOCALE | --install=PATH [--sha256=HASH] | --remove=LOCALE]
+  php bin/client.php ui [--config=PATH] [--command=commands|status|activity.history|instances.list] [--args=JSON]
   php bin/client.php doctor
   php bin/client.php init [--config=PATH] [--data-dir=PATH]
   php bin/client.php run [--config=PATH] [--data-dir=PATH] [--seconds=60]

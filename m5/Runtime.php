@@ -293,7 +293,10 @@ final class Runtime
             if (!is_resource($this->process)) { $this->process = null; throw new RuntimeException('Cannot start execution worker.'); }
             $this->startedAt = $this->now(); $this->revokedAt = null; $this->termSent = false; $this->killSent = false;
             $this->last = ['state' => $operation === 'recover' ? 'recovering' : 'starting', 'operation' => $operation];
-            ($this->log)('info', 'execution_worker_started', ['operation' => $operation, 'market_id' => $market['id']], 'Execution work was delegated to the supervised child.');
+            ($this->log)('info', 'execution_worker_started', [
+                'operation' => $operation, 'market_id' => $market['id'],
+                'exchange' => $market['exchange'], 'symbol' => $market['symbol'],
+            ], 'Execution work was delegated to the supervised child.');
         } catch (Throwable) {
             $this->last = ['state' => 'failed', 'reason' => 'worker_start_failed'];
             $this->revoke('worker_start_failed');

@@ -1,0 +1,100 @@
+<?php
+declare(strict_types=1);
+
+namespace Trademinator\Client\M6;
+
+use InvalidArgumentException;
+use RuntimeException;
+
+/** Canonical vocabulary. Only registered commands can cross the UI boundary.
+ * The local OS-authenticated control socket retains its legacy commands separately.
+ */
+final class Registry
+{
+    private const FILTERS = ['severity','exchange','market','event','search','limit'];
+    private const COMMANDS = [
+        'hello'                => ['public', ['locale'], 'catalog'],
+        'auth.login'           => ['public', ['password','code','remember'], 'session'],
+        'auth.resume'          => ['public', ['token'], 'session'],
+        'auth.logout'          => ['read', [], 'ack'],
+        'auth.reauthenticate'  => ['read', ['password','code'], 'session'],
+        'auth.sessions'        => ['read', [], 'sessions'],
+        'auth.revoke'          => ['reauth', ['id','confirm'], 'ack'],
+        'commands'             => ['read', [], 'commands'],
+        'status'               => ['read', [], 'status'],
+        'instances.list'       => ['read', [], 'instances'],
+        'activity.history'     => ['read', self::FILTERS, 'events'],
+        'activity.subscribe'   => ['read', self::FILTERS, 'stream'],
+        'activity.unsubscribe' => ['read', [], 'ack'],
+    ];
+    private const LOCAL = ['commands','status','instances.list','activity.history'];
+
+    public static function describe(): array
+    {
+        $items = [];
+        foreach (self::COMMANDS as $name => [$level, $args, $result]) {
+            $items[$name] = [
+                'parameters' => $args, 'permission' => $level === 'public' ? 'public' : 'administrator',
+                'confirmation' => $level === 'public' ? 'none' : $level, 'result' => $result,
+                'help_key' => 'command.'.str_replace('.', '_', $name),
+                'interfaces' => in_array($name, self::LOCAL, true) ? ['web','cli'] : ['web'],
+            ];
+        }
+        return $items;
+    }
+
+    public static function validate(string $command, array $args, string $interface): string
+    {
+        if (!isset(self::COMMANDS[$command]) || !in_array($interface, ['web','cli'], true)
+            || ($interface === 'cli' && !in_array($command, self::LOCAL, true))) {
+            throw new RuntimeException('unknown_command');
+        }
+        [$level, $allowed] = self::COMMANDS[$command];
+        if (array_diff(array_keys($args), $allowed)) { throw new InvalidArgumentException('invalid_arguments'); }
+        foreach ($args as $key => $value) {
+            $valid = match ($key) {
+                'limit' => is_int($value),
+                'remember', 'confirm' => is_bool($value),
+                default => is_string($value) && strlen($value) <= ($key === 'password' ? 1024 : 128),
+            };
+            if (!$valid) { throw new InvalidArgumentException('invalid_arguments'); }
+        }
+        return $level;
+    }
+
+    /** Single expansion. A placeholder is a value, never an executable. */
+    public static function expand(string $name, array $args, array $aliases): array
+    {
+        if (!isset($aliases[$name])) { return [$name, $args]; }
+        $rule = $aliases[$name];
+        $expanded = [];
+        foreach ($rule['args'] ?? [] as $key => $value) {
+            if (is_string($value) && str_starts_with($value, '$')) {
+                $param = substr($value, 1);
+                if (!array_key_exists($param, $args)) { throw new InvalidArgumentException('missing_argument'); }
+                $value = $args[$param];
+            }
+            $expanded[$key] = $value;
+        }
+        return [$rule['command'], $expanded];
+    }
+
+    public static function aliases(mixed $rules): array
+    {
+        if (!is_array($rules) || count($rules) > 100) { throw new InvalidArgumentException('Invalid command_aliases.'); }
+        foreach ($rules as $name => $rule) {
+            if (!is_string($name) || !preg_match('/^[a-z][a-z0-9_-]{0,47}$/D', $name)
+                || isset(self::COMMANDS[$name]) || !is_array($rule) || array_diff(array_keys($rule), ['command','args'])
+                || !in_array($rule['command'] ?? null, self::LOCAL, true)
+                || !is_array($rule['args'] ?? []) || array_diff(array_keys($rule['args'] ?? []), self::COMMANDS[$rule['command']][1])) {
+                throw new InvalidArgumentException('Invalid internal command alias.');
+            }
+            foreach ($rule['args'] ?? [] as $value) {
+                if ((!is_string($value) && !is_int($value)) || strlen((string)$value) > 128) {
+                    throw new InvalidArgumentException('Invalid command alias value.');
+                }
+            }
+        }
+        return $rules;
+    }
+}

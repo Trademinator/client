@@ -6,6 +6,7 @@ namespace Trademinator\Client\M1;
 
 use RuntimeException;
 use Throwable;
+use Trademinator\Client\M6\{Foundation, LogArchive};
 
 /** Local core loop with nonblocking M2 reads. It never submits exchange orders. */
 final class Daemon
@@ -19,6 +20,8 @@ final class Daemon
     private ?\Closure $commandHandler = null;
     private ?\Closure $shutdownHandler = null;
     private ?\Closure $stopHandler = null;
+    private ?Foundation $foundation = null;
+    private ?LogArchive $archive = null;
     private ?Control $control = null;
     private bool $stopping = false;
     private string $state = 'created';
@@ -55,6 +58,10 @@ final class Daemon
         $this->state = 'starting';
         $signals = [];
         try {
+            $this->foundation = new Foundation($this->config, $this->status(...));
+            if (!$this->config->legacyRotation) {
+                $this->archive = new LogArchive($this->paths->logDir, $this->config->logging);
+            }
             $this->log('info', 'daemon_starting', ['pid' => getmypid(), 'mode' => $this->config->serverUrl === '' ? 'local_core' : 'server_intelligence'], 'Starting Trademinator Client.');
             if (is_file($this->paths->statusFile)) {
                 $previous = json_decode((string) file_get_contents($this->paths->statusFile), true);
@@ -71,6 +78,15 @@ final class Daemon
             // Initialize and verify storage while the exclusive data-directory lock is held.
             $this->tick();
             $this->control = new Control($this->paths, fn(string $command, array $args): array => $this->dispatch($command, $args));
+            try {
+                $this->foundation->start();
+                $web = $this->foundation->overview();
+                if ($web['state'] === 'listening') {
+                    $this->log('info', 'web_ui_ready', $web['instance'], 'Web UI listening at '.$web['instance']['url']);
+                }
+            } catch (Throwable $failure) {
+                $this->log('warning', 'web_ui_unavailable', ['reason'=>$failure->getMessage()], 'Web UI unavailable. Local control remains active.');
+            }
             $this->state = 'running';
             $this->log('info', 'daemon_started', ['recovered_after_unclean_shutdown' => $this->recovered,
                 'trading_enabled' => ($this->componentStatus['live_order_execution'] ?? false) === true], 'Client is running; local control is ready.');
@@ -79,6 +95,14 @@ final class Daemon
             $nextStatus = hrtime(true) / 1e9 + 1;
             while (!$this->stopping) {
                 $this->control->poll();
+                try { $this->foundation?->poll(); }
+                catch (Throwable) {
+                    try { $this->foundation?->close(); } catch (Throwable) {}
+                    $this->foundation = null;
+                    $this->log('warning', 'web_ui_stopped', [], 'Web UI stopped. Local control remains active.');
+                }
+                try { $this->archive?->poll(); }
+                catch (Throwable) { /* A maintenance failure cannot stop the trading loop. */ }
                 $now = hrtime(true) / 1e9;
                 if ($seconds > 0 && $now - $this->started >= $seconds) { $this->stop(); }
                 if ($this->stopping) { break; }
@@ -105,6 +129,7 @@ final class Daemon
             } catch (Throwable $error) { $exitCode = 1; $this->state = 'failed'; $this->lastError ??= EventRecord::safeText($error->getMessage()); }
             try { $this->log('info', 'daemon_stopped', ['exit_code' => $exitCode], 'Client process stopped.'); $this->writeStatus(); }
             catch (Throwable $error) { $exitCode = 1; $this->state = 'failed'; $this->lastError ??= EventRecord::safeText($error->getMessage()); }
+            try { $this->foundation?->close(); } catch (Throwable) {}
             $this->control?->close();
             foreach ($signals as $signal => $handler) { pcntl_signal($signal, $handler); }
             flock($lock, LOCK_UN);
@@ -141,6 +166,9 @@ final class Daemon
     private function dispatch(string $command, array $arguments): array
     {
         if ($command === 'status') { return $this->status(); }
+        if ($command === 'ui' && $this->foundation !== null) {
+            return $this->foundation->read($arguments['name'] ?? '', $arguments['args'] ?? []);
+        }
         if ($command === 'stop') { $this->stop(); return ['state' => 'stopping', 'run_id' => $this->runId]; }
         if ($command === 'reload') {
             try { $this->log('info', 'configuration_reloading', [], 'Checking the updated configuration.'); } catch (Throwable) { /* Continue validation if file logging fails. */ }
@@ -154,6 +182,8 @@ final class Daemon
             // The runtime has committed its new settings. A reporting failure must
             // never make the displayed Config silently disagree with that runtime.
             $this->config = $candidate;
+            $this->foundation?->configure($candidate);
+            $this->archive = $candidate->legacyRotation ? null : new LogArchive($this->paths->logDir, $candidate->logging);
             $this->configGeneration++;
             $result = ['state' => $this->state, 'config_generation' => $this->configGeneration, 'config' => $this->config->toArray()];
             try {
@@ -177,7 +207,7 @@ final class Daemon
     public function status(): array
     {
         $writes = ($this->componentStatus['live_order_execution'] ?? false) === true;
-        return ['milestone' => 'M4', 'mode' => $writes ? 'live_execution' : ($this->config->paperTrading['enabled'] ? 'paper_trading' : ($this->config->serverUrl === '' ? 'local_core' : 'server_intelligence')),
+        return ['milestone' => 'M6', 'web_ui' => $this->foundation?->overview(), 'mode' => $writes ? 'live_execution' : ($this->config->paperTrading['enabled'] ? 'paper_trading' : ($this->config->serverUrl === '' ? 'local_core' : 'server_intelligence')),
             'trading_enabled' => $writes, 'state' => $this->state,
             'pid' => getmypid(), 'run_id' => $this->runId, 'uptime_seconds' => $this->started > 0 ? round(hrtime(true) / 1e9 - $this->started, 3) : 0,
             'updated_at' => gmdate('Y-m-d\TH:i:s\Z'), 'data_dir' => $this->paths->dataDir,
@@ -200,10 +230,11 @@ final class Daemon
 
     public function log(string $level, string $event, array $context = [], string $message = ''): void
     {
-        $levels = ['debug' => 0, 'info' => 1, 'warning' => 2, 'error' => 3];
+        $levels = EventRecord::LEVELS;
         if (!isset($levels[$level])) { throw new RuntimeException('Unknown log level.'); }
         $record = EventRecord::create($level, $event, $context, $this->runId, $message);
-        if ($this->eventSink !== null) {
+        try { $this->foundation?->publish($record); } catch (Throwable) { /* Isolate optional sinks. */ }
+        if ($this->eventSink !== null && $levels[$level] >= $levels[$this->config->logging['console_level']]) {
             try { ($this->eventSink)($record); } catch (Throwable) { /* Console failures cannot interrupt the daemon or disk logging. */ }
         }
         if ($levels[$level] < $levels[$this->config->logLevel]) { return; }
@@ -211,7 +242,13 @@ final class Daemon
         $path = $this->paths->logDir.'/client.jsonl';
         if (is_link($path)) { throw new RuntimeException('Unsafe log path.'); }
         clearstatcache(true, $path);
-        if (is_file($path) && filesize($path) + strlen($line) > $this->config->logMaxBytes) {
+        if ($this->archive !== null) {
+            $limit = min($this->config->logMaxBytes, $this->config->logging['max_bytes']);
+            if (is_file($path) && (filesize($path) + strlen($line) > $limit
+                || gmdate('Y-m-d', filemtime($path)) !== gmdate('Y-m-d'))) {
+                $this->archive->rotate($path);
+            }
+        } elseif (is_file($path) && filesize($path) + strlen($line) > $this->config->logMaxBytes) {
             foreach (glob($path.'.*') ?: [] as $older) {
                 $suffix = substr($older, strlen($path) + 1);
                 if (preg_match('/^[0-9]+$/D', $suffix) && (int) $suffix > $this->config->logKeep) {
