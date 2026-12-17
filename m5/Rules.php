@@ -178,12 +178,10 @@ final class Rules
 
     public static function feeAsset(array $r,string $side): string
     {
-        return match($r['fee_asset']) {
-            'get'=>$side==='buy'?'base':'quote',
-            'give','either'=>$side==='buy'?'quote':'base',
-            'base','quote'=>$r['fee_asset'],
-            default=>throw new RuntimeException('Unsupported fee asset.'),
-        };
+        // Kraken's unresolved bound reserves the spent currency. It is not an
+        // actual fee denomination; prospective SELL decisions still use either.
+        $mode=$r['fee_asset']==='either'?'give':$r['fee_asset'];
+        return \Trademinator\Client\M3\Profit::calculator()->feeMode(['side'=>$side,'fee_mode'=>$mode])['fee_mode'];
     }
     public static function price(array $r,string $side,string $raw): string
     {
@@ -192,7 +190,10 @@ final class Rules
     public static function reserveUnit(array $r,string $side,string $price): string
     {
         $fee=self::feeAsset($r,$side);$rate=self::sizingFee($r);
-        if ($side==='sell') { return $fee==='base'?D::add('1',$rate):'1'; }
+        if ($side==='sell') {
+            return \Trademinator\Client\M3\Profit::calculator()->reservation(['sold_base'=>'1','fee_rate'=>$rate,
+                'fee_mode'=>$r['fee_asset']==='either'?'either':$fee])['base_debit'];
+        }
         $exact=bcmul($price,$fee==='quote'?D::add('1',$rate):'1',48);
         $rounded=bcadd($exact,'0',24);
         return bccomp($exact,$rounded,48)>0?bcadd($rounded,'0.000000000000000000000001',24):$rounded;

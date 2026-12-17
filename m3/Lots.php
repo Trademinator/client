@@ -7,6 +7,15 @@ namespace Trademinator\Client\M3;
 /** Acquisition fragments retain original time, unit BUY cost and provenance. */
 final class Lots
 {
+    public static function originalKey(array $lot): string
+    {
+        $origin=$lot['origin']??[];$key=$lot['source_key'];
+        while (in_array($origin['kind']??null,['hard_point','transfer'],true)) {
+            $key=$origin['source_key']??$key;$origin=$origin['acquisition']??[];
+        }
+        return $key;
+    }
+
     public static function fees(array $row): array
     {
         $meta = Numbers::decode($row['metadata_json'] ?? '{}');
@@ -46,6 +55,7 @@ final class Lots
             if ($isOrder) {
                 $baseFee = '0';
                 $quoteFee = '0';
+                $otherFee = '0';
                 foreach ($part['fees'] as $fee) {
                     if ($fee['currency'] === $market['base_currency']) {
                         $baseFee = Numbers::add($baseFee, $fee['cost']);
@@ -53,26 +63,41 @@ final class Lots
                     if ($fee['currency'] === $market['quote_currency']) {
                         $quoteFee = Numbers::add($quoteFee, $fee['cost']);
                     }
+                    if (!in_array($fee['currency'],[$market['base_currency'],$market['quote_currency']],true) && bccomp($fee['cost'],'0',24)>0) { $otherFee=null; }
                 }
-                $quantity = Numbers::sub($part['amount'], $baseFee);
+                $normalized=Profit::calculator()->acquisition(['gross_base'=>$part['amount'],'gross_quote_cost'=>$part['cost'],
+                    'base_fee'=>$baseFee,'quote_fee'=>$quoteFee,'other_fee_quote_cost'=>$otherFee]);
+                $quantity = $normalized['acquisition_quantity'];
+                // Display the evidenced fill price; unknown third-asset fees still
+                // leave the authoritative acquisition basis null in the receipt.
                 $cost = Numbers::add($part['cost'], $quoteFee);
                 if (bccomp($quantity, '0', 24) === 0) {
                     continue;
                 }
                 $part = ['id' => $part['id'],'quantity' => $quantity,'unit_cost' => Numbers::decimal(bcdiv($cost, $quantity, 24)),
-                    'cost_amount' => $cost,'acquired_at' => Numbers::iso($part['timestamp']),
+                    'cost_amount' => $normalized['acquisition_cost'],'acquired_at' => Numbers::iso($part['timestamp']),
+                    'profit_acquisition'=>$normalized,
                     'origin' => ['kind' => 'fill','order_id' => $row['id'],'trade_id' => $part['id'],'buy_price' => $part['price'],'quote_currency' => $market['quote_currency']]];
             }
             if (bccomp($part['quantity'], '0', 24) === 0) {
                 continue;
             }
-            $part['cost_amount'] ??= $part['unit_cost'] === null ? null : Numbers::decimal(bcmul($part['quantity'], $part['unit_cost'], 24));
+            if (!array_key_exists('cost_amount',$part)) {
+                $part['cost_amount']=$part['unit_cost']===null?null:Numbers::decimal(bcmul($part['quantity'],$part['unit_cost'],24));
+            }
+            // Rounded legacy transfer prices cannot establish the original ratio. Refresh
+            // the traced link from fills/archives before making this inventory available.
+            if (($part['origin']['kind']??null)==='transfer' && !isset($part['profit_transfer'])) {
+                $part['cost_amount']=$part['acquisition_cost']=$part['unit_cost']=null;
+            }
             $part['source_key'] = $prefix.':'.$part['id'];
             $part['source_type'] = $type;
             $part['source_id'] = $row['id'];
             $part['available_at'] = $isOrder ? $part['acquired_at'] : $row['occurred_at'];
-            $part['acquisition_quantity'] = $part['quantity'];
-            $part['acquisition_cost'] = $part['cost_amount'];
+            $part['acquisition_quantity'] ??= $part['quantity'];
+            if (!array_key_exists('acquisition_cost',$part)) { $part['acquisition_cost']=$part['cost_amount']; }
+            $part['lifo_key'] ??= $part['source_key'];
+            $part['basis_id'] ??= $part['source_key'];
             $lots[] = $part;
         }
         return $lots;
@@ -87,21 +112,26 @@ final class Lots
             'amount' => $order['filled_quantity'], 'cost' => $order['cost_amount'], 'fees' => self::fees($order)]];
         $lots = [];
         foreach ($fills as $fill) {
-            $quantity = $fill['cost'];
             $spent = $fill['amount'];
+            $baseFee='0';$quoteFee='0';$otherFee='0';
             foreach ($fill['fees'] as $fee) {
-                if ($fee['currency'] === $sourceMarket['quote_currency']) { $quantity = Numbers::sub($quantity, $fee['cost']); }
-                if ($fee['currency'] === $sourceMarket['base_currency']) { $spent = Numbers::add($spent, $fee['cost']); }
+                if ($fee['currency'] === $sourceMarket['quote_currency']) { $baseFee=Numbers::add($baseFee,$fee['cost']); }
+                if ($fee['currency'] === $sourceMarket['base_currency']) { $spent = Numbers::add($spent, $fee['cost']);$quoteFee=Numbers::add($quoteFee,$fee['cost']); }
+                if (!in_array($fee['currency'],[$sourceMarket['base_currency'],$sourceMarket['quote_currency']],true) && bccomp($fee['cost'],'0',24)>0) { $otherFee=null; }
             }
-            if (bccomp($quantity, '0', 24) === 0) { continue; }
             // The fill directly prices the quote in the sold base only. Never
             // reuse that price as a cost in an unrelated valuation currency.
-            $cost = $inventoryMarket['quote_currency'] === $sourceMarket['base_currency'] ? $spent : null;
+            $normalized=Profit::calculator()->acquisition(['gross_base'=>$fill['cost'],'gross_quote_cost'=>$fill['amount'],
+                'base_fee'=>$baseFee,'quote_fee'=>$quoteFee,'other_fee_quote_cost'=>$otherFee]);
+            if (!$normalized['creates_lot']) { continue; }
+            $quantity = $normalized['acquisition_quantity'];
+            $cost = $inventoryMarket['quote_currency'] === $sourceMarket['base_currency'] ? $normalized['acquisition_cost'] : null;
             $id = 'quote:'.$fill['id'];
             $at = Numbers::iso($fill['timestamp']);
             $lots[] = ['id' => $id, 'source_key' => 'order:'.$order['id'].':'.$id,
                 'source_type' => 'order', 'source_id' => $order['id'], 'quantity' => $quantity,
                 'unit_cost' => $cost === null ? null : Numbers::decimal(bcdiv($cost, $quantity, 24)),
+                'profit_acquisition'=>$normalized,
                 'cost_amount' => $cost, 'acquisition_quantity' => $quantity, 'acquisition_cost' => $cost,
                 'acquired_at' => $at, 'available_at' => $at,
                 'origin' => ['kind' => 'quote_fill', 'order_id' => $order['id'], 'trade_id' => $fill['id'],

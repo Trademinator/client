@@ -16,7 +16,7 @@ use function React\Async\await;
  * Shared M3 financial preparation with fresh exchange evidence and exclusive
  * ownership through evaluation. No exchange writes or authorization are supplied here.
  */
-final class Comptability implements StrategyAccountingPort
+final class Comptability implements StrategyAccountingPort, ProfitAccountingPort
 {
     private readonly Reconciler $reconciler;
     private readonly Accounting $accounting;
@@ -192,10 +192,15 @@ final class Comptability implements StrategyAccountingPort
 
     public function sellCapacity(array $market,string $price,array $rules,string $minimumProfit,string $reservedBase): string
     {
+        return $this->sellDecision($market,$price,$rules,$minimumProfit,$reservedBase)['sell_quantity'];
+    }
+
+    public function sellDecision(array $market,string $price,array $rules,string $minimumProfit,string $reservedBase): array
+    {
         $this->assertEvaluationScope($market);
         $this->assertCurrent($market);
         $m=$this->market($market);
-        return $this->accounting->profitableSellCapacity($m['account_id'],$m['id'],$price,Rules::sizingFee($rules),
+        return $this->accounting->profitableSellDecision($m['account_id'],$m['id'],$price,Rules::sizingFee($rules),
             $rules['fee_asset']==='either'?'either':Rules::feeAsset($rules,'sell'),$minimumProfit,$reservedBase);
     }
 }

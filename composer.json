@@ -22,7 +22,8 @@
         "react/socket": "^1.17",
         "symfony/console": "^7.4",
         "trademinator/bcmath": "^0.1.0",
-        "trademinator/indicators": "^0.1.0"
+        "trademinator/indicators": "^0.1.0",
+        "trademinator/profit": "dev-main"
     },
     "autoload": {
         "psr-4": {
@@ -40,6 +41,7 @@
     },
     "scripts": {
         "test": [
+            "@test:profit",
             "@php tests/run.php",
             "@php tests/m1.php",
             "@php tests/m2.php",
@@ -205,7 +207,8 @@
             "@php tests/m6-logs.php",
             "@php tests/m6-protocol.php",
             "@php tests/m6-daemon.php"
-        ]
+        ],
+        "test:profit": "@php tests/profit.php"
     },
     "config": {
         "sort-packages": true,
@@ -215,5 +218,11 @@
         }
     },
     "minimum-stability": "stable",
-    "prefer-stable": true
+    "prefer-stable": true,
+    "repositories": [
+        {
+            "type": "vcs",
+            "url": "https://github.com/Trademinator/profit.git"
+        }
+    ]
 }
