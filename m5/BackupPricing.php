@@ -71,7 +71,9 @@ final class BackupPricing
     {
         if (!$rows || $period<=0 || $horizon<=0) { return null; }
         $buy=$side==='buy';
-        $width=$horizon%$period===0?intdiv($horizon,$period):1;
+        $selected=$winner['method']??'linear_regression';
+        $width=$selected==='windows'?(int)ceil($horizon/$period):($horizon%$period===0?intdiv($horizon,$period):1);
+        if ($selected==='extreme') { $width=1; }
         if ($width>count($rows)) { $width=1; }
         $distances=[];
         for ($i=count($rows)-$width;$i>=0;$i-=$width) {
@@ -79,17 +81,22 @@ final class BackupPricing
             $d=$buy?D::sub($rows[$i][1],D::min(...$extremes)):D::sub(D::max(...$extremes),$rows[$i][1]);
             $distances[]=D::max('0',$d);
         }
-        $speed=D::div(self::median($distances),(string)($width*$period));
+        $movement=self::median($distances);
+        $duration=(string)($width*$period);
+        // Avoid truncating a repeating decimal speed before rounding to the exchange tick.
+        $projectedGap=D::div(D::mul($movement,(string)$horizon),$duration);
+        $speed=D::div($movement,$duration);
         $method=$width*$period===$horizon?'equivalent_windows':'open_extreme';
         $ahead=$horizon/$period;
         $length=$winner['length']??(int)ceil(3*$ahead);
         $percentile=$winner['percentile']??($buy?15:85);
-        $fit=ExcursionFit::fit($rows,$buy?3:2,$length,$ahead);
+        $fit=$selected==='linear_regression'?ExcursionFit::fit($rows,$buy?3:2,$length,$ahead):null;
         if ($fit) {
             $estimate=ExcursionFit::price($fit,$percentile);
             if ($estimate!==null) {
                 $distance=$buy?D::sub($main,$estimate):D::sub($estimate,$main);
                 if (D::cmp($distance,'0')>0) {
+                    $projectedGap=$distance;
                     $speed=D::div($distance,(string)$horizon);
                     $method='linear_regression';
                 }
@@ -98,10 +105,11 @@ final class BackupPricing
         $close=ExcursionFit::fit($rows,4,$length,$ahead);
         if ($close) { $direction['close']=$close['slope']<=>0; }
         $scaled=D::mul($localAtr,bcsqrt(D::div((string)$horizon,(string)$period),24));
-        $cap=D::min($serverAtr,$scaled);
+        $multiple=$winner['atr_multiple']??'1';
+        $cap=D::min($serverAtr,D::mul($scaled,$multiple));
         $confidence=$direction?D::div((string)array_sum($direction),(string)count($direction)):'0';
         $factor=D::add('1',D::mul($confidence,$buy?'-0.10':'0.10'));
-        $gap=D::min($cap,D::mul(D::mul($speed,(string)$horizon),$factor));
+        $gap=D::min($cap,D::mul($projectedGap,$factor));
         if (D::cmp($gap,$tick)<0) { return null; }
         $price=$buy?D::sub($main,$gap):D::add($main,$gap);
         if (D::cmp($price,'0')<=0) { return null; }

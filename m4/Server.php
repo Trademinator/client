@@ -28,11 +28,23 @@ final class Server
         return [];
     }
 
+    public function forecast(array $input,array $forecast):void
+    {
+        $ctx=$input['backup_context']??[];
+        if ($this->transport || !isset($ctx['calibration_scope'],$ctx['candles'],$ctx['local_atr'],$ctx['period_ms'])) { return; }
+        try {
+            $steps=(int)ceil($forecast['horizon']/$ctx['period_ms']);
+            \Trademinator\Client\M5\Competition::enqueue($this->config->dataDir,$ctx['calibration_scope'],$ctx['candles'],
+                $input['action'],$steps,['price'=>(float)$forecast['projection'],'scale'=>(float)$ctx['local_atr']*sqrt($steps)]);
+        } catch (\Throwable) {}
+    }
+
     public function calibration(array $signal,string $exchange,string $symbol,int $remaining):array
     {
         $context=$signal['backup_context']??[];
         if (!isset($context['candles'],$context['period_ms']) || $this->transport!==null) { return $signal; }
         unset($signal['backup_context']['winner']);
+        $signal['backup_context']['calibration_scope']=$exchange.'|'.$symbol.'|'.$context['period_ms'];
         try {
             $signal['backup_context']['winner']=\Trademinator\Client\M5\Competition::enqueue(
                 $this->config->dataDir,$exchange.'|'.$symbol.'|'.$context['period_ms'],$context['candles'],

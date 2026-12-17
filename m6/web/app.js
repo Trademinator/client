@@ -391,6 +391,11 @@ el('verify').onsubmit = async event => {
         await rpc('auth.reauthenticate', proof('admin-'));
         if (!el('reauth').open || id !== targetSession || action !== pendingCommercial) return;
         if (action) {
+            if (action.command === 'market.evaluate') {
+                await rpc(action.command, action.args);
+                el('reauth').close();
+                return;
+            }
             if (action.command === 'backup.configure') {
                 const result = await rpc(action.command, action.args);
                 el('cpu-status').textContent = 'Saved ' + result.percent + '%';
@@ -484,6 +489,14 @@ let detailTimer;
 function marketDetail(record) {
     clearInterval(detailTimer);
     document.getElementById('order-detail')?.remove();
+    if (record.event === 'live_market_evaluated' && !record.context.order_detail) {
+        rpc('market.detail',{market:record.context.market_id}).then(detail => {
+            if (active && el('detail').open && el('detail').dataset.at === record.at) {
+                marketDetail({...record,context:{...record.context,order_detail:detail}});
+            }
+        }).catch(report);
+        return;
+    }
     const data = record.context?.order_detail;
     if (!data?.current) return;
     const box = document.createElement('section');
@@ -498,8 +511,36 @@ function marketDetail(record) {
     tick();
     detailTimer = setInterval(tick, 1000);
     el('detail').onclose = () => clearInterval(detailTimer);
+    box.dataset.scope = JSON.stringify([record.exchange,record.market,record.context.paper_run,record.context.account_id]);
+    if (record.context.paper_run || record.context.account_id) {
+        const mode = record.context.paper_run ? 'paper' : 'live';
+        const evaluate = text('button', mode === 'live' ? 'Evaluate live orders' : 'Evaluate paper orders', 'btn btn-secondary');
+        evaluate.type = 'button';
+        evaluate.onclick = () => {
+            if (!confirm('Evaluate ' + mode + ' ' + record.exchange + ' ' + record.market + '? This can place or cancel orders.')) return;
+            pendingCommercial = {command:'market.evaluate',args:{exchange:record.exchange,symbol:record.market,mode,
+                account:record.context.paper_run || record.context.account_id,confirm:true}};
+            targetSession = null;
+            el('detail').close();
+            displayError('reauth-error');
+            el('reauth').showModal();
+        };
+        box.append(evaluate);
+    }
     box.append(text('h3', record.market + ' · Midpoint ' + fmt(data.current)), countdown);
+    const [base,quote] = record.market.split('/').map(encodeURIComponent);
+    const urls = {binance:'https://www.binance.com/en/trade/'+base+'_'+quote,
+        kraken:'https://pro.kraken.com/app/trade/'+base.toLowerCase()+'-'+quote.toLowerCase(),
+        cryptocom:'https://crypto.com/exchange/trade/'+base+'_'+quote,
+        bitso:'https://bitso.com/alpha/markets/'+base.toLowerCase()+'_'+quote.toLowerCase(),
+        ndax:'https://ndax.io/en/trade/'+base+quote};
+    if (Object.hasOwn(urls,record.exchange)) {
+        const link = text('a','Exchange market');
+        link.href = urls[record.exchange]; link.target = '_blank'; link.rel = 'noreferrer noopener';
+        box.append(text('p',''),link);
+    }
     for (const order of data.orders || []) {
+        if (order.eta) box.append(text('small',order.role+' · estimated fill '+new Date(order.eta).toLocaleString()));
         const direction = +order.distance > 0 ? 'above' : +order.distance < 0 ? 'below' : 'at';
         box.append(text('p', order.role.toUpperCase() + ' · ' + order.side + ' ' + fmt(order.remaining) +
             ' at ' + fmt(order.price) + ' · ' + fmt(Math.abs(order.distance)) + ' (' + pct(Math.abs(order.percent)) + ') ' + direction + ' midpoint'));
@@ -555,6 +596,7 @@ function eventRow(record) {
     const details = text('button', record.event, 'event-link');
     details.title = t('details');
     row.onclick = () => {
+        el('detail').dataset.at = record.at;
         marketDetail(record);
         el('payload').textContent = JSON.stringify(record, null, 2);
         el('detail').showModal();
@@ -573,6 +615,16 @@ function eventRow(record) {
 }
 
 function appendEvent(record) {
+    const detail = document.getElementById('order-detail');
+    if (detail && el('detail').open && (record.context?.order_detail?.next || record.event === 'live_market_evaluated') &&
+        detail.dataset.scope === JSON.stringify([record.exchange,record.market,record.context.paper_run,record.context.account_id])) {
+        el('detail').dataset.at = record.at;
+        const note = detail.querySelector('textarea')?.value;
+        marketDetail(record);
+        const field = document.querySelector('#order-detail textarea');
+        if (field && note) field.value = note;
+        el('payload').textContent = JSON.stringify(record, null, 2);
+    }
     const body = el('events');
     body.prepend(eventRow(record));
     if (body.childElementCount > 100) body.lastElementChild.remove();

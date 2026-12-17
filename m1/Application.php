@@ -85,7 +85,11 @@ final class Application
                     $paper?->requestCheck('wallet', $venue);
                     $live?->requestCheck('wallet', $venue, $account);
                 };
-                $refresh = static function () use (&$paper, &$live): void {
+                $refresh = static function (?array $evaluation=null) use (&$paper, &$live) {
+                    if ($evaluation!==null) {
+                        $target=$evaluation['mode']==='live'?$live:$paper;
+                        return $target?->manualReview($evaluation['exchange'],$evaluation['symbol'],$evaluation['account'])??false;
+                    }
                     $paper?->requestCheck('refresh');
                     $live?->requestCheck('refresh');
                 };
@@ -125,6 +129,7 @@ final class Application
                         if (!$settings['enabled']) { $daemon->log('info', 'server_disabled', [], 'Server integration is disabled; local core is running.'); }
                     }
                     $live->tick();
+                    foreach ($live->drainEvaluations() as $account) { $exchange->evaluation($account); }
                     if (($live->status()['qualified_scope_count'] ?? 0) > 0 || $live->hasWorker()) {
                         $runtime->tick();
                         // Existing M3 callbacks and watchers continue; do not race a

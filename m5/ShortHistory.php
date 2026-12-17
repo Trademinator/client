@@ -10,6 +10,7 @@ use function Trademinator\Indicators\normalize_ticker;
 final class ShortHistory
 {
     private array $cache=[];
+    private array $partial=[];
     public function __construct(private readonly object $feed) {}
 
     public static function periods(array $names,int $period,int $remaining):array
@@ -33,16 +34,21 @@ final class ShortHistory
         return [$smallest=>$supported[$smallest]]+$chosen;
     }
 
-    private function closed(string $symbol,string $name,int $ms,int $now):array
+    private function closed(string $symbol,string $name,int $ms,int $now,bool $refreshPartial=false):array
     {
         $rows=$this->cache[$symbol][$name]??[];
         $last=array_key_last($rows);
-        if ($last===null || $last+2*$ms<=$now) {
+        if ($refreshPartial || $last===null || $last+2*$ms<=$now) {
+            unset($this->partial[$symbol][$ms]);
             $since=$last!==null && $now-$last<500*$ms?$last+$ms:null;
             foreach ($this->feed->fetch_ohlcv($symbol,$name,$since,500) as $row) {
-                if (!is_int($row[0]) || $row[0]+$ms>$now) { continue; }
+                if (!is_int($row[0]) || $row[0]>$now) { continue; }
                 $bar=[$row[0]];
                 for ($i=1;$i<=5;$i++) { $bar[]=D::value(LiveFeed::decimal($row[$i]),$i!==5); }
+                if ($row[0]+$ms>$now) {
+                    $this->partial[$symbol][$ms]=$bar;
+                    continue;
+                }
                 $rows[$row[0]]=$bar;
             }
             ksort($rows);
@@ -68,6 +74,22 @@ final class ShortHistory
             catch (\Throwable) { continue; }
             if (count($rows)>=3) { $series[$ms]=$rows; }
         }
+        if (!$series || max(array_map('count',$series))<16 || !isset($context['observed'])) {
+            foreach (array_keys($this->feed->timeframes??[]) as $name) {
+                if (!preg_match('/^[1-9][0-9]{0,4}[mhdw]$/D',$name) || Application::periodMs($name)!==$period) { continue; }
+                try {
+                    $rows=$this->closed($symbol,$name,$period,$now,!isset($context['observed']));
+                    if (count($rows)>=16 && (!$series || max(array_map('count',$series))<16)) { $series[$period]=$rows; }
+                    $partial=$this->partial[$symbol][$period]??null;
+                    if (!isset($context['observed']) && $partial && $partial[0]===($context['closed_at_ms']??null)
+                        && $partial[0]<$now && $partial[0]+$period>$now) {
+                        $context['observed']=$partial;
+                        $context['elapsed_ms']=$now-$partial[0];
+                    }
+                } catch (\Throwable) {}
+                break;
+            }
+        }
         ksort($series);
         $direction=[];
         foreach ($series as $ms=>$rows) {
@@ -80,8 +102,8 @@ final class ShortHistory
                 $context['candles']=$rows;
             }
             $last=end($rows);
-            $direction[$ms]=D::cmp($last[4],$rows[count($rows)-3][4]);
-            $start=intdiv($now,$period)*$period;
+            if ($ms<$period) { $direction[$ms]=D::cmp($last[4],$rows[count($rows)-3][4]); }
+            $start=$context['closed_at_ms']??intdiv($now,$period)*$period;
             $part=array_values(array_filter($rows,fn($r)=>$r[0]>=$start));
             if (!empty($part) && $part[0][0]===$start && !isset($volume)) {
                 $volume='0';

@@ -18,6 +18,8 @@ final class StrategyProvider
     private readonly array $policy;
     private readonly int $periodMs;
     private ?array $captured=null;
+    private ?string $midpoint=null;
+    public function midpoint():?string { return $this->midpoint; }
 
     /** $read receives book/candles/risk, exact market identity, and fixed candle period. */
     public function __construct(private readonly StrategyLedger $ledger,array $market,
@@ -169,6 +171,7 @@ final class StrategyProvider
         // The provider owns observation time and age policy, never caller-supplied overrides.
         $context['now_ms']=$now;$context['stale_ms']=$this->policy['stale_ms'];
         $candidates=Strategy::candidates($m,$signal,$rules,$evidence,$context);
+        $this->midpoint=D::div(D::add($book['bids'][0][0],$book['asks'][0][0]),'2');
         $this->ledger->assertCurrent($m,$local);
         $lastClosed=$evidence['candles'][count($evidence['candles'])-1][0];
         $validUntil=min($cycle['expires_at_ms'],$observed+$this->policy['stale_ms'],
@@ -211,10 +214,19 @@ final class StrategyProvider
             $signal=$this->server->calibration($signal,$this->scope['exchange'],$this->scope['symbol'],
                 $input['context']['next_evaluation_ms']-($this->clock)());
         }
-        $session=new BackupSession($this->hypothetical,$this->clock);
+        $session=new BackupSession($this->hypothetical,$this->clock,$this->server?$this->server->forecast(...):null);
         $price=$session->choose($signal,$side,$main['price'],$input['rules']['tick_size'],
             $input['evidence']['book'][$side==='buy'?'bids':'asks'],($this->clock)(),
             $input['context']['next_evaluation_ms'],$eligible);
+        $rows=$signal['backup_context']['candles']??[];
+        if ($price!==null && count($rows)>=3) {
+            [$a,$b,$c]=array_slice($rows,-3);
+            if ($c[0]>$a[0] && D::cmp($c[4],$b[4])===D::cmp($b[4],$a[4])) {
+                $speed=D::div(D::mul(D::sub($c[4],$a[4]),'1000'),(string)($c[0]-$a[0]));
+                $session->trace['review_ms']=TwoOrder::nextReview(($this->clock)(),$input['context']['next_evaluation_ms'],
+                    $main['price'],$price,$speed,$signal['backup_context']['local_atr']);
+            }
+        }
         return [$price,$session->trace];
     }
 
@@ -235,6 +247,7 @@ final class StrategyProvider
         $ask=Numbers::decimal($book['asks'][0][0]??null);
         if (D::cmp($bid,'0')<=0 || D::cmp($bid,$ask)>=0) { throw new RuntimeException('Invalid review book.'); }
         $this->ledger->assertCurrent($market,$local);
+        $this->midpoint=D::div(D::add($ask,$bid),'2');
         return ['price'=>Rules::price($rules,$side,$side==='buy'?$ask:$bid),'minimum_profit'=>$this->policy['minimum_profit'],
             'risk'=>$risk['risk_factor'],'count'=>$local['quote_markets']];
     }

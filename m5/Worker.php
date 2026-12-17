@@ -140,6 +140,9 @@ final class Worker
             $publish('evaluating', 'evaluating_slot');
             $result = $execution->evaluate($market, $job['slot_ms'], $job['next_evaluation_ms'], $ports['consult'], $ports['strategy']);
             if (isset($result['backup_result'])) { $status['backup_result']=$result['backup_result']; }
+            if (($result['backup_result']??null)==='accepted' && isset($result['backup']['review_ms'])) {
+                $status['backup_due_ms']=$result['backup']['review_ms'];
+            }
             $reason = $result['status'] ?? 'evaluation_complete';
             if (!in_array($reason, ['duplicate_or_expired_slot', 'expired_slot', 'blocked_shared_currency',
                 'blocked_commercial', 'blocked_exchange_information', 'blocked_fee_policy', 'hold', 'expired_signal', 'no_order', 'submitted', 'retained', 'communication_warning'], true)) {
@@ -149,6 +152,15 @@ final class Worker
                 : (in_array($reason, ['duplicate_or_expired_slot', 'expired_slot', 'expired_signal'], true) ? 'deferred' : 'completed');
             if ($observation->walletReviewed() && $reason !== 'duplicate_or_expired_slot') {
                 $status += $observation->afterEvaluation();
+            }
+            if ($ports['strategy'] instanceof StrategyProvider && $ports['strategy']->midpoint()!==null) {
+                try {
+                    $detail=\Trademinator\Client\M6\MarketDetail::live($db,$job['market'],$observation->visible(),
+                        $ports['strategy']->midpoint(),$status['backup_due_ms']??$job['next_evaluation_ms']);
+                    $detailPath=$config->dataDir.'/runtime/detail-'.hash('sha256',$job['market']['id']).'.json';
+                    Paths::atomicStatusJson($detailPath,['market'=>$job['market']['id'],'detail'=>$detail]);
+                    $status['has_detail']=true;
+                } catch (Throwable) { $status['has_detail']=false; }
             }
             $publish($state, $reason);
             return 0;

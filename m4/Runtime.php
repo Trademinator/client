@@ -44,6 +44,17 @@ final class Runtime
         }
     }
 
+    public function manualReview(string $exchange,string $symbol,string $account):bool
+    {
+        foreach ($this->sessions??[] as $session) {
+            if ($session->manualReview($exchange,$symbol,$account)) { return true; }
+        }
+        $config=$this->config->paperTrading;
+        if (!$this->directory || $this->status['run_id']!==$account ||
+            ($config['execution_exchange']??null)!==$exchange || !isset($config['markets'][$symbol])) { return false; }
+        return touch($this->directory.'/evaluate-'.hash('sha256',$symbol));
+    }
+
     public function commercialChanged(array $markets): void
     {
         if (!$this->status['enabled'] || isset($this->config->paperTrading['markets'])) { return; }

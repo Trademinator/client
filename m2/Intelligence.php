@@ -71,7 +71,7 @@ final class Intelligence
             }
             $signal = array_intersect_key($source, array_flip(['id', 'period', 'model_id', 'action', 'reason', 'evidence_status',
                 'is_current_model', 'is_fresh', 'expires_at_ms', 'action_meaning', 'confidence', 'decision_at_ms',
-                'recorded_at_ms', 'reference_price', 'reference_price_source', 'prediction_input_basis', 'scoring']));
+                'recorded_at_ms', 'reference_price', 'reference_price_source', 'prediction_input_basis', 'scoring','backup_context','backup_answers']));
         }
         // Keep only read-only evidence and identity; legacy Server sizing/settings are not Client instructions.
         $detail = ['api_version' => 1, 'market' => ['subscription_id' => $subscriptionId, 'active' => $market['active'],

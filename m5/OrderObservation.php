@@ -13,6 +13,8 @@ final class OrderObservation
     private array $accepted = [];
     private bool $walletReviewed = false;
     private bool $partialSeen = false;
+    private array $visible=[];
+    public function visible():array { return $this->visible; }
 
     public function sawPartial(): bool { return $this->partialSeen; }
     public function markWalletReviewed(): void { $this->walletReviewed = true; }
@@ -30,6 +32,10 @@ final class OrderObservation
             } catch (Throwable) {
                 // Optional timing evidence must never invalidate a confirmed order or gate the Backup.
             }
+        }
+        if (isset($order['role']) && in_array($row['status'],['open','partially_filled'],true)) {
+            $this->visible[]=['role'=>$order['role'],'price'=>$order['price'],'side'=>$order['side'],
+                'remaining'=>D::sub($order['quantity'],$row['filled']??'0'),'eta'=>$eta];
         }
         $this->accepted[$row['id']] = ['status' => $row['status'], 'eta' => $eta];
     }

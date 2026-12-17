@@ -57,8 +57,12 @@ final class Worker
                 $status['events'] = array_slice($status['events'], -64);
                 $publish();
             };
-            $requests = static function () use ($directory): array {
+            $requests = static function () use ($directory,$config): array {
                 $due = [];
+                foreach (array_keys($config->paperTrading['markets']??[]) as $symbol) {
+                    $path=$directory.'/evaluate-'.hash('sha256',$symbol);
+                    if (is_file($path) && @unlink($path)) { $due[]='evaluate:'.$symbol; }
+                }
                 foreach (['refresh','wallet'] as $reason) {
                     $path = $directory.'/check-'.$reason;
                     clearstatcache(true, $path);

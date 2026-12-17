@@ -8,7 +8,7 @@ use Trademinator\Client\M4\Decimal as D;
 final class BackupSession
 {
     public array $trace=[];
-    public function __construct(private readonly ?\Closure $request=null,private readonly ?\Closure $clock=null) {}
+    public function __construct(private readonly ?\Closure $request=null,private readonly ?\Closure $clock=null,private readonly ?\Closure $measure=null) {}
 
     public function choose(array $input,string $side,string $main,string $tick,array $levels,int $now,int $next,
         callable $eligible):?string
@@ -22,7 +22,7 @@ final class BackupSession
             $period=$context['period_ms']??0;
             $rows=$context['candles']??[];
             $horizon=intdiv($next-$now,2);
-            $expiry=min($next,$input['expires_at_ms']??$next);
+            $expiry=min($input['expires_at_ms']??$next,$context['expires_at_ms']??PHP_INT_MAX);
             if (!is_int($period) || $period<1 || !$rows || $horizon<1 || $expiry<=$now) { return null; }
             $end=null;
             foreach ($rows as $row) {
@@ -33,15 +33,20 @@ final class BackupSession
             if ($end>$now || $now-$end>=$period) { return null; }
             $forecast=BackupPricing::forecast($side,$main,$rows,$period,$horizon,
                 D::value($context['local_atr'],true),D::value($context['server_atr'],true),$tick,$levels,$context['direction']??[],$context['winner']??null);
-            if (!$forecast) { $this->trace=['reason'=>'no_valid_projection'];return null; }
+            if ($now+$horizon>=$expiry || !$forecast) { $this->trace=['reason'=>'no_valid_projection'];return null; }
+            if ($this->measure) { ($this->measure)($input,$forecast); }
             $this->trace=['reason'=>'confidence_unavailable','forecast'=>$forecast,'requests'=>[]];
+            if (!isset($context['observed'],$context['elapsed_ms'])) {
+                $this->trace['reason']='missing_observed_volume';
+                return null;
+            }
             $observed=$context['observed'];
             $at=$now+$horizon;
             $elapsed=$context['elapsed_ms'];
             if (!is_int($elapsed) || $elapsed<=0 || $observed[0]+$elapsed>$now) { return null; }
             $infer=function(string $price)use($observed,$elapsed,$input,$context,$at,$expiry) {
                 $body=['model_id'=>$input['model_id'],'context_id'=>$context['context_id'],'projected_at_ms'=>$at,
-                    'candle'=>BackupPricing::partial($observed,$price,$elapsed,$at-$observed[0])];
+                    'observed'=>$observed,'elapsed_ms'=>$elapsed,'candle'=>BackupPricing::partial($observed,$price,$elapsed,$at-$observed[0])];
                 $record=$input['backup_answers'][count($this->trace['requests'])]??[];
                 $answer=$this->request?($this->request)($body,$expiry):$record;
                 foreach (['model_id','context_id','projected_at_ms'] as $key) {

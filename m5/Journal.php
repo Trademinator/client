@@ -51,6 +51,12 @@ final class Journal
         $q->execute([...self::key($market),$id,$clientId,$order['role'],$parent,$order['side'],$order['price'],$expiry]);
     }
 
+    public function renew(array $market,string $id,int $expiry):void
+    {
+        $q=$this->db->prepare('UPDATE managed_orders SET expires_at_ms=? WHERE account_id=? AND exchange=? AND symbol=? AND order_id=?');
+        $q->execute([$expiry,...self::key($market),$id]);
+    }
+
     public function identity(array $market,string $id):?array
     {
         $q=$this->db->prepare('SELECT * FROM managed_orders WHERE account_id=? AND exchange=? AND symbol=? AND order_id=?');
@@ -96,6 +102,13 @@ final class Journal
         if (!$row) { return null; }
         $row['exchange_ids']=json_decode($row['exchange_ids'],true,32,JSON_THROW_ON_ERROR);
         return $row;
+    }
+
+    public function backupInterrupted(array $market,int $slot):bool
+    {
+        $q=$this->db->prepare("SELECT phase FROM market_cycle_events WHERE account_id=? AND exchange=? AND symbol=? AND slot=? AND phase!='uncertain' ORDER BY sequence DESC LIMIT 1");
+        $q->execute([...self::key($market),$slot]);
+        return $q->fetchColumn()==='submitting_backup';
     }
 
     /** Unknown cross-market writes may still consume a shared wallet currency. */

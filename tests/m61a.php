@@ -1,6 +1,6 @@
 <?php
 declare(strict_types=1);
-require dirname(__DIR__).'/m1/bootstrap.php';
+require dirname(__DIR__).'/vendor/autoload.php';
 use Trademinator\Client\M4\{Decimal as D, TwoOrderEngine as Engine, Settings};
 use Trademinator\Client\M5\{TwoOrder, BackupPricing, BackupSession};
 
@@ -48,6 +48,10 @@ verify(!array_filter($copy->state['orders'],Engine::open(...)),'Abstention cance
 $buy['intelligence']['signal']['backup_answers'][0]['model_id']='other';
 $copy=new Engine($config);$copy->apply($book);$copy->apply($buy);
 verify(count($copy->state['orders'])===1,'Incomparable evidence preserves only Main');
+$buy['intelligence']['signal']['backup_answers'][0]['model_id']='model';
+$copy->apply($buy);
+verify(count($copy->state['orders'])===2 && $copy->state['orders']['order-2']['parent']==='order-1',
+    'An actionable review can add a qualified Backup without replacing the retained Main');
 $sale=\Trademinator\Client\M6\MarketDetail::sales([['symbol'=>'BTC/USD','order_id'=>'103','side'=>'sell','quantity'=>'80',
     'price'=>'1.50','realized_profit'=>'19','allocations'=>[['lot_id'=>'A','quantity'=>'50','cost'=>'65'],['lot_id'=>'B','quantity'=>'30','cost'=>'36']]]],[],'BTC/USD');
 verify(bccomp($sale['sales'][0]['percent'],'18.81',2)===0 && D::cmp($sale['profit'],'19')===0,'Unequal BUY lots use total matched basis');
@@ -87,13 +91,24 @@ verify(count($original)>8 && $original[0]===$changed[0] && count($original[0])>=
 $dir=sys_get_temp_dir().'/competition-'.bin2hex(random_bytes(8));mkdir($dir,0700);
 try {
     $class=\Trademinator\Client\M5\Competition::class;
+    $activity=[];
+    for ($i=0;$i<12;$i++) { $activity[]=[$i*900000,'100','102','98','100',(string)($i+1)]; }
+    verify(!$class::quiet($activity),'Busy windows defer routine calibration');
+    $activity[11][5]='0';
+    verify($class::quiet($activity),'Low relative volume selects a quiet calibration window');
     verify($class::profile($dir)===5 && $class::profile($dir,'15')===15,'CPU profile is local to the instance');
     touch($dir.'/client.sqlite.financial.lock');
     $class::enqueue($dir,'bitso|BTC/USD',$history,'buy',3);
+    $guard=fopen($dir.'/weekly-review.lock','c+b');
+    flock($guard,LOCK_SH);
+    $probe=new $class($dir);
+    $probe->tick();
+    verify((new ReflectionProperty($class,'job'))->getValue($probe)===null,'Weekly history download excludes calibration');
+    fclose($guard);
     $worker=new $class($dir);
     for ($i=0;$i<100 && glob($dir.'/*.job');$i++) { $worker->tick();usleep(10000); }
     $winner=$class::enqueue($dir,'bitso|BTC/USD',$history,'buy',3);
-    verify(isset($winner['length'],$winner['percentile']),'Cooperative validation publishes a cached winner');
+    verify(isset($winner['method'],$winner['atr_multiple']) && (!isset($winner['length']) || isset($winner['percentile'])),'Cooperative validation publishes a cached winner');
 } finally { foreach(glob($dir.'/*') as $path) { unlink($path); }rmdir($dir); }
 function paperWeek(array $config):array {
     $day=86400000;$interval=intdiv($day,3);
@@ -118,3 +133,44 @@ function paperWeek(array $config):array {
 [$week,$balances]=paperWeek($config);
 verify(count($week['decisions'])===21 && count($week['fills'])===14 && D::cmp($week['balances']['BTC'],'0')===0,'Seven simulated days, three UTC checks per daily candle and seven round trips');
 verify([$week,$balances]===paperWeek($config),'Seven simulated days replay identically');
+
+$schedule=new \Trademinator\Client\M2\Scheduler();
+$schedule->configure('pair','1m',3,65000);
+$schedule->review('pair',70000);
+verify($schedule->claim('pair',70000)['at_ms']===70000 && $schedule->status('pair',70000)['next_check_at_ms']===80000,
+    'Backup review leaves the UTC Main schedule intact');
+$schedule->review('pair',76500,true);
+verify($schedule->claim('pair',76500)['at_ms']===76500 && !$schedule->claim('pair',80000),'Manual evaluation supersedes a nearby scheduled slot');
+$schedule->review('pair',78000,true);
+verify(!$schedule->claim('pair',79000),'Manual double click cannot place another order');
+
+$bars=new class {
+    public array $timeframes=['1m'=>'1m'];
+    public string $volume='10';
+    public function fetch_ohlcv($symbol,$period,$from,$limit):array {
+        $candles=[];
+        for ($i=0;$i<=50;$i++) { $candles[]=[$i*60000,'100','102','98','101',$this->volume]; }
+        return $candles;
+    }
+};
+$source=new \Trademinator\Client\M5\ShortHistory($bars);
+$enriched=$source->enrich(['backup_context'=>['supported'=>true,'closed_at_ms'=>3000000]],'BTC/USD',60000,3020000,3040000);
+$ctx=$enriched['backup_context'];
+verify(count($ctx['candles'])===50 && $ctx['elapsed_ms']===20000 && D::cmp($ctx['local_atr'],'4')===0,
+    'One-minute markets use completed bars for ATR and keep partial volume separate');
+
+$bars->volume='20';
+$later=$source->enrich(['backup_context'=>['supported'=>true,'closed_at_ms'=>3000000]],'BTC/USD',60000,3030000,3040000);
+verify(D::cmp($later['backup_context']['observed'][5],'20')===0,'A later observation refreshes partial volume within the candle');
+$weeklyPath=sys_get_temp_dir().'/week-'.bin2hex(random_bytes(8));
+try {
+    $start=strtotime('2026-12-12 23:00:00')*1000;
+    $weekly=new \Trademinator\Client\M3\WeeklyReview($weeklyPath,$start);
+    for ($j=0;$j<=672;$j++) {
+        $level=$j===100 || $j===101?0:1;
+        $weekly->observe($start+$j*900000,array_fill(0,6,$level));
+    }
+    $weekly->success($start+604800000+1200000,1200000);
+    verify(in_array($weekly->deadline(),[$start+604800000+90000000,$start+604800000+90900000],true),
+        'Weekly optimization selects a contiguous quiet window with duration margin');
+} finally { @unlink($weeklyPath); }

@@ -52,10 +52,20 @@ final class Live
                 $execution->market($s);$source->market($s);
                 if($gapped[$s]??false) { $emit('warning','paper_paused',['symbol'=>$s,'message'=>'Saved run remains paused until fresh inference succeeds.']); }
             }
+            $manual=[];$lastEvaluation=[];
             while($clock()<$end && ($keepRunning===null || $keepRunning())) {
                 $loopAt=$clock();
                 if($expectedLoopAt!==null) { Timing::record('worker.scheduler_lag_ms',max(0.0,($loopAt-$expectedLoopAt)*1000)); }
                 foreach ($requests === null ? [] : $requests() as $reason) {
+                    if (str_starts_with($reason,'evaluate:')) {
+                        $s=substr($reason,9);
+                        $requested=(int)floor($loopAt*1000);
+                        if (isset($checks[$s]) && $requested-($lastEvaluation[$s]??-10000)>5000) {
+                            $manual[$s]=$requested;
+                            $next[$s]=$requested;
+                        }
+                        continue;
+                    }
                     foreach ($checks as $check) { $check->schedule->request($reason); }
                 }
                 $selection = $urgent = [];
@@ -241,6 +251,11 @@ final class Live
                             if(!is_string($action) || !in_array($action,['buy','sell','hold','hodl'],true)) { throw new RuntimeException('Server inference returned an invalid action.'); }
                             $time=(int)floor($clock()*1000);
                             $next[$symbol]=\Trademinator\Client\M5\TwoOrder::nextMain($time,$m['evaluation_ms']);
+                            if (isset($manual[$symbol]) && $next[$symbol]-$manual[$symbol]<=5000) {
+                                $next[$symbol]+=$m['evaluation_ms'];
+                            }
+                            $lastEvaluation[$symbol]=$time;
+                            unset($manual[$symbol]);
                             // Receiving a book alone cannot recover an unresolved inference failure.
                             $decision=['type'=>'evaluate','time_ms'=>$time,'symbol'=>$symbol,'action'=>$action,'next_evaluation_ms'=>$next[$symbol],
                                 'expires_at_ms'=>$response['signal']['expires_at_ms']??$next[$symbol],'intelligence'=>$response];
@@ -254,7 +269,7 @@ final class Live
                                     $c['source_exchange'],$symbol,$next[$symbol]-$time);
                                 $session=new \Trademinator\Client\M5\BackupSession(
                                     fn($body,$until)=>$server->hypothetical($spec['subscription'],$body,$until),
-                                    fn()=>(int)floor($clock()*1000));
+                                    fn()=>(int)floor($clock()*1000),$server->forecast(...));
                                 $preview=new TwoOrderEngine($c,$store->run($run)['state'],$session);
                                 $preview->apply($decision);
                                 $decision['intelligence']['signal']['backup_answers']=$session->trace['requests']??[];
@@ -284,6 +299,7 @@ final class Live
                             }
                             $details['exchange']=$c['execution_exchange'];
                             $details['simulation']=$initial['simulation_uuid']??$run;
+                            $details['paper_run']=$run;
                             $emit('info','paper_evaluated',['symbol'=>$symbol,'signal'=>$action,...$details,...$result]);
                         }
                     } catch(RequestDeferred $deferred) {
@@ -303,7 +319,7 @@ final class Live
                             $check->schedule->plan($next[$symbol]);
                         }
                         if ($operation==='server_inference') {
-                            $emit('warning','paper_intelligence_unavailable',['symbol'=>$symbol,'retry_ms'=>$retryMs]);
+                            $emit('warning','paper_intelligence_unavailable',['symbol'=>$symbol,'retry_after_ms'=>$retryMs]);
                             continue;
                         }
                         if(!($gapped[$symbol]??false)) { $apply(['type'=>'gap','time_ms'=>$now,'symbol'=>$symbol,'from_ms'=>$store->run($run)['state']['books'][$symbol]['time_ms']??$now,'reason'=>'live_data_or_inference_unavailable']);$gapped[$symbol]=true;$gapSince[$symbol]=$now; }

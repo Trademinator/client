@@ -46,6 +46,18 @@ final class TwoOrderEngine extends Engine
                 $this->state['orders'][$id]['cancel_at_ms']=$t+$this->config['cancellation_delay_ms'];
             }
         }
+        // Only an evaluation can add the missing Backup to an acknowledged Main.
+        // Wait for all prior cancellations before using released funds.
+        if (isset($retain['main']) && !isset($retain['backup']) && $action!=='hold'
+            && $this->config['policy']==='two_order' && $this->fresh($symbol,$t)
+            && ($e['intelligence']['signal']['backup_context']['supported']??false)
+            && $this->state['orders'][$retain['main']]['status']==='open') {
+            $active=array_filter($this->state['orders'],fn($o)=>$o['symbol']===$symbol && self::open($o));
+            if (count($active)===1) {
+                $this->plan($symbol,[...$e,'action'=>$action,'expires_at_ms'=>$expires],$t,$retain['main']);
+                return;
+            }
+        }
         if (!$retain && in_array($action,['buy','sell'],true)) {
             $this->state['pending'][$symbol]=[...$e,'action'=>$action,'expires_at_ms'=>$expires];
         } else {
@@ -54,7 +66,7 @@ final class TwoOrderEngine extends Engine
         }
     }
 
-    protected function plan(string $s,array $e,int $t): void
+    protected function plan(string $s,array $e,int $t,?string $existing=null): void
     {
         $side=$e['action'];$m=$this->config['markets'][$s];
         $decision=['symbol'=>$s,'time_ms'=>$t,'action'=>$side,'reason'=>'hold','orders'=>[],'intelligence'=>$e['intelligence']??null];
@@ -62,9 +74,10 @@ final class TwoOrderEngine extends Engine
         $book=$this->state['books'][$s];$p=$side==='buy'?$book['asks'][0][0]:$book['bids'][0][0];
         $p=D::step($p,$m['tick_size'],$side==='sell');
         if (D::cmp($p,'0')<=0) { $decision['reason']='invalid_price';$this->state['decisions'][]=$decision;return; }
-        $main=$this->submit($s,$side,$p,'main',null,$e,$t);
+        if ($existing!==null) { $p=$this->state['orders'][$existing]['price']; }
+        $main=$existing??$this->submit($s,$side,$p,'main',null,$e,$t);
         if($main===null) { $decision['reason']='funding_profit_or_minimum_gate';$this->state['decisions'][]=$decision;return; }
-        $decision['orders'][]=$main;$decision['reason']='submitted';
+        $decision['orders'][]=$main;$decision['reason']=$existing?'retained':'submitted';
         if($this->config['policy']==='two_order') {
             $session=$this->session??new BackupSession();
             $signal=$e['intelligence']['signal']??[];
@@ -80,7 +93,7 @@ final class TwoOrderEngine extends Engine
                 $backup=$this->submit($s,$side,$price,'backup',$main,$e,$t);
                 if ($backup!==null) {
                     $decision['orders'][]=$backup;
-                    $this->state['orders'][$backup]['accept_at_ms']=$this->state['orders'][$main]['accept_at_ms']+$this->config['submission_delay_ms'];
+                    $this->state['orders'][$backup]['accept_at_ms']=max($t,$this->state['orders'][$main]['accept_at_ms'])+$this->config['submission_delay_ms'];
                 }
             }
         }

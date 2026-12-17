@@ -22,22 +22,55 @@ final class Store
         if (!$this->writerLock) { throw new RuntimeException('Cannot open paper writer lock.'); }
         @chmod($path, 0600);
         $this->write(function () use ($directory): void {
-            $this->db=new PDO('sqlite:'.$directory.'/paper.sqlite',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC]);
-            chmod($directory.'/paper.sqlite',0600);
-            $this->db->exec('PRAGMA busy_timeout=5000');
-            $this->db->exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
-                CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, config TEXT NOT NULL, state TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS events(run_id TEXT NOT NULL, sequence INTEGER NOT NULL, id TEXT NOT NULL, digest TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(run_id,id), UNIQUE(run_id,sequence));');
-            if (!in_array('simulation_uuid',array_column($this->db->query('PRAGMA table_info(runs)')->fetchAll(),'name'),true)) {
-                $this->db->exec('ALTER TABLE runs ADD COLUMN simulation_uuid TEXT');
+            $guard=$directory.'/paper-use.lock';
+            if (is_link($guard) || !($this->useLock=fopen($guard,'c+b')) || !flock($this->useLock,LOCK_SH)) {
+                throw new RuntimeException('Paper storage guard unavailable.');
             }
-            if (!in_array('resolved_config', array_column($this->db->query('PRAGMA table_info(runs)')->fetchAll(), 'name'), true)) {
-                $this->db->exec('ALTER TABLE runs ADD COLUMN resolved_config TEXT');
+            $path=$directory.'/paper.sqlite';
+            foreach (['','-wal','-shm','-journal'] as $suffix) {
+                if (is_link($path.$suffix)) { throw new RuntimeException('Unsafe paper file.'); }
+            }
+            try { $this->connect($directory); }
+            catch (\PDOException $error) {
+                // SQLITE_CORRUPT and SQLITE_NOTADB only. Busy, permissions and disk-full are never corruption.
+                if (!in_array(($error->errorInfo[1]??0)&255,[11,26],true)) { throw $error; }
+                unset($this->db);
+                if (!flock($this->useLock,LOCK_EX|LOCK_NB)) { throw $error; }
+                $archive=$directory.'/damaged-'.\Trademinator\Client\M1\Ledger::uuid();
+                if (!mkdir($archive,0700)) { throw $error; }
+                foreach (['-wal','-shm','-journal',''] as $suffix) {
+                    if (is_file($path.$suffix) && !rename($path.$suffix,$archive.'/paper.sqlite'.$suffix)) { throw $error; }
+                }
+                error_log('Corrupt paper database isolated at '.$archive.'. Starting new simulations.');
+                $this->connect($directory);
+                if (!flock($this->useLock,LOCK_SH)) { throw $error; }
             }
         });
     }
+    private mixed $useLock=null;
+
+    private function connect(string $directory):void
+    {
+        $this->db=new PDO('sqlite:'.$directory.'/paper.sqlite',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC]);
+        chmod($directory.'/paper.sqlite',0600);
+        $this->db->exec('PRAGMA busy_timeout=5000');
+        $this->db->exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
+            CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, config TEXT NOT NULL, state TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS events(run_id TEXT NOT NULL, sequence INTEGER NOT NULL, id TEXT NOT NULL, digest TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(run_id,id), UNIQUE(run_id,sequence));');
+        if (!in_array('simulation_uuid',array_column($this->db->query('PRAGMA table_info(runs)')->fetchAll(),'name'),true)) {
+            $this->db->exec('ALTER TABLE runs ADD COLUMN simulation_uuid TEXT');
+        }
+        if (!in_array('resolved_config', array_column($this->db->query('PRAGMA table_info(runs)')->fetchAll(), 'name'), true)) {
+            $this->db->exec('ALTER TABLE runs ADD COLUMN resolved_config TEXT');
+        }
+        // The run state and event cursor are committed together. Bound the WAL independently.
+        $this->db->exec('PRAGMA wal_autocheckpoint=500');
+    }
+
     public function __destruct()
     {
+        unset($this->db);
+        if (is_resource($this->useLock)) { fclose($this->useLock); }
         if (is_resource($this->writerLock ?? null)) { fclose($this->writerLock); }
     }
     /** Queue cooperating writers before SQLite instead of competing through its busy polling. */

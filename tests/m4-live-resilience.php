@@ -67,16 +67,16 @@ $server=new Server($config,static function()use(&$calls):array { $calls++;throw 
 $report=Live::run($store,'unavailable',$server,2,static function(array $e)use(&$logs):void { $logs[]=$e; },static fn()=>$feed);
 check($calls===1,'An unavailable inference is attempted once during its backoff');
 check(($report['live_observations']['XRP/USD']['books']??0)===1,'A failed inference does not spin the book during backoff');
-check(count($report['gaps'])===1 && (eventTypes($store,'unavailable')['resume']??0)===0,'Persistent inference failure produces one gap without false resumes');
-check(($store->run('unavailable')['state']['paused']['XRP/USD']??false) && $report['fills']===0,'Unresolved inference stays paused and cannot fill');
-check(array_column($logs,'event')===['paper_market_event','paper_paused'],'A successful pre-check is followed by a pause and never masks it');
+check($report['gaps']===[] && (eventTypes($store,'unavailable')['resume']??0)===0,'Inference failure preserves uninterrupted book evidence');
+check(!($store->run('unavailable')['state']['paused']['XRP/USD']??false) && $report['fills']===0,'No new trade without intelligence, monitoring stays active');
+check(array_column($logs,'event')===['paper_market_event','paper_intelligence_unavailable'],'Inference failure warns without suspending the feed');
 
 $recoveredCalls=0;$server=new Server($config,static function()use(&$recoveredCalls):array { $recoveredCalls++;return ['signal'=>['action'=>'hodl']]; });
 $recovered=Live::run($store,'unavailable',$server,1,static function(array $e):void {},static fn()=>feed());
 $events=iterator_to_array($store->events('unavailable'));
 $resume=array_values(array_filter($events,static fn($e)=>$e['type']==='resume'));
-check($recoveredCalls===1 && count($resume)===1 && !($store->run('unavailable')['state']['paused']['XRP/USD']??true),'Restart preserves pause until a successful inference resumes the market once');
-check(count($recovered['gaps'])===1,'Recovery preserves the original gap evidence');
+check($recoveredCalls===1 && !$resume && !($store->run('unavailable')['state']['paused']['XRP/USD']??false),'Restart recovers without a fictitious feed gap');
+check($recovered['gaps']===[],'Recovery keeps uninterrupted book history');
 check(count(array_filter($events,static fn($e)=>$e['type']==='evaluate' && ($e['intelligence']['signal']['action']??null)==='hodl'))===1,'The recovered decision is recorded with its inference response');
 check($store->replay('unavailable','unavailable-replay')['matched'],'Failed and recovered sessions replay to the exact same state');
 
@@ -89,9 +89,9 @@ check(($deferred['live_observations']['XRP/USD']['books']??0)>=2,'Local scheduli
 $store->create('throttled',$settings);$calls=0;$logs=[];
 $server=new Server($config,static function()use(&$calls):array { $calls++;throw new ServerRequestFailed(429,90000); });
 $throttled=Live::run($store,'throttled',$server,1,static function(array $e)use(&$logs):void { $logs[]=$e; },static fn()=>feed());
-$pauses=array_values(array_filter($logs,static fn($e)=>$e['event']==='paper_paused'));
+$pauses=array_values(array_filter($logs,static fn($e)=>$e['event']==='paper_intelligence_unavailable'));
 check($calls===1 && count($pauses)===1 && $pauses[0]['context']['retry_after_ms']===90000,'Retry-After can extend the bounded local backoff');
-check(count($throttled['gaps'])===1 && (eventTypes($store,'throttled')['resume']??0)===0,'HTTP 429 keeps the market paused while books are accepted');
+check(!$throttled['gaps'] && (eventTypes($store,'throttled')['resume']??0)===0,'HTTP 429 defers inference while market monitoring continues');
 
 $store->create('invalid-book',$settings);$calls=0;$feed=feed(true);
 $server=new Server($config,static function()use(&$calls):array { $calls++;return ['signal'=>['action'=>'buy']]; });
@@ -264,7 +264,7 @@ check($store->replay('warmup','warmup-replay')['matched'],'Batched live warmup r
 $store->create('malformed-inference',$settings);
 $server=new Server($config,static fn():array=>['signal'=>[]]);
 $malformed=Live::run($store,'malformed-inference',$server,1,static function(array $e):void {},static fn()=>feed());
-check(count($malformed['gaps'])===1 && ($store->run('malformed-inference')['state']['paused']['XRP/USD']??false),'Malformed inference cannot recover or become an implicit hold');
+check(!$malformed['gaps'] && !$malformed['orders'] && !(eventTypes($store,'malformed-inference')['evaluate']??0),'Malformed inference cannot recover or become an implicit hold');
 
 $store->create('stale-deferred',$settings);$old=(int)floor(microtime(true)*1000)-31000;
 $store->apply('stale-deferred',['id'=>'previous-book','type'=>'book','time_ms'=>$old,'symbol'=>'XRP/USD','bids'=>[['1','100']],'asks'=>[['1.01','100']]]);

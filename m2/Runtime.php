@@ -99,6 +99,11 @@ final class Runtime
         $this->synchronize($nowMs);
         if ($this->dispatcher !== null) { $this->contextWarning($nowMs); }
         // Advancing even while throttled drops expired windows without a catch-up burst.
+        if ($this->dispatcher instanceof \Trademinator\Client\M5\Runtime) {
+            foreach ($this->dispatcher->takeReviews() as $id=>$request) {
+                $this->scheduler->review($id,$request['at'],$request['manual']);
+            }
+        }
         $due = $this->scheduler->due($nowMs);
         // Share the next live timetable before request throttling. No slot is claimed here.
         if ($this->dispatcher !== null && is_callable([$this->dispatcher, 'scheduleObservation'])

@@ -175,6 +175,21 @@ final class Foundation
                 return ['percent'=>\Trademinator\Client\M5\Competition::profile($this->config->dataDir)];
             case 'backup.configure':
                 return ['percent'=>\Trademinator\Client\M5\Competition::profile($this->config->dataDir,$args['percent']??'')];
+            case 'market.detail':
+                $market=$args['market']??'';
+                if (!preg_match('/^[a-f0-9-]{36}$/Di',$market)) { throw new RuntimeException('invalid_arguments'); }
+                $path=$this->config->dataDir.'/runtime/detail-'.hash('sha256',$market).'.json';
+                if (!is_file($path) || is_link($path) || filesize($path)>150000) { throw new RuntimeException('request_failed'); }
+                $payload=json_decode(file_get_contents($path),true,32,JSON_THROW_ON_ERROR);
+                if ($payload['market']!==$market) { throw new RuntimeException('request_failed'); }
+                return $payload['detail'];
+            case 'market.evaluate':
+                if (!$this->marketRefresh || ($args['confirm']??null)!==true) { throw new RuntimeException('confirmation_required'); }
+                if (!in_array($args['mode']??null,['paper','live'],true) || !isset($args['exchange'],$args['symbol'],$args['account'])) {
+                    throw new RuntimeException('invalid_arguments');
+                }
+                if (!( $this->marketRefresh)($args)) { throw new RuntimeException('forbidden'); }
+                return ['requested'=>true];
             case 'market.refresh':
                 if ($this->marketRefresh === null) { throw new RuntimeException('unknown_command'); }
                 // All authenticated tabs share the same workers. Collapse double clicks into one request.

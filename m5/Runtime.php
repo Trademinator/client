@@ -18,6 +18,31 @@ final class Runtime
     private readonly SupervisedChild $observer;
     /** @var array<string,MarketChecks> Timers are operational and never affect the execution journal. */
     private array $checks = [];
+    private array $evaluations = [];
+    private array $reviews = [];
+    public function takeReviews():array
+    {
+        $pending=$this->reviews;
+        $this->reviews=[];
+        return $pending;
+    }
+    public function manualReview(string $exchange,string $symbol,string $account):bool
+    {
+        foreach ($this->markets as $id=>$m) {
+            if ($m['state']==='ACTIVE' && $m['exchange']===$exchange && $m['symbol']===$symbol
+                && $m['account_id']===$account && $this->owns($m) && $this->qualified($m)) {
+                $this->reviews[$id]=['at'=>$this->now(),'manual'=>true];
+                return true;
+            }
+        }
+        return false;
+    }
+    public function drainEvaluations():array
+    {
+        $events=$this->evaluations;
+        $this->evaluations=[];
+        return $events;
+    }
     private array $periods = [];
     private array $estimates = [];
     private bool $closed = false;
@@ -390,6 +415,7 @@ final class Runtime
             $job['source_config_sha256'] = $this->sourceConfigHash;
         }
         $started = $child->start($this->config->dataDir.'/runtime', $values, $job, $this->workerCommand);
+        if ($started && $operation==='evaluate') { $this->evaluations[]=$market['account_id']; }
         if ($started && $child === $this->execution) {
             $this->emit('info', 'execution_worker_started', [
                 'operation' => $operation, 'market_id' => $market['id'],
@@ -451,6 +477,15 @@ final class Runtime
         if ($job['operation'] === 'evaluate' && ($result['state'] ?? null) === 'completed') {
             $checks = $this->checksFor($market);
             $checks->evaluated($result['updated_at_ms']);
+            if (($result['has_detail']??false)===true) {
+                $this->emit('info','live_market_evaluated',['market_id'=>$market['id'],'symbol'=>$market['symbol'],
+                    'exchange'=>$market['exchange'],'account_id'=>$market['account_id'],'result'=>$result['reason']??'completed'],
+                    'Live order evaluation completed.');
+            }
+            $review=$result['backup_due_ms']??null;
+            if (is_int($review) && $review>$this->now() && $review<$job['next_evaluation_ms']) {
+                $this->reviews[$market['id']]??=['at'=>$review,'manual'=>false];
+            }
             if (is_bool($result['partial'] ?? null) && is_array($result['fill_estimates_ms'] ?? null)) {
                 $estimates = array_intersect_key($result['fill_estimates_ms'], [0, 1]);
                 $this->estimates[$market['id']] = $estimates;
@@ -493,7 +528,7 @@ final class Runtime
     {
         if (isset($this->checks[$marketId])) {
             $this->checks[$marketId]->unschedule();
-            unset($this->periods[$marketId]);
+            unset($this->reviews[$marketId],$this->periods[$marketId]);
         }
         if (($this->observer->job()['market']['id'] ?? null) === $marketId) { $this->observer->revoke('market_context_invalidated'); }
         $job = $this->execution->job();

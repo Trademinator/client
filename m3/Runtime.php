@@ -84,6 +84,12 @@ final class Runtime
         }
         foreach ($this->settings['accounts'] as $account) {
             $id = $account['account_id'];
+            if (isset($this->weekly[$id])) {
+                $this->weekly[$id]->observe($now,[]);
+                if ($this->weekly[$id]->deadline()<=$now && !$this->states[$id]['failures']) {
+                    $this->states[$id]['due']=min($this->states[$id]['due'],$now);
+                }
+            }
             $s = &$this->states[$id];
             if ($s['state'] === 'AUTH_BLOCKED') {
                 unset($s);
@@ -143,6 +149,12 @@ final class Runtime
                 $now = (int)floor(microtime(true) * 1000);
                 $this->states[$id]['ws'][$key] = ['state' => 'connected','due' => $now + 50];
                 $this->states[$id]['last_event_ms'] = $now;
+                if (isset($this->weekly[$id])) {
+                    $last=$this->states[$id]['quotes'][$payload['symbol']??'']['last']??0;
+                    $change=$last>0 && is_numeric($payload['last']??null)?abs((float)$payload['last']/$last-1):0;
+                    $volume=$channel==='trades' && is_array($payload)?array_sum(array_column($payload,'amount')):0;
+                    $this->weekly[$id]->observe($now,[$change,$volume,(int)($channel==='orders'),(int)($channel==='trades'),0,1]);
+                }
                 if ($channel !== 'ticker') {
                     $this->states[$id]['event_sequence']++;
                 } elseif (is_array($payload)) {
@@ -215,7 +227,22 @@ final class Runtime
                     $context['since_ms'] = max($context['since_ms'], $this->states[$id]['cursor_ms'] - $this->settings['overlap_ms']);
                 }
                 $this->syncs[$id]['stage'] = 'rest_snapshot';
-                $batch = await($this->clients[$id]->snapshot($context));
+                // A weekly history download can span many pages. Yield ownership during I/O,
+                // then require the original generation before making any ledger changes.
+                if ($weekly) {
+                    // Keep calibration out while the financial lease is available to trading.
+                    $path=$this->dataDir.'/weekly-review.lock';
+                    if (is_link($path) || !($guard=fopen($path,'c+b'))) { throw new RuntimeException('Weekly review lock unavailable.'); }
+                    try {
+                        if (!flock($guard,LOCK_SH|LOCK_NB)) { throw new RuntimeException('Weekly review busy.'); }
+                        $this->financialLeases[$id]->close();
+                        $batch=await($this->clients[$id]->snapshot($context));
+                        if ($this->closed) { throw new RuntimeException('Weekly review stopped.'); }
+                        $this->financialLeases[$id]=FinancialLease::acquire($this->db);
+                    } finally { fclose($guard); }
+                } else {
+                    $batch=await($this->clients[$id]->snapshot($context));
+                }
                 if ($captureState !== FinancialGeneration::snapshot($this->db)) {
                     throw new RuntimeException('Financial state changed during preparation.');
                 }
@@ -268,7 +295,7 @@ final class Runtime
                 }
                 try {
                     $this->syncs[$id]['stage'] = 'reconcile_account';
-                    $lease->assertHeld($this->db);
+                    $this->financialLeases[$id]->assertHeld($this->db);
                     if ($eventSequence !== $this->states[$id]['event_sequence']
                         || $invalidation !== FinancialGeneration::current($this->db, $id)) {
                         $this->states[$id]['due'] = 0;
@@ -520,6 +547,13 @@ final class Runtime
         }unset($state);
         return ['coingecko_mappings' => $this->mappings?->status(), 'enabled' => $accounts !== [],'live_execution_enabled' => false,'accounts' => $accounts,'transfer_candidates' => $this->transferCandidates, 'transfer_blocks' => $this->transferBlocks];
     }
+    public function evaluation(string $id):void
+    {
+        if (isset($this->weekly[$id])) {
+            $this->weekly[$id]->observe((int)floor(microtime(true)*1000),[4=>1,5=>1]);
+        }
+    }
+
     public function configuredAccountIds(): array { return array_column($this->settings['accounts'], 'account_id'); }
     /** Existing bindings only; share with the private worker snapshot, never telemetry. */
     public function resolvedSettings(): array { return $this->settings; }

@@ -129,13 +129,29 @@ final class Scheduler
         throw new \LogicException('Cannot locate the next candle check.');
     }
 
+    /** Secondary evaluations share the normal ownership, freshness and dispatch gates. */
+    public function review(string $id,int $at,bool $manual=false):void
+    {
+        if (!isset($this->markets[$id])) { return; }
+        $entry=&$this->markets[$id];
+        if ($at<=($entry['last_claimed']??-1) || ($manual && $at-($entry['last_claimed']??-10000)<=5000)) { return; }
+        if ($manual || $at<($entry['review_at']??PHP_INT_MAX)) {
+            $entry['review_at']=$at;
+            $entry['manual']=$manual;
+        }
+    }
+
     public function due(int $nowMs): array
     {
         $due = [];
         foreach (array_keys($this->markets) as $id) {
             $this->advance($id, $nowMs);
             $entry = $this->markets[$id];
-            if ($entry['next_at'] <= $nowMs) {
+            $review=$entry['review_at']??PHP_INT_MAX;
+            if ($review<=$nowMs && $review<$entry['next_at']) {
+                $due[]=['market_id'=>$id,'at_ms'=>$review,'deadline_ms'=>min($entry['next_at'],$review+30000),
+                    'last_served'=>$entry['last_served'],'period'=>$entry['period']];
+            } elseif ($entry['next_at'] <= $nowMs) {
                 $due[] = ['market_id' => $id, 'at_ms' => $entry['next_at'],
                     'deadline_ms' => $entry['next_deadline'],
                     'last_served' => $entry['last_served'], 'period' => $entry['period']];
@@ -151,6 +167,19 @@ final class Scheduler
         if (!isset($this->markets[$id])) { return null; }
         $this->advance($id, $nowMs);
         $entry = &$this->markets[$id];
+        if (($entry['review_at']??PHP_INT_MAX)<=$nowMs) {
+            $review=$entry['review_at'];
+            $manual=$entry['manual'];
+            unset($entry['review_at'],$entry['manual']);
+            if ($entry['next_at']>$nowMs && $nowMs<$review+30000) {
+                if ($manual && $entry['next_at']-$review<=5000) {
+                    $entry['last_claimed']=$entry['next_at'];
+                    $this->advance($id,$nowMs);
+                } else { $entry['last_claimed']=$review; }
+                $entry['last_served']=++$this->sequence;
+                return ['at_ms'=>$review,'deadline_ms'=>min($entry['next_at'],$review+30000)];
+            }
+        }
         if ($entry['next_at'] > $nowMs) { return null; }
         $slot = ['at_ms' => $entry['next_at'], 'deadline_ms' => $entry['next_deadline']];
         $entry['last_claimed'] = $entry['next_at'];
@@ -164,6 +193,7 @@ final class Scheduler
         if (!isset($this->markets[$id])) { return null; }
         $this->advance($id, $nowMs);
         $entry = $this->markets[$id];
+        $entry['next_at']=min($entry['next_at'],$entry['review_at']??PHP_INT_MAX);
         return ['period' => $entry['period'], 'checks_per_candle' => $entry['checks'],
             'tolerance_ms' => $entry['tolerance_ms'], 'next_check_at_ms' => $entry['next_at'],
             'next_check_deadline_ms' => $entry['next_deadline'], 'missed_windows' => $entry['missed_slots']];

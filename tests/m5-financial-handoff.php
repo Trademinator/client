@@ -109,7 +109,7 @@ function handoffFixture(string $directory,?Closure $duringSnapshot=null):array
         return ['eligible'=>true,'action'=>'buy','expires_at_ms'=>$now+60000];
     };
     $strategy=static fn():array=>[
-        'main'=>['price'=>'2','risk_factor'=>'0.5','quote_markets'=>1,'liquidity_cap'=>'100','minimum_profit'=>'0'],
+        'main'=>['price'=>'2','risk_factor'=>'0.5','quote_markets'=>1,'liquidity_cap'=>'15','minimum_profit'=>'0'],
         'backup'=>['price'=>'1.99','risk_factor'=>'0.5','quote_markets'=>1,'liquidity_cap'=>'100','minimum_profit'=>'0'],
     ];
     return compact('db','ledger','account','other','market','now','venue','bridge','journal','execution','consult','strategy');
@@ -237,6 +237,18 @@ try {
     handoffCheck(!$f['ledger']->accountState($f['account'])['reconciled'],
         'own submission invalidation leaves the ledger unverified until the next authoritative snapshot');
     $released=FinancialLease::acquire($f['db']);$released->close();$f['bridge']->close();
+
+    $f=handoffFixture($directory.'/backup-unknown');
+    $f['venue']->afterRead=static function(string $phase)use($f):void {
+        if ($phase==='order' && count($f['venue']->submissions)===2) { throw new RuntimeException('Lost Backup readback'); }
+    };
+    handoffRejects(fn()=>$f['execution']->evaluate($f['market'],$f['now'],$f['now']+60000,$f['consult'],$f['strategy']),
+        'Unknown Backup write enters reconciliation');
+    $f['venue']->afterRead=null;
+    handoffRejects(fn()=>$f['execution']->recover($f['market']),'A snapshot missing retained Main cannot release the uncertainty fence');
+    handoffCheck($f['venue']->openOrders($f['market'])===['offline-order-1'] && $f['journal']->state($f['market'])['phase']==='uncertain',
+        'Backup recovery preserves Main while awaiting authoritative history');
+    $f['bridge']->close();
 
     $f=handoffFixture($directory.'/backup-interruption');
     $f['venue']->afterRead=static function(string $phase,int $count)use($f):void {

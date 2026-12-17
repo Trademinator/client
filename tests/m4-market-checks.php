@@ -35,8 +35,8 @@ $s->plan(4800000);
 verifyCheck(!$s->due(4800000), 'A repeated schedule cannot repeat a pre-check');
 $s->evaluated(4800700); $s->plan(9600700);
 verifyCheck(!$s->due(4803699) && $s->consume(4803700)===['post_evaluation'], 'Post-check follows actual evaluation completion');
-$s->orders(true,4804000,[4807000]);
-verifyCheck($s->consume(4804000)===['before_fill'], 'If a predicted fill is less than 15s away the first check is due now');
+$s->orders(true,4803000,[4807000]);
+verifyCheck($s->consume(4803000)===['before_fill'], 'If a predicted fill is less than 15s away the first check is due now');
 $s->unschedule();
 verifyCheck($s->consume(4822000)===['after_fill'] && $s->consume(4864000)===['partial'], 'Stopping retains outstanding partial and ETA checks');
 $s->orders(false,4864500,[]);
@@ -105,8 +105,8 @@ foreach (['quiet'=>4810,'partial'=>200,'eta'=>820,'error'=>400] as $scenario=>$d
     }
     echo $scenario.' '.json_encode($times).PHP_EOL;
     if ($scenario==='quiet') {
-        verifyCheck($times['pre_evaluation']===[0,4798000] && $times['paper_evaluated']===[1000,4801000]
-            && $times['post_evaluation']===[4000,4804000], '4h NDAX SOL/CAD has one pre and post check per 80-minute evaluation');
+        verifyCheck($times['pre_evaluation']===[0,4797000] && $times['paper_evaluated']===[1000,4800000]
+            && $times['post_evaluation']===[4000,4803000], '4h NDAX SOL/CAD has one pre and post check per 80-minute evaluation');
         verifyCheck($times['lower_candle']===[3600000] && $times['wallet']===[50000,90000] && $times['refresh']===[30000,90000],
             'Wallet and button checks leave the hourly baseline intact');
         verifyCheck($feed->books===8 && $feed->trades===8 && $feed->candles===2 && $feed->inferences===2,

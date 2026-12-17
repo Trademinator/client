@@ -28,7 +28,7 @@ final class Daemon
     private float $started = 0;
     private int $configGeneration = 1;
     private int $ticks = 0;
-    private ?\Trademinator\Client\M5\Competition $competition=null;
+    private ?\Trademinator\Client\M5\CalibrationWorker $competition=null;
     private bool $recovered = false;
     private ?string $lastError = null;
     private array $componentStatus = [];
@@ -130,6 +130,7 @@ final class Daemon
             } catch (Throwable $error) { $exitCode = 1; $this->state = 'failed'; $this->lastError ??= EventRecord::safeText($error->getMessage()); }
             try { $this->log('info', 'daemon_stopped', ['exit_code' => $exitCode], 'Client process stopped.'); $this->writeStatus(); }
             catch (Throwable $error) { $exitCode = 1; $this->state = 'failed'; $this->lastError ??= EventRecord::safeText($error->getMessage()); }
+            $this->competition?->close();
             try { $this->foundation?->close(); } catch (Throwable) {}
             $this->control?->close();
             foreach ($signals as $signal => $handler) { pcntl_signal($signal, $handler); }
@@ -147,7 +148,7 @@ final class Daemon
             if ($this->statusProvider !== null) { $this->componentStatus = ($this->statusProvider)(); }
             $this->ticks++;
             try {
-                $this->competition??=new \Trademinator\Client\M5\Competition($this->config->dataDir);
+                $this->competition??=new \Trademinator\Client\M5\CalibrationWorker($this->config->dataDir);
                 $this->competition->tick();
             } catch (\Throwable $failure) {
                 $this->log('warning','backup_competition_failed',['error'=>$failure::class],'Backup calibration failed. Keeping the previous estimate.');

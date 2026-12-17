@@ -45,6 +45,35 @@ final class MarketDetail
         return ['sales'=>array_values($sales),'profit'=>$profit,'cost'=>$basis,'percent'=>self::percent($profit,$basis)];
     }
 
+    /** Read confirmed lot receipts only. Unknown-cost sales never enter the return denominator. */
+    public static function live(\Trademinator\Client\M1\Database $db,array $market,array $orders,string $current,int $next):array
+    {
+        $query=$db->pdo()->prepare("SELECT id,exchange_order_id,metadata_json FROM orders WHERE market_id=? AND account_id=? AND side='SELL' ORDER BY occurred_at,id");
+        $query->execute([$market['id'],$market['account_id']]);
+        $fills=[];$lots=[];
+        foreach ($query as $row) {
+            $meta=json_decode($row['metadata_json'],true,512,JSON_THROW_ON_ERROR)['m3']??[];
+            foreach ($meta['fills']??[] as $fill) {
+                $receipt=$meta['profit_accounting']['sell:'.$row['id'].':'.$fill['id']]??null;
+                if (!isset($receipt['realized_profit'],$receipt['total_basis']) || !$receipt['matches']) { continue; }
+                $fills[]=['symbol'=>$market['symbol'],'order_id'=>$row['exchange_order_id'],'side'=>'sell',
+                    'quantity'=>$fill['amount'],'price'=>$fill['price'],'allocations'=>$receipt['matches'],
+                    'realized_profit'=>$receipt['realized_profit']];
+            }
+        }
+        foreach ((new \Trademinator\Client\M1\Ledger($db))->marketLots($market['id']) as $lot) {
+            $lots[]=['id'=>$lot['source_key'],'remaining'=>$lot['quantity']];
+        }
+        $report=self::sales($fills,$lots,$market['symbol']);
+        $report['sales']=array_slice($report['sales'],-5);
+        foreach ($orders as &$order) {
+            $order['distance']=D::sub($order['price'],$current);
+            $order['percent']=self::percent($order['distance'],$current);
+        }
+        unset($order);
+        return compact('current','orders','next')+$report;
+    }
+
     public static function paper(array $state,string $symbol,int $next):array
     {
         $book=$state['books'][$symbol]??null;

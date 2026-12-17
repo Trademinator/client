@@ -19,6 +19,9 @@ try {
     $scope=['exchange'=>'bitso','account_id'=>'fixture','symbol'=>'BTC/USD'];
     $journal->remember($scope,'a',['role'=>'main','price'=>'100','side'=>'buy'],null,null,5000);
     $journal->remember($scope,'b',['role'=>'backup','price'=>'95','side'=>'buy'],'a',null,5000);
+    $journal->renew($scope,'a',7500);
+    expectStorage($journal->identity($scope,'a')['expires_at_ms']===7500 && $journal->identity($scope,'b')['expires_at_ms']===5000,
+        'New authorization updates only the reviewed order deadline');
     unset($journal);
     $journal=new Journal($root.'/live');
     expectStorage($journal->identity($scope,'b')['parent_id']==='a','Parent identity survives restart');
@@ -36,9 +39,22 @@ try {
         'Recovery uses a fresh simulation and configured funds');
     expectStorage($journal->identity($scope,'b')['parent_id']==='a' && $store->run('copy')['state']===$before['state'],
         'Paper reset leaves live identity and other runs untouched');
+    unset($db,$store);
+    $broken=$root.'/corrupt';
+    mkdir($broken,0700);
+    file_put_contents($broken.'/paper.sqlite',str_repeat('damaged',500));
+    $fresh=new Store($broken);
+    $fresh->ensure('fresh',$config);
+    expectStorage($fresh->run('fresh')['state']['balances']===$config['balances'] && count(glob($broken.'/damaged-*/paper.sqlite'))===1,
+        'Physical corruption isolated and fresh paper database initialized');
+    unset($fresh);
+    foreach (glob($broken.'/damaged-*') as $archive) {
+        foreach (glob($archive.'/*') as $path) { unlink($path); }
+        rmdir($archive);
+    }
 } finally {
     unset($db,$store,$journal);
-    foreach (['paper','live'] as $dir) {
+    foreach (['paper','live','corrupt'] as $dir) {
         foreach (glob($root.'/'.$dir.'/*') as $file) { unlink($file); }
         if (is_dir($root.'/'.$dir)) { rmdir($root.'/'.$dir); }
     }

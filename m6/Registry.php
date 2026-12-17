@@ -27,6 +27,8 @@ final class Registry
         'status'               => ['read', [], 'status'],
         'backup.cpu'           => ['read', [], 'status'],
         'backup.configure'     => ['reauth', ['percent'], 'ack'],
+        'market.detail'        => ['read', ['market'], 'status'],
+        'market.evaluate'      => ['reauth', ['exchange','symbol','mode','account','confirm'], 'ack'],
         'market.refresh'       => ['read', [], 'ack'],
         'instances.list'       => ['read', [], 'instances'],
         'activity.history'     => ['read', self::FILTERS, 'events'],

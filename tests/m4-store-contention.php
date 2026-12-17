@@ -148,7 +148,7 @@ try {
             $role.' makes progress in every three-second window while hot writers remain active');
     }
     foreach(['hot-a','hot-b','periodic'] as $role) {
-        $saved=$store->run($role);$engine=new Engine($saved['config']);$events=[];
+        $saved=$store->run($role);$engine=new \Trademinator\Client\M4\TwoOrderEngine($saved['config']);$events=[];
         foreach($store->events($role) as $event){$events[]=$event;$engine->apply($event);}
         $check($engine->state===$saved['state'],$role.' exactly replays to its persisted state');
         $expected=$results[$role]['commits']+($role==='periodic'?2:1);

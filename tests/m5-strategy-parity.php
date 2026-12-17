@@ -179,7 +179,7 @@ try {
         &&count($paper['legacy_differences'])===2,'report identifies both deliberate differences from frozen M4');
     parityCheck(!$paper['fills_simulated']&&!$paper['profit_simulated']&&!$paper['live_execution_qualified']
         &&$paper['exchange_orders_submitted']===0&&$paper['exchange_orders_cancelled']===0,'decision parity cannot claim fill simulation, profit or live qualification');
-    parityCheck($paper['main_acceptance_assumed']&&$paper['backup_prerequisite']==='verified_main_acceptance',
+    parityCheck(!$paper['main_acceptance_assumed']&&$paper['backup_prerequisite']==='verified_main_acceptance',
         'projected Backup discloses its Main acceptance prerequisite');
     parityCheck(count($paper['orders'])===1,'absence of comparable BUY inference preserves Main');
     parityDecimal($paper['orders'][0]['price'],'100','M5 BUY Main rounds the raw ask down');
@@ -344,7 +344,7 @@ try {
     foreach (['rejected','uncertain'] as $mode) {
         $failed=parityFixture($directory,parityWallet(),parityRules());$failed['venue']->mainResult=$mode;
         $projection=parityPaper($failed,$signal,$evidence,$context);
-        parityCheck(count($projection['orders'])===1&&$projection['main_acceptance_assumed'],
+        parityCheck(count($projection['orders'])===1&&!$projection['main_acceptance_assumed'],
             'only Main is eligible before '.$mode.' Main result');
         if ($mode==='uncertain') {
             parityRefuses(fn()=>parityLive($failed,$signal,$evidence,$context),'uncertain Main acceptance stops the real coordinator');
