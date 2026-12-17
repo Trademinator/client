@@ -25,6 +25,8 @@ final class Registry
         'fallback'             => ['reauth', ['market'], 'ack'],
         'priority'             => ['reauth', ['markets'], 'ack'],
         'status'               => ['read', [], 'status'],
+        'backup.cpu'           => ['read', [], 'status'],
+        'backup.configure'     => ['reauth', ['percent'], 'ack'],
         'market.refresh'       => ['read', [], 'ack'],
         'instances.list'       => ['read', [], 'instances'],
         'activity.history'     => ['read', self::FILTERS, 'events'],

@@ -11,6 +11,12 @@ use function React\Promise\Timer\timeout;
 final class LiveFeed
 {
     private object $rest;
+    private ?\Trademinator\Client\M5\ShortHistory $short=null;
+    public function backupHistory(array $signal,string $symbol,int $period,int $now,int $next):array
+    {
+        $this->short??=new \Trademinator\Client\M5\ShortHistory($this->rest);
+        return $this->short->enrich($signal,$symbol,$period,$now,$next);
+    }
     private ?object $ws=null;
     private string $lastTransport='unknown';
     private ?string $lastBookWebsocketFailureClass=null;

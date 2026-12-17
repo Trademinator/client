@@ -22,7 +22,7 @@ final class StrategyProvider
     /** $read receives book/candles/risk, exact market identity, and fixed candle period. */
     public function __construct(private readonly StrategyLedger $ledger,array $market,
         private readonly string $subscription,private readonly string $period,private readonly Closure $read,
-        ?Closure $clock=null,array $policy=[])
+        ?Closure $clock=null,array $policy=[],private readonly ?Closure $hypothetical=null,private readonly ?ShortHistory $history=null,private readonly ?Server $server=null)
     {
         $this->scope=Journal::market($market);
         $this->clock=$clock??static fn():int=>(int)floor(microtime(true)*1000);
@@ -72,7 +72,7 @@ final class StrategyProvider
                 'book'=>$ccxt->fetch_order_book($scope['symbol']),
                 default=>throw new RuntimeException('Unsupported strategy input read.'),
             };
-        },policy:$policy);
+        },policy:$policy,hypothetical:static fn(array $body,int $until)=>$server->hypothetical($subscription,$body,$until),history:new ShortHistory($ccxt),server:$server);
     }
 
     public function assertAccountingScope(AccountingPort $accounting):void
@@ -192,6 +192,51 @@ final class StrategyProvider
         }
         $this->signal($m,$c['inputs']['signal'],$now);
         $this->ledger->assertCurrent($m,$c['ledger']);
+    }
+
+    /** Called only after Main acknowledgement and before the normal submission checks. */
+    public function backup(array $main,callable $eligible):array
+    {
+        $input=$this->snapshot();
+        $side=$input['signal']['action'];
+        $signal=$input['signal']['evidence']['detail']['market']['signal']??[];
+        if ($this->policy['policy']!=='two_order' || !$this->hypothetical) {
+            return [null,['reason'=>'unavailable_or_disabled']];
+        }
+        if ($this->history) {
+            try { $signal=$this->history->enrich($signal,$this->scope['symbol'],$this->periodMs,($this->clock)(),$input['context']['next_evaluation_ms']); }
+            catch (\Throwable) { return [null,['reason'=>'local_history_unavailable']]; }
+        }
+        if ($this->server) {
+            $signal=$this->server->calibration($signal,$this->scope['exchange'],$this->scope['symbol'],
+                $input['context']['next_evaluation_ms']-($this->clock)());
+        }
+        $session=new BackupSession($this->hypothetical,$this->clock);
+        $price=$session->choose($signal,$side,$main['price'],$input['rules']['tick_size'],
+            $input['evidence']['book'][$side==='buy'?'bids':'asks'],($this->clock)(),
+            $input['context']['next_evaluation_ms'],$eligible);
+        return [$price,$session->trace];
+    }
+
+    /** Current executable price and risk inputs for outstanding commitments, including HOLD. */
+    public function review(array $market,string $side,array $rules):array
+    {
+        $local=$this->ledger->snapshot($market);
+        $risk=ServerApi::validateRisk($this->fetch('risk',$market));
+        $started=($this->clock)();
+        $book=$this->fetch('book',$market);
+        $observed=$book['timestamp']??$started;
+        $now=($this->clock)();
+        if (!is_int($observed) || $observed>$now || $now-$observed>$this->policy['stale_ms']
+            || ($book['symbol']??$market['symbol'])!==$market['symbol']) {
+            throw new RuntimeException('Stale or mismatched order review.');
+        }
+        $bid=Numbers::decimal($book['bids'][0][0]??null);
+        $ask=Numbers::decimal($book['asks'][0][0]??null);
+        if (D::cmp($bid,'0')<=0 || D::cmp($bid,$ask)>=0) { throw new RuntimeException('Invalid review book.'); }
+        $this->ledger->assertCurrent($market,$local);
+        return ['price'=>Rules::price($rules,$side,$side==='buy'?$ask:$bid),'minimum_profit'=>$this->policy['minimum_profit'],
+            'risk'=>$risk['risk_factor'],'count'=>$local['quote_markets']];
     }
 
     /** Reuse the pre-order queue and completed bars. This hint cannot authorize a write. */

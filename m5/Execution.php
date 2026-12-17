@@ -87,6 +87,111 @@ final class Execution
         $this->mark($m,$slot,'reconciled',[]);
         return $balances;
     }
+    /** Observe outstanding orders before any cancellation. No submissions on this path. */
+    private function reviewOpen(array $m,int $slot,array $ids,StrategyProvider $strategy,callable $consult,?array &$signal):?array
+    {
+        $open=$this->exchange->openOrders($m);
+        if (!$open) { return null; }
+        $ids=array_values(array_unique([...$ids,...$open]));
+        $rows=[];$known=[];
+        foreach ($ids as $id) {
+            $row=$this->exchange->order($m,$id);
+            $terminal=$this->terminal($row,$id,$m);
+            if (!in_array($id,$open,true)) {
+                if (!$terminal) { throw new RuntimeException('Missing order requires reconciliation.'); }
+                continue;
+            }
+            if ($terminal || !in_array($row['status'],['open','partially_filled'],true)) {
+                throw new RuntimeException('Order changed during review.');
+            }
+            $rows[$id]=$row;
+            $known[$id]=$this->journal->identity($m,$id);
+        }
+        $snapshot=$this->accounting->reconcile($m,$ids,$this->now(),$rows);
+        $wallet=$this->exchange->balances($m);
+        if ($wallet!==$snapshot['balances'] || $this->exchange->openOrders($m)!==$open) {
+            throw new RuntimeException('Account changed during order review.');
+        }
+        $this->authorize($m);
+        $this->accounting->assertCurrent($m);
+        if ($this->commercial!==null && !($this->commercial)($m,true)) { return null; }
+        try { $signal=$consult($m); }
+        catch (Throwable $error) {
+            // A failed read cannot authorize a replacement. Only expired managed orders may be cancelled.
+            foreach ($open as $id) {
+                if (!$known[$id] || (int)$known[$id]['expires_at_ms']>$this->now()) { continue; }
+                $this->authorize($m);
+                $this->mark($m,$slot,'reconciling',$ids);
+                $this->accounting->invalidate($m);
+                $this->exchange->cancel($m,$id);
+                if (!$this->terminal($this->exchange->order($m,$id),$id,$m)) {
+                    throw new RuntimeException('Expiry cancellation not confirmed.');
+                }
+                unset($rows[$id]);
+            }
+            $this->accounting->reconcile($m,$ids,$this->now(),$rows);
+            $remaining=array_values(array_filter($open,fn($id)=>isset($rows[$id])));
+            $this->mark($m,$slot,$remaining?'awaiting_evaluation':'complete',$remaining);
+            return ['status'=>'communication_warning','orders'=>[],'warning'=>$error::class];
+        }
+        $hold=($signal['evidence']['reason']??null)==='server_hold';
+        if (!$hold && !($signal['eligible']??false)) { return null; }
+        $side=strtolower(reset($rows)['side']);
+        if (!$hold && $signal['action']!==$side) { return null; }
+        if (count($open)>2 || !in_array($side,['buy','sell'],true)) { return null; }
+        $rules=$this->exchange->rules($m);
+        $review=$strategy->review($m,$side,$rules);
+        usort($open,fn($a,$b)=>D::cmp($rows[$a]['price'],$rows[$b]['price'])*($side==='buy'?-1:1));
+        $held='0';$previous=null;$keep=[];$drop=[];
+        foreach ($open as $i=>$id) {
+            $row=$rows[$id];$identity=$known[$id];
+            $price=D::value($row['price'],true);
+            $remaining=D::sub($row['amount'],$row['filled']);
+            $role=$identity['role']??($i===0?'main':'backup');
+            $valid=$row['type']==='LIMIT' && strtolower($row['side'])===$side && D::cmp($remaining,'0')>0
+                && (!$identity || ($identity['side']===$side && D::cmp($identity['price'],$price)===0))
+                && ($previous===null || D::cmp($price,$previous)!==0);
+            if ($role==='main') {
+                $valid=$valid && $i===0 && TwoOrder::relevant($price,$review['price'],$rules['tick_size']);
+            } else {
+                $valid=$valid && ($i===0 || $keep!==[]) && ($side==='buy'?D::cmp($price,$review['price'])<0:D::cmp($price,$review['price'])>0);
+            }
+            if ($side==='sell' && $valid) {
+                $capacity=$this->accounting->sellCapacity($m,$price,$rules,$review['minimum_profit'],$held);
+                $valid=D::cmp($remaining,$capacity)<=0;
+            }
+            if ($valid) {
+                $held=D::add($held,D::mul($remaining,Rules::reserveUnit($rules,$side,$price)));
+                $keep[$id]=$row;
+            } else { $drop[]=$id; }
+            $previous=$price;
+        }
+        if (!$keep) { return null; }
+        if ($side==='buy') {
+            [, $quote]=explode('/',$m['symbol']);
+            $budget=TwoOrder::budget(self::free($wallet)[$quote]??'0',$held,$review['count'],$review['risk']);
+            if (D::cmp($held,$budget['cap'])>0) { return null; }
+        }
+        if ($this->now()>=($signal['expires_at_ms']??0)) { return null; }
+        foreach ($drop as $id) {
+            $this->authorize($m);
+            $this->mark($m,$slot,'reconciling',$ids);
+            $this->accounting->invalidate($m);
+            $this->exchange->cancel($m,$id);
+            if (!$this->terminal($this->exchange->order($m,$id),$id,$m)) {
+                throw new RuntimeException('Cancellation not confirmed.');
+            }
+        }
+        if ($drop) { $this->accounting->reconcile($m,$ids,$this->now(),$keep); }
+        $retained=array_values(array_diff($open,$drop));
+        $this->observation?->markWalletReviewed();
+        foreach ($keep as $row) {
+            $this->observation?->submitted($row,['quantity'=>$row['amount'],'side'=>$side,'price'=>$row['price']],$strategy,$this->now());
+        }
+        $this->mark($m,$slot,'awaiting_evaluation',$retained);
+        return ['status'=>'retained','orders'=>[],'retained'=>$retained];
+    }
+
     private static function free(array $balances):array
     {
         $free=[];
@@ -131,6 +236,12 @@ final class Execution
             if ($slot<0 || $slot>$this->now() || $nextEvaluation<=$this->now()) { return ['status'=>'expired_slot','orders'=>[]]; }
             $ids=$old['exchange_ids']??[];
             try {
+                $signal=null;
+                if ($strategy instanceof StrategyProvider && $this->accounting instanceof Comptability
+                    && in_array($old['phase']??'complete',['complete','awaiting_evaluation'],true)) {
+                    $review=$this->reviewOpen($m,$slot,$ids,$strategy,$consult,$signal);
+                    if ($review!==null) { return $review; }
+                }
                 $balances=$this->reconcile($m,$slot,$ids);$ids=[];
                 $this->authorize($m);
                 try { $this->journal->assertNoSharedUncertain($m); }
@@ -159,7 +270,7 @@ final class Execution
                 }
                 $this->accounting->assertCurrent($m);
                 $this->authorize($m);
-                $signal=$consult($m);
+                $signal??=$consult($m);
                 $this->authorize($m);
                 $this->accounting->assertCurrent($m);
                 $side=$signal['action']??null;
@@ -182,9 +293,26 @@ final class Execution
                 $strategyGuard();$this->accounting->assertCurrent($m);
                 $free=self::free($balances);$reservedBase='0';$orders=[];$mainPrice=null;
                 [$base]=explode('/',$m['symbol']);
+                $pairRemaining=null;
                 foreach (['main','backup'] as $role) {
+                    if ($role==='backup' && $this->now()>=$expires) { break; }
+                    if ($role==='backup' && $strategy instanceof StrategyProvider) {
+                        unset($candidates['backup']);
+                        $main=$candidates['main'];
+                        $eligible=function(string $price)use($main,$m,$rules,$side,$nextEvaluation,$free,$reservedBase,$pairRemaining,$strategyGuard):bool {
+                            $strategyGuard();
+                            $this->accounting->assertCurrent($m);
+                            $plan=Planner::make($m,$rules,['price'=>$price]+$main,$side,'backup',$nextEvaluation,
+                                $free,$this->accounting,$reservedBase,$pairRemaining);
+                            return $plan!==null && D::cmp($plan['price'],$price)===0;
+                        };
+                        [$tested,$trace]=$strategy->backup($main,$eligible);
+                        $strategyReport['backup']=$trace;
+                        if ($tested===null) { break; }
+                        $candidates['backup']=['price'=>$tested]+$main;
+                    }
                     if (!isset($candidates[$role]) || $this->now()>=$expires) { break; }
-                    $order=Planner::make($m,$rules,$candidates[$role],$side,$role,$nextEvaluation,$free,$this->accounting,$reservedBase);
+                    $order=Planner::make($m,$rules,$candidates[$role],$side,$role,$nextEvaluation,$free,$this->accounting,$reservedBase,$pairRemaining);
                     if ($order===null) { break; }
                     if ($role==='backup' && ($side==='buy'?D::cmp($order['price'],$mainPrice)>=0:D::cmp($order['price'],$mainPrice)<=0)) { break; }
                     // Before every submission, write the uncertainty marker and
@@ -206,9 +334,10 @@ final class Execution
                         $rules=$this->exchange->rules($m);
                         if ($this->now()>=$expires) { break; }
                     }
-                    $order=Planner::make($m,$rules,$candidates[$role],$side,$role,$nextEvaluation,$free,$this->accounting,$reservedBase);
+                    $order=Planner::make($m,$rules,$candidates[$role],$side,$role,$nextEvaluation,$free,$this->accounting,$reservedBase,$pairRemaining);
                     if ($order===null) { break; }
                     if ($role==='backup' && ($side==='buy'?D::cmp($order['price'],$mainPrice)>=0:D::cmp($order['price'],$mainPrice)<=0)) { break; }
+                    if ($role==='backup' && D::cmp($order['price'],$candidates[$role]['price'])!==0 && $strategy instanceof StrategyProvider) { break; }
                     // Wallet/order/rule reads above may run async callbacks.
                     // Recheck after those reads, immediately before the write.
                     $this->authorize($m);
@@ -239,8 +368,19 @@ final class Execution
                     $accepted=in_array($confirmed['status']??null,['open','partially_filled','filled'],true);
                     if (!$accepted && !$this->terminal($confirmed,$id,$m)) { throw new RuntimeException('Unverified exchange acceptance.'); }
                     $this->observation?->submitted($confirmed,$order,$strategy,$this->now());
-                    if (!$accepted) { break; }
-                    $orders[]=['exchange_order_id'=>$id,'role'=>$role,'status'=>$confirmed['status']]+$order;
+                    if (!$accepted) {
+                        if ($role==='backup' && $confirmed['status']==='rejected') { $strategyReport['backup_result']='rejected'; }
+                        break;
+                    }
+                    if ($role==='backup') { $strategyReport['backup_result']='accepted'; }
+                    $parent=$role==='backup'?$orders[0]['exchange_order_id']:null;
+                    $this->journal->remember($m,$id,$order,$parent,$confirmed['client_order_id']??null,$signal['expires_at_ms']);
+                    $orders[]=['parent_id'=>$parent,'exchange_order_id'=>$id,'role'=>$role,'status'=>$confirmed['status']]+$order;
+                    if ($role==='main' && $side==='buy') {
+                        $main=$candidates['main'];
+                        $cap=TwoOrder::budget($free[$order['reserve_currency']],'0',$main['quote_markets'],$main['risk_factor'])['cap'];
+                        $pairRemaining=D::max('0',D::sub($cap,$order['reserve_amount']));
+                    }
                     $free[$order['reserve_currency']]=D::sub($free[$order['reserve_currency']],$order['reserve_amount']);
                     if ($order['reserve_currency']===$base) { $reservedBase=D::add($reservedBase,$order['reserve_amount']); }
                     $mainPrice??=$order['price'];

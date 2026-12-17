@@ -109,7 +109,7 @@ final class Application
                             fn(string $level, string $event, array $context, string $message) => $daemon->log($level, $event, $context, $message),
                             new \Trademinator\Client\M3\HardPoints($db, $config->dataDir), $config->dataDir,
                             new \Trademinator\Client\M3\CoinGeckoMappings($settings, sink:
-                                fn(string $level, string $event, array $context, string $message) => $daemon->log($level, $event, $context, $message)), $wallet);
+                                fn(string $level, string $event, array $context, string $message) => $daemon->log($level, $event, $context, $message)), $wallet, $config->liveExecution);
                         $live = new \Trademinator\Client\M5\Runtime($config, $db,
                             fn(string $level, string $event, array $context, string $message) => $daemon->log($level, $event, $context, $message),
                             resolvedExchangeSettings: $exchange->resolvedSettings(),
@@ -171,7 +171,7 @@ final class Application
                         fn(string $level, string $event, array $context, string $message) => $daemon->log($level, $event, $context, $message),
                         new \Trademinator\Client\M3\HardPoints($db, $candidate->dataDir), $candidate->dataDir,
                         new \Trademinator\Client\M3\CoinGeckoMappings($settings, sink:
-                            fn(string $level, string $event, array $context, string $message) => $daemon->log($level, $event, $context, $message)), $wallet);
+                            fn(string $level, string $event, array $context, string $message) => $daemon->log($level, $event, $context, $message)), $wallet, $candidate->liveExecution);
                     $live?->reconfigure($candidate, $nextExchange->resolvedSettings());
                     $commercial?->close($live?->commercialOutstanding() ?? []);
                     $commercial = $settings['enabled'] ? new \Trademinator\Client\M2\CommercialRuntime($candidate,

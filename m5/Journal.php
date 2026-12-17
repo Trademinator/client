@@ -27,7 +27,12 @@ final class Journal
             && (int)$this->db->query('SELECT COUNT(*) FROM live_orders')->fetchColumn()>0) {
             throw new RuntimeException('Nonempty M5.1 journal requires explicit review; no automatic migration.');
         }
-        $this->db->exec('CREATE TABLE IF NOT EXISTS market_cycles (
+        $this->db->exec('CREATE TABLE IF NOT EXISTS managed_orders (
+            account_id TEXT NOT NULL, exchange TEXT NOT NULL, symbol TEXT NOT NULL,
+            order_id TEXT NOT NULL, client_id TEXT, role TEXT NOT NULL, parent_id TEXT,
+            side TEXT NOT NULL, price TEXT NOT NULL, expires_at_ms INTEGER NOT NULL,
+            PRIMARY KEY(account_id,exchange,symbol,order_id));
+            CREATE TABLE IF NOT EXISTS market_cycles (
             account_id TEXT NOT NULL, exchange TEXT NOT NULL, symbol TEXT NOT NULL,
             slot INTEGER NOT NULL, phase TEXT NOT NULL, exchange_ids TEXT NOT NULL,
             updated_at_ms INTEGER NOT NULL, PRIMARY KEY(account_id,exchange,symbol));
@@ -35,6 +40,22 @@ final class Journal
             sequence INTEGER PRIMARY KEY AUTOINCREMENT, account_id TEXT NOT NULL, exchange TEXT NOT NULL,
             symbol TEXT NOT NULL, slot INTEGER NOT NULL, phase TEXT NOT NULL, exchange_ids TEXT NOT NULL,
             updated_at_ms INTEGER NOT NULL)');
+    }
+
+    public function remember(array $market,string $id,array $order,?string $parent,?string $clientId,int $expiry):void
+    {
+        if (($order['role']==='backup')!==($parent!==null) || $id===$parent) {
+            throw new RuntimeException('Invalid order relationship.');
+        }
+        $q=$this->db->prepare('INSERT INTO managed_orders VALUES (?,?,?,?,?,?,?,?,?,?)');
+        $q->execute([...self::key($market),$id,$clientId,$order['role'],$parent,$order['side'],$order['price'],$expiry]);
+    }
+
+    public function identity(array $market,string $id):?array
+    {
+        $q=$this->db->prepare('SELECT * FROM managed_orders WHERE account_id=? AND exchange=? AND symbol=? AND order_id=?');
+        $q->execute([...self::key($market),$id]);
+        return $q->fetch()?:null;
     }
 
     public static function market(array $m): array

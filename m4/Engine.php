@@ -6,16 +6,16 @@ use RuntimeException;
 use Trademinator\Client\M4\Decimal as D;
 
 /** Deterministic spot exchange simulator. Has no exchange transport or credential capability. */
-final class Engine
+class Engine
 {
     public const VERSION='m4-paper-v1';
     public array $state;
     public function __construct(public readonly array $config, ?array $state=null)
     {
-        $this->state=$state??['version'=>self::VERSION,'sequence'=>0,'time_ms'=>0,'balances'=>$config['balances'],
+        $this->state=$state??['version'=>static::VERSION,'sequence'=>0,'time_ms'=>0,'balances'=>$config['balances'],
             'orders'=>[],'fills'=>[],'lots'=>[],'books'=>[],'candles'=>[],'campaigns'=>[],'pending'=>[],
             'live_observations'=>[],'gaps'=>[],'paused'=>[],'decisions'=>[],'fx'=>[],'assumptions'=>[]];
-        if($this->state['version']!==self::VERSION) { throw new RuntimeException('Paper engine version mismatch.'); }
+        if($this->state['version']!==static::VERSION) { throw new RuntimeException('Paper engine version mismatch.'); }
         if($state===null) {
             $totals=[];
             foreach($config['opening_lots'] as $i=>$lot) {
@@ -74,16 +74,7 @@ final class Engine
             if($last && $last[0]>=$c[0]) { throw new RuntimeException('Duplicate or unordered candle.'); }
             $rows[]=$c;$this->state['candles'][$symbol]=array_slice($rows,-3);
         } elseif($type==='evaluate') {
-            $action=strtolower($e['action']??'hold');if($action==='hodl') { $action='hold'; }
-            if(!in_array($action,['buy','sell','hold'],true)) { throw new RuntimeException('Invalid intelligence action.'); }
-            $expires=$e['expires_at_ms']??($t+$this->config['markets'][$symbol]['evaluation_ms']);
-            if(!is_int($expires) || $expires<=$t) { throw new RuntimeException('Expired intelligence.'); }
-            $this->state['pending'][$symbol]=[...$e,'action'=>$action,'expires_at_ms'=>$expires];
-            foreach($this->state['orders'] as &$o) {
-                if($o['symbol']===$symbol && self::open($o) && $o['status']!=='cancelling') {
-                    $o['status']='cancelling';$o['cancel_at_ms']=$t+$this->config['cancellation_delay_ms'];
-                }
-            } unset($o);
+            $this->evaluate($symbol,$e,$t);
             $this->settle($t);
         }
         foreach($this->state['pending'] as $s=>$signal) {
@@ -94,6 +85,19 @@ final class Engine
         if($type==='trade') { $this->trade($symbol,$e,$t); }
         elseif(in_array($type,['book','evaluate','clock'],true)) { $this->cross($t); }
         foreach($this->state['balances'] as $amount) { if(D::cmp($amount,'0')<0) { throw new RuntimeException('Paper balance invariant violated.'); } }
+    }
+    protected function evaluate(string $symbol,array $e,int $t):void
+    {
+        $action=strtolower($e['action']??'hold');if($action==='hodl') { $action='hold'; }
+        if(!in_array($action,['buy','sell','hold'],true)) { throw new RuntimeException('Invalid intelligence action.'); }
+        $expires=$e['expires_at_ms']??($t+$this->config['markets'][$symbol]['evaluation_ms']);
+        if(!is_int($expires) || $expires<=$t) { throw new RuntimeException('Expired intelligence.'); }
+        $this->state['pending'][$symbol]=[...$e,'action'=>$action,'expires_at_ms'=>$expires];
+        foreach($this->state['orders'] as &$o) {
+            if($o['symbol']===$symbol && self::open($o) && $o['status']!=='cancelling') {
+                $o['status']='cancelling';$o['cancel_at_ms']=$t+$this->config['cancellation_delay_ms'];
+            }
+        } unset($o);
     }
     private function levels(array $rows, bool $descending): array
     {
@@ -118,7 +122,7 @@ final class Engine
     {
         foreach($this->state['orders'] as $o) { if($o['symbol']===$s && self::open($o)) { return true; } }return false;
     }
-    private function fresh(string $s,int $t): bool
+    protected function fresh(string $s,int $t): bool
     {
         return !($this->state['paused'][$s]??false) && isset($this->state['books'][$s]) && $t-$this->state['books'][$s]['time_ms']<=$this->config['stale_ms'];
     }
@@ -129,7 +133,7 @@ final class Engine
             if(self::open($o) && $o['reserve_currency']===$currency) { $free=D::sub($free,D::mul($o['remaining'],$o['reserve_unit'])); }
         }return D::max('0',$free);
     }
-    private function plan(string $s,array $e,int $t): void
+    protected function plan(string $s,array $e,int $t): void
     {
         $side=$e['action'];$m=$this->config['markets'][$s];
         $decision=['symbol'=>$s,'time_ms'=>$t,'action'=>$side,'reason'=>'hold','orders'=>[],'intelligence'=>$e['intelligence']??null];
@@ -156,7 +160,7 @@ final class Engine
         }
         $this->state['decisions'][]=$decision;
     }
-    private function submit(string $s,string $side,string $price,string $role,?string $parent,array $e,int $t): ?string
+    protected function submit(string $s,string $side,string $price,string $role,?string $parent,array $e,int $t): ?string
     {
         $m=$this->config['markets'][$s];[$base,$quote]=explode('/',$s);$fee=$m['taker_fee'];$feeAsset=self::feeAsset($m['fee_asset'],$side);
         if(isset($m['minimum_price']) && D::cmp($price,$m['minimum_price'])<0 || isset($m['maximum_price']) && D::cmp($price,$m['maximum_price'])>0) { return null; }
@@ -247,7 +251,7 @@ final class Engine
             if(D::cmp($q,'0')>0) { $this->fill($id,$q,$o['price'],($e['approximate']??false)?'taker':'maker',$t);$remaining=D::sub($remaining,$q); }
         }
     }
-    private static function feeAsset(string $rule,string $side): string
+    protected static function feeAsset(string $rule,string $side): string
     {
         return match($rule) { 'get'=>$side==='buy'?'base':'quote', 'give'=>$side==='buy'?'quote':'base', default=>$rule };
     }

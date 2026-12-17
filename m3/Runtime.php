@@ -28,6 +28,7 @@ final class Runtime
     private array $watchers = [];
     private array $generation = [];
     private Reconciler $reconciler;
+    private array $weekly=[];
     private FinancialPreparation $preparation;
     private Accounting $accounting;
     private TransferReviews $transferReviews;
@@ -37,7 +38,7 @@ final class Runtime
     private bool $closed = false;
     private array $transferCandidates = [];
     private array $transferBlocks = [];
-    public function __construct(private Database $db, private array $settings, ?callable $factory = null, ?callable $sink = null, private ?HardPoints $hard = null, private ?string $dataDir = null, private ?CoinGeckoMappings $mappings = null, private ?\Closure $onWalletReview = null)
+    public function __construct(private Database $db, private array $settings, ?callable $factory = null, ?callable $sink = null, private ?HardPoints $hard = null, private ?string $dataDir = null, private ?CoinGeckoMappings $mappings = null, private ?\Closure $onWalletReview = null, array $liveExecution = [])
     {
         $settings = AccountSetup::resolve($db, $settings, $dataDir);
         $this->settings = $settings;
@@ -53,6 +54,10 @@ final class Runtime
             $row = $this->accounting->rows('SELECT exchange FROM exchange_accounts WHERE id=?', [$id])[0] ?? throw new RuntimeException('Configured exchange account does not exist.');
             $this->accountExchanges[$id] = $row['exchange'];
             $this->states[$id] = ['state' => 'RECONCILING','rest_ok' => false,'ws' => [],'due' => 0,'failures' => 0,'at_ms' => null,'warning' => 'startup_reconciliation','balances' => [],'quotes' => [],'discrepancies' => [],'last_event_ms' => null,'event_sequence' => 0,'cursor_ms' => null];
+            if ($dataDir!==null && ($liveExecution['enabled']??false)
+                && in_array($id,array_column($liveExecution['scopes']??[],'account_id'),true)) {
+                $this->weekly[$id]=new WeeklyReview($dataDir.'/weekly-'.hash('sha256',$id).'.json',(int)floor(microtime(true)*1000));
+            }
             $this->generation[$id] = 0;
             try {
                 $this->clients[$id] = ($this->factory)($row['exchange'], $settings, $account);
@@ -201,10 +206,12 @@ final class Runtime
             $this->syncs[$id] = ['started_at_ms' => $now, 'stage' => 'prepare_reconciliation', 'next_log_at_ms' => $now + self::PROGRESS_INTERVAL_MS];
             $this->states[$id]['due'] = $now + $this->settings['sync_interval_ms'];
             $this->emit('info', 'exchange_sync_started', ['account_id' => $id], 'Synchronizing exchange account; collecting authoritative REST history.');
-            $promise = async(function () use ($id, $account, $captureState): array {
+            $weekly=isset($this->weekly[$id]) && $now>=$this->weekly[$id]->deadline();
+            if ($weekly) { $this->emit('info','weekly_review_started',['account_id'=>$id],'Reviewing full financial history.'); }
+            $promise = async(function () use ($id, $account, $captureState, $weekly): array {
                 $context = $this->reconciler->context($id, $account);
                 $context['transfer_since_ms'] = $context['since_ms'];
-                if ($this->states[$id]['cursor_ms'] !== null && !($this->hard?->verificationPending($id) ?? false)) {
+                if (!$weekly && $this->states[$id]['cursor_ms'] !== null && !($this->hard?->verificationPending($id) ?? false)) {
                     $context['since_ms'] = max($context['since_ms'], $this->states[$id]['cursor_ms'] - $this->settings['overlap_ms']);
                 }
                 $this->syncs[$id]['stage'] = 'rest_snapshot';
@@ -253,7 +260,7 @@ final class Runtime
                     }));
             })();
             $this->tasks[$id] = $promise;
-            $promise->then(function (array $batch) use ($id, $account, $generation, $eventSequence, $invalidation, $lease): void {
+            $promise->then(function (array $batch) use ($id, $account, $generation, $eventSequence, $invalidation, $lease, $weekly, $now): void {
                 if ($this->closed || $generation !== $this->generation[$id]) {
                     $lease->close();
                     unset($this->financialLeases[$id]);
@@ -306,6 +313,13 @@ final class Runtime
                         $this->hard->verifyPending($id, $batch);
                         $this->syncs[$id]['stage'] = 'hardpoint_capture';
                         $this->hard->capture($id);
+                    }
+                    if ($weekly) {
+                        $at=(int)floor(microtime(true)*1000);
+                        if ($result['reconciled']) { $this->weekly[$id]->success($at,$at-$now); }
+                        $this->emit($result['reconciled']?'info':'warning','weekly_review_completed',
+                            ['account_id'=>$id,'duration_ms'=>$at-$now,'reconciled'=>$result['reconciled'],
+                            'discrepancies'=>$result['discrepancies']],'Weekly financial review completed.');
                     }
                     if (($batch['history_only_orders'] ?? 0) > 0) {
                         $this->emit('info', 'exchange_historical_orders_imported',

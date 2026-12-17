@@ -85,18 +85,18 @@ final class Comptability implements StrategyAccountingPort, ProfitAccountingPort
         return $row;
     }
 
-    public function reconcile(array $market,array $exchangeIds,int $afterMs): array
+    public function reconcile(array $market,array $exchangeIds,int $afterMs,array $retained=[]): array
     {
         if ($this->reconciling) { throw new RuntimeException('Financial reconciliation is already in progress.'); }
         if ($this->ownership===null) {
-            return $this->withOwnership($market,fn():array=>$this->reconcile($market,$exchangeIds,$afterMs));
+            return $this->withOwnership($market,fn():array=>$this->reconcile($market,$exchangeIds,$afterMs,$retained));
         }
         $this->reconciling=true;
-        try { return $this->reconcileOwned($market,$exchangeIds,$afterMs); }
+        try { return $this->reconcileOwned($market,$exchangeIds,$afterMs,$retained); }
         finally { $this->reconciling=false; }
     }
 
-    private function reconcileOwned(array $market,array $exchangeIds,int $afterMs):array
+    private function reconcileOwned(array $market,array $exchangeIds,int $afterMs,array $retained):array
     {
         $this->ownership->assertHeld($this->db);
         $m=$this->market($market);$account=$m['account_id'];
@@ -130,23 +130,34 @@ final class Comptability implements StrategyAccountingPort, ProfitAccountingPort
         if ($market['exchange']==='cryptocom') {
             CryptocomHistory::requireSnapshot($batch,$context);
         }
-        $terminal=[];
+        $terminal=[];$verifiedOpen=[];
         foreach ($batch['orders'] as $order) {
             if (($order['symbol']??null)!==$m['symbol']) { continue; }
             if (in_array($order['status']??null,['open','partially_filled'],true)) {
-                throw new RuntimeException('M3 snapshot still contains an open market order.');
+                $id=$order['id'];
+                $expected=$retained[$id]??null;
+                if (!$expected || isset($verifiedOpen[$id])) { throw new RuntimeException('Unexpected open market order.'); }
+                foreach (['id','symbol','side','type','status','amount','price','filled'] as $key) {
+                    if (!isset($expected[$key]) || ($order[$key]??null)!==$expected[$key]) {
+                        throw new RuntimeException('Order changed during retained-order verification.');
+                    }
+                }
+                $verifiedOpen[$id]=true;
             }
             if (in_array($order['status']??null,['filled','cancelled','expired','rejected'],true)) { $terminal[(string)$order['id']]=true; }
         }
+        if (array_diff_key($retained,$verifiedOpen) || array_intersect_key($terminal,$verifiedOpen)) {
+            throw new RuntimeException('Open order evidence is incomplete or conflicting.');
+        }
         foreach ($exchangeIds as $id) {
-            if (!isset($terminal[$id])) { throw new RuntimeException('M3 snapshot lacks terminal evidence for an observed exchange order.'); }
+            if (!isset($terminal[$id]) && !isset($verifiedOpen[$id])) { throw new RuntimeException('M3 snapshot lacks terminal evidence for an observed exchange order.'); }
         }
         $batch=await($this->preparation->prepare($account,$batch,$this->settings,$this->publicClient));
         $this->ownership->assertHeld($this->db);
         $result=$this->preparation->apply($account,$batch,$this->settings);
         $state=$this->ledger->marketState($m['id']);
         if (($result['reconciled']??null)!==true || !$this->ledger->accountState($account)['reconciled']
-            || $state['open_orders']!==0 || !$state['acquisition_cost_known'] || bccomp($state['unmatched_sell_quantity'],'0',24)!==0
+            || $state['open_orders']!==count($verifiedOpen) || !$state['acquisition_cost_known'] || bccomp($state['unmatched_sell_quantity'],'0',24)!==0
             || isset($result['transfer_blocks'][$m['id']])
             || in_array($account,$result['transfer_blocked_accounts']??[],true)
             || (new TransferReviews($this->db))->pending($account,1)['count']!==0

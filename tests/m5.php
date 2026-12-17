@@ -95,7 +95,7 @@ try {
     $m=market();$other=market('BTC/USD');$independent=market('ETH/CAD');[$auth,$qual]=approved([$m,$other,$independent]);
     $journal=new Journal($root.'/journal');$venue=new FakeExchange();$acct=new FakeAccounting($venue,$clock);
     $consult=static function(array $m)use($venue,&$now):array{$venue->log[]='server';return ['eligible'=>true,'action'=>'buy','expires_at_ms'=>$now+60000];};
-    $strategy=static fn()=>['main'=>candidate('2.009'),'backup'=>candidate('1.999')];
+    $strategy=static fn()=>['main'=>['liquidity_cap'=>'15']+candidate('2.009'),'backup'=>candidate('1.999')];
     $off=new Execution($journal,$venue,$acct,clock:$clock);
     refuses(fn()=>$off->evaluate($m,$now,$now+60000,$consult,$strategy),'live execution denied by default before exchange calls');
     ok($venue->log===[],'no exchange traffic when not authorized');
@@ -134,7 +134,7 @@ try {
     ok($acct->observed===['manual'],'manual partial fills included by exchange ID in reconciliation');
     ok($result['orders'][0]['time_in_force']==='GTC'&&$result['orders'][1]['time_in_force']==='GTC','BUY GTC fallback chosen before writes');
     ok(D::cmp($result['orders'][0]['price'],'2')===0&&D::cmp($result['orders'][1]['price'],'1.99')===0,'BUY prices rounded down, backup improves price');
-    ok(D::cmp(D::add($result['orders'][0]['reserve_amount'],$result['orders'][1]['reserve_amount']),'100')<=0,'Main and Backup cannot overspend shared free funds');
+    ok(D::cmp(D::add($result['orders'][0]['reserve_amount'],$result['orders'][1]['reserve_amount']),'50')<=0,'Main and Backup share the fee-inclusive market cap');
     ok($journal->state($m)['exchange_ids']===['exchange-1','exchange-2'],'journal uses only exchange-issued identities');
     ok($service->evaluate($m,$now,$now+60000,$consult,$strategy)['status']==='duplicate_or_expired_slot','same slot cannot issue another signal or write');
     ok($service->recover($m)['status']==='nothing_to_recover','recovery leaves accepted orders untouched between evaluations');

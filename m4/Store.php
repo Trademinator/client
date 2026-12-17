@@ -28,6 +28,9 @@ final class Store
             $this->db->exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
                 CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, config TEXT NOT NULL, state TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS events(run_id TEXT NOT NULL, sequence INTEGER NOT NULL, id TEXT NOT NULL, digest TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(run_id,id), UNIQUE(run_id,sequence));');
+            if (!in_array('simulation_uuid',array_column($this->db->query('PRAGMA table_info(runs)')->fetchAll(),'name'),true)) {
+                $this->db->exec('ALTER TABLE runs ADD COLUMN simulation_uuid TEXT');
+            }
             if (!in_array('resolved_config', array_column($this->db->query('PRAGMA table_info(runs)')->fetchAll(), 'name'), true)) {
                 $this->db->exec('ALTER TABLE runs ADD COLUMN resolved_config TEXT');
             }
@@ -75,12 +78,12 @@ final class Store
     {
         if(!preg_match('/^[A-Za-z0-9_-]{1,96}$/D',$id)) { throw new RuntimeException('Invalid run ID.'); } return $id;
     }
-    public function create(string $id, array $config): array
+    public function create(string $id, array $config, bool $legacy=false): array
     {
-        self::id($id); $engine=new Engine(Settings::validate($config));
+        self::id($id); $engine=$legacy?new Engine(Settings::validate($config)):new TwoOrderEngine(Settings::validate($config));
         return $this->write(function () use ($id, $engine): array {
-            $q=$this->db->prepare('INSERT INTO runs(id,config,state) VALUES(?,?,?)');
-            $q->execute([$id,json_encode($engine->config,JSON_THROW_ON_ERROR),json_encode($engine->state,JSON_THROW_ON_ERROR)]);
+            $q=$this->db->prepare('INSERT INTO runs(id,config,state,simulation_uuid) VALUES(?,?,?,?)');
+            $q->execute([$id,json_encode($engine->config,JSON_THROW_ON_ERROR),json_encode($engine->state,JSON_THROW_ON_ERROR),\Trademinator\Client\M1\Ledger::uuid()]);
             return $engine->state;
         });
     }
@@ -93,6 +96,26 @@ final class Store
             else {
                 if (PaperConfig::fingerprint(Settings::validate(json_decode($saved, true, 512, JSON_THROW_ON_ERROR))) !== PaperConfig::fingerprint($config)) {
                     throw new RuntimeException('Paper run '.$id.' already has different settings. Restore its settings or choose a new paper_trading.run_id; existing balances are never reset.');
+                }
+                try {
+                    $run=$this->run($id);
+                    $state=$run['state'];
+                    foreach (['balances','orders','fills','lots','books','pending','decisions'] as $field) {
+                        if (!is_array($state[$field]??null)) { throw new \UnexpectedValueException('Damaged paper state.'); }
+                    }
+                    if (!is_int($state['sequence']??null) || !is_int($state['time_ms']??null)) {
+                        throw new \UnexpectedValueException('Damaged paper cursor.');
+                    }
+                } catch (\JsonException|\UnexpectedValueException $failure) {
+                    $archive='damaged-'.\Trademinator\Client\M1\Ledger::uuid();
+                    $this->db->prepare('UPDATE runs SET id=? WHERE id=?')->execute([$archive,$id]);
+                    $this->db->prepare('UPDATE events SET run_id=? WHERE run_id=?')->execute([$archive,$id]);
+                    $this->create($id,$config);
+                    error_log('Corrupt paper state isolated as '.$archive.'. Started a fresh simulation.');
+                    return 'recovered';
+                }
+                if ($run['simulation_uuid']===null) {
+                    $this->db->prepare('UPDATE runs SET simulation_uuid=? WHERE id=?')->execute([\Trademinator\Client\M1\Ledger::uuid(),$id]);
                 }
                 $result = 'resumed';
             }
@@ -115,7 +138,7 @@ final class Store
         $q=$this->db->prepare('SELECT * FROM runs WHERE id=?');$q->execute([self::id($id)]);$r=$q->fetch();
         Timing::record('sqlite.read_state_ms', Timing::elapsed($readAt));
         if(!$r) { throw new RuntimeException('Unknown paper run.'); }
-        $result = ['config'=>json_decode($r['config'],true,512,JSON_THROW_ON_ERROR),'state'=>json_decode($r['state'],true,512,JSON_THROW_ON_ERROR)];
+        $result = ['simulation_uuid'=>$r['simulation_uuid'],'config'=>json_decode($r['config'],true,512,JSON_THROW_ON_ERROR),'state'=>json_decode($r['state'],true,512,JSON_THROW_ON_ERROR)];
         if ($r['resolved_config'] !== null) { $result['resolved_config'] = json_decode($r['resolved_config'], true, 512, JSON_THROW_ON_ERROR); }
         return $result;
     }
@@ -176,7 +199,14 @@ final class Store
                     continue;
                 }
                 if ($engine === null) {
-                    $run = $this->run($id); $engine = new Engine($run['config'], $run['state']);
+                    $run = $this->run($id); $engine = $run['state']['version']===Engine::VERSION
+                        ?new Engine($run['config'],$run['state']):new TwoOrderEngine($run['config'],$run['state']);
+                }
+                if (($event['engine']??null)===TwoOrderEngine::VERSION && $engine::VERSION===Engine::VERSION) {
+                    $state=$engine->state;
+                    $state['version']=TwoOrderEngine::VERSION;
+                    $state['upgraded_from']=Engine::VERSION;
+                    $engine=new TwoOrderEngine($engine->config,$state);
                 }
                 $engine->apply($event);
                 $insert->execute([$id, $engine->state['sequence'], $event['id'], $hash, $payload]);
@@ -194,7 +224,7 @@ final class Store
     }
     public function replay(string $source, string $target): array
     {
-        $run=$this->run($source);$this->create($target,$run['config']);
+        $run=$this->run($source);$this->create($target,$run['config'],($run['state']['upgraded_from']??$run['state']['version'])===Engine::VERSION);
         foreach($this->events($source) as $event) { $this->apply($target,$event); }
         $actual=$this->run($target)['state'];
         return ['run'=>$target,'matched'=>$actual===$run['state'],'state_sha256'=>hash('sha256',json_encode($actual,JSON_THROW_ON_ERROR))];

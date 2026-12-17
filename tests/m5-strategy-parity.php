@@ -54,6 +54,16 @@ function paritySignal(string $side='buy'):array
             'id'=>'00000000-0000-4000-8000-000000000015','model_id'=>'00000000-0000-4000-8000-000000000016',
             'period'=>'1m','action'=>$side,'reason'=>'supported','evidence_status'=>'supported','is_current_model'=>true,
             'is_fresh'=>true,'decision_at_ms'=>180000,'recorded_at_ms'=>180000,'expires_at_ms'=>240000,'confidence'=>null]]];
+    if ($side==='sell') {
+        $source=&$answer['market']['signal'];
+        $source['confidence']=0.60;
+        $source['backup_context']=['supported'=>true,'context_id'=>'fixture','period_ms'=>30000,
+            'server_atr'=>'1','local_atr'=>'1','candles'=>[[150000,'4','4.5','3.9','4','1']],
+            'observed'=>[150000,'4','4.5','3.9','4','1'],'elapsed_ms'=>30000];
+        $source['backup_answers']=[['comparable'=>true,'action'=>'sell','confidence'=>0.70,'model_id'=>$source['model_id'],
+            'context_id'=>'fixture','projected_at_ms'=>210000,'price'=>'4.51']];
+        unset($source);
+    }
     $provider=new ServerSignal(PARITY_SUBSCRIPTION,'1m',static fn():array=>$answer,static fn():int=>180000);
     return $provider(['account_id'=>'offline-fixture','exchange'=>'bitso','symbol'=>'BTC/USD']);
 }
@@ -127,7 +137,9 @@ function parityProvider(array $fixture,array $evidence,array $context):StrategyP
         },static fn():int=>$context['now_ms'],[
             'policy'=>$evidence['policy'],'stale_ms'=>$context['stale_ms'],
             'volume_participation'=>$evidence['volume_participation'],'minimum_profit'=>$evidence['minimum_profit'],
-        ]);
+        ],hypothetical:static fn(array $body)=>['comparable'=>true,'action'=>'sell','confidence'=>0.70,
+            'model_id'=>$body['model_id'],'context_id'=>$body['context_id'],'projected_at_ms'=>$body['projected_at_ms'],
+            'price'=>$body['candle'][4]]);
 }
 function parityPaper(array $fixture,array $signal,array $evidence,array $context):array
 {
@@ -153,7 +165,7 @@ function parityLive(array $fixture,array $signal,array $evidence,array $context)
 }
 function parityOrders(array $result):array
 {
-    return array_map(static fn(array $order):array=>array_diff_key($order,array_flip(['exchange_order_id','status'])),$result['orders']);
+    return array_map(static fn(array $order):array=>array_diff_key($order,array_flip(['exchange_order_id','parent_id','status'])),$result['orders']);
 }
 
 $directory=sys_get_temp_dir().'/tm-m5214-parity-'.bin2hex(random_bytes(8));Backup::ensureDirectory($directory);
@@ -169,16 +181,12 @@ try {
         &&$paper['exchange_orders_submitted']===0&&$paper['exchange_orders_cancelled']===0,'decision parity cannot claim fill simulation, profit or live qualification');
     parityCheck($paper['main_acceptance_assumed']&&$paper['backup_prerequisite']==='verified_main_acceptance',
         'projected Backup discloses its Main acceptance prerequisite');
-    parityCheck(count($paper['orders'])===2,'declining closed candles propose Main and cheaper Backup');
+    parityCheck(count($paper['orders'])===1,'absence of comparable BUY inference preserves Main');
     parityDecimal($paper['orders'][0]['price'],'100','M5 BUY Main rounds the raw ask down');
-    parityDecimal($paper['orders'][1]['price'],'95','Backup projects raw ask using signed price speed to next evaluation');
     // Independent arithmetic: (1000 / 2 * .25) / (100 * 1.02), rounded down to .01.
     parityDecimal($paper['orders'][0]['quantity'],'1.22','BUY Main obeys independently calculated distributed risk quantity');
     parityDecimal($paper['orders'][0]['reserve_amount'],'124.44','BUY Main reserves its independently calculated quote fee');
-    // Backup sees 875.56 free quote after Main; its reserve unit is 95 * 1.02 = 96.9.
-    parityDecimal($paper['orders'][1]['quantity'],'1.12','BUY Backup recomputes distributed risk from unreserved funds');
-    parityDecimal($paper['orders'][1]['reserve_amount'],'108.528','BUY Backup quote reservation is exact');
-    parityDecimal(D::add($paper['orders'][0]['reserve_amount'],$paper['orders'][1]['reserve_amount']),'232.968','shared quote cannot be reused by Main and Backup');
+    parityDecimal(D::sub('125',$paper['orders'][0]['reserve_amount']),'0.56','BUY capacity remaining below one tradable step');
     $buy['accounting']->withOwnership($buy['market'],function()use($buy,$signal,$evidence,$context,$paper):void {
         $buy['accounting']->reconcile($buy['market'],[],$context['now_ms']);
         $planner=new PaperDecision($buy['accounting'],new StrategyLedger($buy['db']));
@@ -238,9 +246,9 @@ try {
     parityCheck($paper['orders']===parityOrders($live),'real M5 coordinator matches paper prices quantities fees and reservations exactly');
     parityCheck($paper['input_sha256']===$live['strategy']['input_sha256'],
         'coordinator provenance matches the exact versioned paper decision evidence');
-    parityCheck(count($buy['venue']->submissions)===2&&$buy['venue']->orders['fixture-exchange-1']['status']==='open',
-        'M5 submits Backup after verified Main acceptance without waiting for a fill');
-    parityCheck(array_column($live['orders'],'exchange_order_id')===['fixture-exchange-1','fixture-exchange-2'],
+    parityCheck(count($buy['venue']->submissions)===1&&$buy['venue']->orders['fixture-exchange-1']['status']==='open',
+        'M5 keeps accepted Main without comparable inference');
+    parityCheck(array_column($live['orders'],'exchange_order_id')===['fixture-exchange-1'],
         'execution identity remains venue-issued while paper orders have no identity');
     parityCheck(!isset($paper['orders'][0]['exchange_order_id'])&&!isset($paper['orders'][1]['exchange_order_id']),
         'paper decision never fabricates exchange order identifiers');
@@ -283,7 +291,7 @@ try {
     $baseFee=parityFixture($directory,parityWallet(),parityRules(['fee_asset'=>'get']));
     $basePaper=parityPaper($baseFee,$signal,$evidence,$context);
     parityDecimal($basePaper['orders'][0]['quantity'],'1.25','received-base BUY fee does not inflate quote spend');
-    parityDecimal($basePaper['orders'][1]['quantity'],'1.15','received-base fee Backup uses remaining quote risk');
+    parityCheck(count($basePaper['orders'])===1,'received-base Main exhausts the pair cap');
     parityCheck($basePaper['orders']===parityOrders(parityLive($baseFee,$signal,$evidence,$context)),'received-base fee convention has identical paper and execution decisions');
 
     $small=parityFixture($directory,parityWallet('5'),parityRules());
@@ -316,7 +324,7 @@ try {
     $sellPaper=parityPaper($sell,$sellSignal,$sellEvidence,$context);
     parityCheck(count($sellPaper['orders'])===2,'profitable M3 lots can support separate Main and Backup SELL reservations');
     parityDecimal($sellPaper['orders'][0]['price'],'4.01','M5 SELL Main rounds the raw bid up');
-    parityDecimal($sellPaper['orders'][1]['price'],'4.51','SELL Backup uses signed upward price projection');
+    parityDecimal($sellPaper['orders'][1]['price'],'4.51','SELL Backup passes projected confidence check');
     parityDecimal($sellPaper['orders'][0]['quantity'],'3','SELL Main is capped by the exchange maximum');
     parityDecimal($sellPaper['orders'][1]['quantity'],'3','SELL Backup consumes only M3 capacity after Main reservation');
     parityCheck($sellPaper['orders']===parityOrders(parityLive($sell,$sellSignal,$sellEvidence,$context)),
@@ -336,8 +344,8 @@ try {
     foreach (['rejected','uncertain'] as $mode) {
         $failed=parityFixture($directory,parityWallet(),parityRules());$failed['venue']->mainResult=$mode;
         $projection=parityPaper($failed,$signal,$evidence,$context);
-        parityCheck(count($projection['orders'])===2&&$projection['main_acceptance_assumed'],
-            'projected Backup remains conditional before '.$mode.' Main result');
+        parityCheck(count($projection['orders'])===1&&$projection['main_acceptance_assumed'],
+            'only Main is eligible before '.$mode.' Main result');
         if ($mode==='uncertain') {
             parityRefuses(fn()=>parityLive($failed,$signal,$evidence,$context),'uncertain Main acceptance stops the real coordinator');
             parityCheck($failed['journal']->state($failed['market'])['phase']==='uncertain','uncertain Main keeps the durable recovery fence');

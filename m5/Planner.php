@@ -10,7 +10,7 @@ use Trademinator\Client\M4\Decimal as D;
 final class Planner
 {
     public static function make(array $m,array $r,array $candidate,string $side,string $role,int $expires,
-        array $free,AccountingPort $accounting,string $reservedBase='0'): ?array
+        array $free,AccountingPort $accounting,string $reservedBase='0',?string $pairRemaining=null): ?array
     {
         if (!in_array($side,['buy','sell'],true) || !in_array($role,['main','backup'],true)) {
             throw new RuntimeException('Invalid order side or role.');
@@ -29,7 +29,14 @@ final class Planner
             $liquidity=D::value($candidate['liquidity_cap']??null);
             if (D::cmp($risk,'1')>0 || !is_int($count) || $count<1) { throw new RuntimeException('Invalid BUY risk or quote-market count.'); }
             // The exchange minimum is part of sizing, not an after-the-fact increase.
-            $maximum=D::min($maximum,$liquidity,D::div(D::mul(D::div($available,(string)$count),$risk),$unit));
+            $budget=TwoOrder::budget($available,'0',$count,$risk);
+            if ($role==='backup') {
+                if ($pairRemaining===null) { return null; }
+                $budget['remaining']=$pairRemaining;
+                $budget['ordinary']=D::min($pairRemaining,$budget['ordinary']);
+                $spend=TwoOrder::spend($budget,$available,D::mul($minimum,$unit),D::mul($unit,$r['amount_step']));
+            } else { $spend=$budget['ordinary']; }
+            $maximum=D::min($maximum,$liquidity,D::div($spend,$unit));
         } else {
             $minimumProfit=D::value($candidate['minimum_profit']??null);
             if ($accounting instanceof ProfitAccountingPort) {

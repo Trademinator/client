@@ -61,7 +61,7 @@ final class WorkerFixture {
    ++$this->factoryCalls;return ['exchange'=>$this->venue,'accounting'=>new WorkerAccounting($db,$this->venue,$this->clock),
     'consult'=>function():array {++$this->consultCalls;$this->venue->event('server');return ['eligible'=>true,'action'=>$this->action,'expires_at_ms'=>$this->now+60000];},
     'strategy'=>function():array {++$this->strategyCalls;$this->venue->event('strategy');$c=['risk_factor'=>'0.5','quote_markets'=>1,'liquidity_cap'=>'100','minimum_profit'=>'0'];
-     return ['main'=>['price'=>'2.009']+$c,'backup'=>['price'=>'1.999']+$c];}];
+     return ['main'=>['price'=>'2.009','liquidity_cap'=>'15']+$c,'backup'=>['price'=>'1.999']+$c];}];
   };
  }
  public function writeJob():void {

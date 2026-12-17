@@ -377,6 +377,9 @@ final class Runtime
         if ($child === $this->execution && ($this->observer->job()['market']['account_id'] ?? null) === $market['account_id']) {
             $this->observer->revoke('execution_started');
         }
+        if ($operation==='evaluate' && ($this->backupFailures[self::key($market)]['until']??0)>$this->now()) {
+            $extra['backup_suspended']=true;
+        }
         $values = $this->config->toArray();
         $values['exchange'] = $this->resolvedExchangeSettings ?? $values['exchange'];
         $job = ['version' => 'm5-worker-v1', 'job_id' => bin2hex(random_bytes(32)), 'generation' => $this->generation,
@@ -394,6 +397,8 @@ final class Runtime
             ], 'Execution work was delegated to the supervised child.');
         }
     }
+
+    private array $backupFailures=[];
 
     private function supervise(SupervisedChild $child): void
     {
@@ -419,6 +424,21 @@ final class Runtime
         if ($child === $this->observer) {
             $this->observed($market, $job, $result);
             return;
+        }
+        $key=self::key($market);
+        if (($result['reason']??null)==='communication_warning') {
+            $this->emit('warning','intelligence_unavailable',['symbol'=>$market['symbol'],'exchange'=>$market['exchange']],
+                'Server communication failed. Order monitoring continues.');
+        }
+        if (($result['backup_result']??null)==='accepted') { unset($this->backupFailures[$key]); }
+        if (($result['backup_result']??null)==='rejected') {
+            $n=min(10,($this->backupFailures[$key]['count']??0)+1);
+            $delay=$n<3?0:min(3600000,60000*(2**($n-3)));
+            $this->backupFailures[$key]=['count'=>$n,'until'=>$this->now()+$delay];
+            if ($delay) {
+                $this->emit('warning','backup_suspended',['symbol'=>$market['symbol'],'exchange'=>$market['exchange'],
+                    'retry_after_ms'=>$delay],'Repeated Backup rejections. Main remains eligible.');
+            }
         }
         if (($result['wallet_reviewed'] ?? null) === true) {
             $this->requestCheck('wallet', $market['exchange'], $market['account_id']);

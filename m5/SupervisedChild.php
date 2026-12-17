@@ -81,7 +81,7 @@ final class SupervisedChild
         $this->last = array_intersect_key($state, array_flip(['state', 'operation', 'updated_at_ms']));
         if (in_array($state['reason'] ?? null, ['market_observed','validating_job','authorization_required','qualification_required','dispatch_window_expired',
             'recovering_journal','recovered','nothing_to_recover','evaluating_slot','evaluation_complete','duplicate_or_expired_slot',
-            'expired_slot','blocked_shared_currency','blocked_exchange_information','blocked_fee_policy','hold','expired_signal','no_order','submitted',
+            'expired_slot','blocked_shared_currency','blocked_exchange_information','blocked_fee_policy','hold','expired_signal','no_order','submitted','retained','communication_warning',
             'configuration_changed','market_scope_changed','evaluation_expired','financial_preparation_busy','worker_failed',
             'supervisor_lease_invalid','supervisor_lease_removed','supervisor_lease_unreadable','supervisor_generation_changed',
             'supervisor_job_changed','supervisor_clock_invalid','supervisor_heartbeat_expired'], true)) { $this->last['reason'] = $state['reason']; }

@@ -135,7 +135,7 @@ try {
         proc_close($process);
     }
 }
-$expected = new Engine($config);
+$expected = new \Trademinator\Client\M4\TwoOrderEngine($config);
 foreach (batchCandles(500) as $event) { $expected->apply($event); }
 for ($i = 0; $i < 4; $i++) {
     batchCheck($store->run('writer-'.$i)['state'] === $expected->state && count(iterator_to_array($store->events('writer-'.$i))) === 500, 'Concurrent writer '.$i.' preserves all 500 events and deterministic state');

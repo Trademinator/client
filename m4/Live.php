@@ -31,12 +31,13 @@ final class Live
         };
         $apply=static function(array $event)use($store,$run,$keepRunning):array {
             if($keepRunning!==null && !$keepRunning()) { throw new RuntimeException('Paper session stopped.'); }
+            $event['engine']=TwoOrderEngine::VERSION;
             $event['id']??='live-'.bin2hex(random_bytes(12));return $store->apply($run,$event);
         };
         $applyBatch=static function(array $events)use($store,$run,$keepRunning):array {
             if(!$events) { return []; }
             if($keepRunning!==null && !$keepRunning()) { throw new RuntimeException('Paper session stopped.'); }
-            foreach($events as &$event) { $event['id']??='live-'.bin2hex(random_bytes(12)); }unset($event);
+            foreach($events as &$event) { $event['engine']=TwoOrderEngine::VERSION; $event['id']??='live-'.bin2hex(random_bytes(12)); }unset($event);
             return $store->applyBatch($run,$events);
         };
         try {
@@ -202,10 +203,7 @@ final class Live
                             }
                         }
                         if ($evaluate) {
-                            // The scheduled decision alone can initiate cancellation and a Server request.
                             $now=(int)floor($clock()*1000);
-                            $apply(['type'=>'evaluate','time_ms'=>$now,'symbol'=>$symbol,'action'=>'hold',
-                                'expires_at_ms'=>$now+$m['evaluation_ms'],'intelligence'=>['reason'=>'evaluation_cancel_before_refresh']]);
                             $stage='inference';$operation='source_candles';
                             $spec=$m['intelligence']??throw new RuntimeException('Market needs intelligence subscription, period, family, model_id and source.');
                             $candlesAt=Timing::start();
@@ -241,17 +239,51 @@ final class Live
                             } finally { Timing::record('market.'.$symbol.'.inference_ms',Timing::elapsed($inferenceAt)); }
                             $action=$response['signal']['action']??null;
                             if(!is_string($action) || !in_array($action,['buy','sell','hold','hodl'],true)) { throw new RuntimeException('Server inference returned an invalid action.'); }
-                            $time=(int)floor($clock()*1000);$next[$symbol]=$time+$m['evaluation_ms'];
+                            $time=(int)floor($clock()*1000);
+                            $next[$symbol]=\Trademinator\Client\M5\TwoOrder::nextMain($time,$m['evaluation_ms']);
                             // Receiving a book alone cannot recover an unresolved inference failure.
-                            $decision=['type'=>'evaluate','time_ms'=>$time,'symbol'=>$symbol,'action'=>$action,'expires_at_ms'=>$next[$symbol],'intelligence'=>$response];
+                            $decision=['type'=>'evaluate','time_ms'=>$time,'symbol'=>$symbol,'action'=>$action,'next_evaluation_ms'=>$next[$symbol],
+                                'expires_at_ms'=>$response['signal']['expires_at_ms']??$next[$symbol],'intelligence'=>$response];
+                            if (($response['signal']['backup_context']['supported']??false)===true && !($gapped[$symbol]??false)) {
+                                if ($source instanceof LiveFeed) {
+                                    try {
+                                        $decision['intelligence']['signal']=$source->backupHistory($response['signal'],$symbol,$m['period_ms'],$time,$next[$symbol]);
+                                    } catch (\Throwable) { unset($decision['intelligence']['signal']['backup_context']); }
+                                }
+                                $decision['intelligence']['signal']=$server->calibration($decision['intelligence']['signal'],
+                                    $c['source_exchange'],$symbol,$next[$symbol]-$time);
+                                $session=new \Trademinator\Client\M5\BackupSession(
+                                    fn($body,$until)=>$server->hypothetical($spec['subscription'],$body,$until),
+                                    fn()=>(int)floor($clock()*1000));
+                                $preview=new TwoOrderEngine($c,$store->run($run)['state'],$session);
+                                $preview->apply($decision);
+                                $decision['intelligence']['signal']['backup_answers']=$session->trace['requests']??[];
+                                if ((int)floor($clock()*1000)>=$decision['expires_at_ms']) { continue; }
+                            }
+                            $operation='paper_commit';
                             if($gapped[$symbol]??false) {
                                 $result=$applyBatch([['type'=>'resume','time_ms'=>$time,'symbol'=>$symbol],$decision]);$gapped[$symbol]=false;
                                 if(isset($gapSince[$symbol])) { Timing::record('market.'.$symbol.'.recovery_ms',max(0,$time-$gapSince[$symbol]));unset($gapSince[$symbol]); }
                             } else { $result=$apply($decision); }
                             $failures[$symbol]=0;$feedNext[$symbol]=0;
                             $completed=(int)floor($clock()*1000);
-                            $check->evaluated($completed, $next[$symbol]);
-                            $details=$check->update($store->run($run)['state'], $completed);
+                            $state=$store->run($run)['state'];
+                            $mainDue=$next[$symbol];
+                            $next[$symbol]=\Trademinator\Client\M5\TwoOrder::paperReview($state,$symbol,$completed,$mainDue,
+                                $decision['intelligence']['signal']['backup_context']??[]);
+                            $check->evaluated($completed,$next[$symbol]);
+                            $details=$check->update($state, $completed);
+                            $details['order_detail']=\Trademinator\Client\M6\MarketDetail::paper($state,$symbol,$next[$symbol]);
+                            $details['main_due_ms']=$mainDue;
+                            $latest=end($state['decisions']);
+                            if ($latest && $latest['symbol']===$symbol && $latest['time_ms']===$time) {
+                                $details['decision_reason']=$latest['reason'];
+                                $details['backup_reason']=$latest['backup']['reason']??null;
+                                $details['forecast']=$latest['backup']['forecast']??null;
+                                $details['algorithm']=$response['signal']['model_id']??$spec['model_id'];
+                            }
+                            $details['exchange']=$c['execution_exchange'];
+                            $details['simulation']=$initial['simulation_uuid']??$run;
                             $emit('info','paper_evaluated',['symbol'=>$symbol,'signal'=>$action,...$details,...$result]);
                         }
                     } catch(RequestDeferred $deferred) {
@@ -269,6 +301,10 @@ final class Live
                         if ($evaluate) {
                             $next[$symbol]=$now+$retryMs;
                             $check->schedule->plan($next[$symbol]);
+                        }
+                        if ($operation==='server_inference') {
+                            $emit('warning','paper_intelligence_unavailable',['symbol'=>$symbol,'retry_ms'=>$retryMs]);
+                            continue;
                         }
                         if(!($gapped[$symbol]??false)) { $apply(['type'=>'gap','time_ms'=>$now,'symbol'=>$symbol,'from_ms'=>$store->run($run)['state']['books'][$symbol]['time_ms']??$now,'reason'=>'live_data_or_inference_unavailable']);$gapped[$symbol]=true;$gapSince[$symbol]=$now; }
                         $isPublicFeed=in_array($operation,['source_book','source_trades','source_candles'],true);

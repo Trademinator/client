@@ -139,9 +139,10 @@ final class Worker
             if (!self::dispatchCurrent($job, $clock())) { $publish('deferred', 'dispatch_window_expired'); return 0; }
             $publish('evaluating', 'evaluating_slot');
             $result = $execution->evaluate($market, $job['slot_ms'], $job['next_evaluation_ms'], $ports['consult'], $ports['strategy']);
+            if (isset($result['backup_result'])) { $status['backup_result']=$result['backup_result']; }
             $reason = $result['status'] ?? 'evaluation_complete';
             if (!in_array($reason, ['duplicate_or_expired_slot', 'expired_slot', 'blocked_shared_currency',
-                'blocked_commercial', 'blocked_exchange_information', 'blocked_fee_policy', 'hold', 'expired_signal', 'no_order', 'submitted'], true)) {
+                'blocked_commercial', 'blocked_exchange_information', 'blocked_fee_policy', 'hold', 'expired_signal', 'no_order', 'submitted', 'retained', 'communication_warning'], true)) {
                 $reason = 'evaluation_complete';
             }
             $state = str_starts_with($reason, 'blocked_') ? 'blocked'
@@ -277,7 +278,7 @@ final class Worker
         }
         $subscription = $job['subscription']['subscription_id'];
         $consult = ServerSignal::fromServer($server, $subscription, $job['period']);
-        $strategy = StrategyProvider::create($db, $job['market'], $subscription, $job['period'], $server, $config->exchange['timeout_ms']);
+        $strategy = StrategyProvider::create($db, $job['market'], $subscription, $job['period'], $server, $config->exchange['timeout_ms'],($job['backup_suspended']??false)?['policy'=>'main_only']:[]);
         $mappingTimer = Loop::addPeriodicTimer(0.1, static fn() => $mappings->tick());
         $authority = [];
         $commercial = static function (array $market, bool $refresh) use ($server, &$authority): bool {

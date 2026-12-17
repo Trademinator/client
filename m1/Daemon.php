@@ -28,6 +28,7 @@ final class Daemon
     private float $started = 0;
     private int $configGeneration = 1;
     private int $ticks = 0;
+    private ?\Trademinator\Client\M5\Competition $competition=null;
     private bool $recovered = false;
     private ?string $lastError = null;
     private array $componentStatus = [];
@@ -145,6 +146,12 @@ final class Daemon
             if ($this->onTick !== null) { ($this->onTick)($this, $this->config); }
             if ($this->statusProvider !== null) { $this->componentStatus = ($this->statusProvider)(); }
             $this->ticks++;
+            try {
+                $this->competition??=new \Trademinator\Client\M5\Competition($this->config->dataDir);
+                $this->competition->tick();
+            } catch (\Throwable $failure) {
+                $this->log('warning','backup_competition_failed',['error'=>$failure::class],'Backup calibration failed. Keeping the previous estimate.');
+            }
         } finally {
             \Trademinator\Client\M4\Timing::record('daemon.tick_ms', \Trademinator\Client\M4\Timing::elapsed($started));
             \Trademinator\Client\M4\Timing::flush(fn($level, $name, $context) => $this->log($level, $name, $context));

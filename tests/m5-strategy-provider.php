@@ -334,15 +334,15 @@ try {
     };
     $normal=$execute('accepted');
     providerCheck(!$normal['failed'] && $normal['result']['status']==='submitted'
-        && count($normal['submitted'])===2 && $normal['orders']['provider-order-1']['status']==='open',
-        'real coordinator consumes derived candidates and accepts Backup after an open Main');
+        && count($normal['submitted'])===1 && $normal['orders']['provider-order-1']['status']==='open',
+        'missing comparable inference preserves the open Main');
     providerCheck(($normal['result']['strategy']['strategy_version']??null)===Strategy::VERSION
         && $normal['reads']===['risk','candles','book'] && $normal['cancellations']===0,
         'matching strategy and accounting ledger scope allows one capture with redacted provenance');
     $eta=$normal['monitor']['fill_estimates_ms'];
-    providerCheck($normal['monitor']['open_indices']===[0,1] && !$normal['monitor']['partial']
-        && count($eta)===2 && $eta[0]>=245000 && $eta[1]>$eta[0],
-        'both accepted orders have activity-based estimates from their original book and candles');
+    providerCheck($normal['monitor']['open_indices']===[0] && !$normal['monitor']['partial']
+        && count($eta)===1 && $eta[0]>=245000,
+        'Main retains its estimate without an unverified Backup');
     $out=$execute('wrong_database');
     providerCheck($out['failed'] && $out['reads']===[] && $out['exchange_reads']===0
         && $out['attempts']===0 && $out['cancellations']===0 && $out['state']===null,

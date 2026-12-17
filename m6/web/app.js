@@ -215,6 +215,7 @@ function report(error) {
 }
 function enter() {
     active = true;
+    rpc('backup.cpu').then(data => { if (active) el('cpu-limit').value = data.percent; }).catch(report);
     el('login').reset();
     el('gate').hidden = true;
     el('nav-toggle').hidden = el('workspace').hidden = el('logout').hidden = false;
@@ -390,6 +391,12 @@ el('verify').onsubmit = async event => {
         await rpc('auth.reauthenticate', proof('admin-'));
         if (!el('reauth').open || id !== targetSession || action !== pendingCommercial) return;
         if (action) {
+            if (action.command === 'backup.configure') {
+                const result = await rpc(action.command, action.args);
+                el('cpu-status').textContent = 'Saved ' + result.percent + '%';
+                el('reauth').close();
+                return;
+            }
             await rpc(action.command, action.args);
             pendingCommercial = null;
             el('credit-warning').textContent = t('commercial_queued');
@@ -440,6 +447,13 @@ async function commercialAction(command, args) {
         displayError('reauth-error'); el('reauth').showModal();
     }
 }
+el('cpu-form').onsubmit = event => {
+    event.preventDefault();
+    pendingCommercial = {command:'backup.configure',args:{percent:el('cpu-limit').value}};
+    targetSession = null;
+    displayError('reauth-error');
+    el('reauth').showModal();
+};
 el('fallback-form').onsubmit = event => {
     event.preventDefault(); commercialAction('fallback', {market: el('fallback-choice').value});
 };
@@ -466,6 +480,71 @@ function streamState() {
     el('toggle').querySelector('use').setAttribute('href', '#' + action);
     el('toggle').querySelector('span').textContent = t(action);
 }
+let detailTimer;
+function marketDetail(record) {
+    clearInterval(detailTimer);
+    document.getElementById('order-detail')?.remove();
+    const data = record.context?.order_detail;
+    if (!data?.current) return;
+    const box = document.createElement('section');
+    box.id = 'order-detail';
+    const fmt = v => Number(v).toLocaleString(undefined, {maximumFractionDigits: 12});
+    const pct = v => v == null ? '—' : Number(v).toFixed(2) + '%';
+    const countdown = text('small', '');
+    const tick = () => {
+        const seconds = Math.ceil((data.next - Date.now()) / 1000);
+        countdown.textContent = seconds > 0 ? 'Next evaluation in ' + seconds + 's' : 'Evaluation due at ' + new Date(data.next).toLocaleTimeString();
+    };
+    tick();
+    detailTimer = setInterval(tick, 1000);
+    el('detail').onclose = () => clearInterval(detailTimer);
+    box.append(text('h3', record.market + ' · Midpoint ' + fmt(data.current)), countdown);
+    for (const order of data.orders || []) {
+        const direction = +order.distance > 0 ? 'above' : +order.distance < 0 ? 'below' : 'at';
+        box.append(text('p', order.role.toUpperCase() + ' · ' + order.side + ' ' + fmt(order.remaining) +
+            ' at ' + fmt(order.price) + ' · ' + fmt(Math.abs(order.distance)) + ' (' + pct(Math.abs(order.percent)) + ') ' + direction + ' midpoint'));
+    }
+    box.append(text('h4', 'Realized ' + fmt(data.profit) + ' (' + pct(data.percent) + ')'));
+    for (const sale of data.sales || []) {
+        const node = document.createElement('details');
+        node.append(text('summary', 'SELL ' + sale.id + ' · ' + fmt(sale.quantity) + ' · ' + fmt(sale.profit) + ' (' + pct(sale.percent) + ')'));
+        for (const lot of sale.matches || []) {
+            node.append(text('p', 'BUY ' + lot.lot_id + ' → ' + fmt(lot.quantity) + ' sold at ' + fmt(lot.price) +
+                ' · ' + fmt(lot.remaining) + ' left · ' + fmt(lot.profit) + ' (' + pct(lot.percent) + ')'));
+        }
+        box.append(node);
+    }
+    const note = document.createElement('textarea');
+    note.placeholder = 'Optional decision comment';
+    const key = 'decision:' + JSON.stringify([record.run_id,record.market,record.at]);
+    let feedback = {};
+    try { feedback = JSON.parse(localStorage.getItem(key)) || {}; } catch {}
+    note.value = feedback.comment || '';
+    const status = text('small', feedback.rating || '');
+    box.append(note);
+    for (const rating of ['Good','Bad']) {
+        const button = text('button', rating);
+        button.type = 'button';
+        button.onclick = () => {
+            feedback = {market:record.market,run:record.run_id,at:record.at,rating,comment:note.value};
+            try { localStorage.setItem(key,JSON.stringify(feedback)); status.textContent = rating; }
+            catch { status.textContent = 'Browser storage unavailable'; }
+        };
+        box.append(button);
+    }
+    const download = text('button','Export feedback');
+    download.type = 'button';
+    download.onclick = () => {
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(new Blob([JSON.stringify(feedback)], {type:'application/json'}));
+        link.download = 'decision-feedback.json';
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href),1000);
+    };
+    box.append(status,download);
+    el('payload').before(box);
+}
+
 function eventRow(record) {
     const row = document.createElement('tr');
     const at = new Date(record.at);
@@ -476,6 +555,7 @@ function eventRow(record) {
     const details = text('button', record.event, 'event-link');
     details.title = t('details');
     row.onclick = () => {
+        marketDetail(record);
         el('payload').textContent = JSON.stringify(record, null, 2);
         el('detail').showModal();
     };

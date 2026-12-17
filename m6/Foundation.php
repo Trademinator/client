@@ -171,6 +171,10 @@ final class Foundation
                 unset($this->subscriptions[$id]);
                 $this->auth->logout($id);
                 return ['authenticated'=>false];
+            case 'backup.cpu':
+                return ['percent'=>\Trademinator\Client\M5\Competition::profile($this->config->dataDir)];
+            case 'backup.configure':
+                return ['percent'=>\Trademinator\Client\M5\Competition::profile($this->config->dataDir,$args['percent']??'')];
             case 'market.refresh':
                 if ($this->marketRefresh === null) { throw new RuntimeException('unknown_command'); }
                 // All authenticated tabs share the same workers. Collapse double clicks into one request.

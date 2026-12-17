@@ -99,6 +99,8 @@
     "command.auth_revoke": "Revoke a session after confirming your password.",
     "command.commands": "Show the command vocabulary and permissions.",
     "command.status": "Show daemon state, mode and uptime.",
+    "command.backup_cpu": "Read the Backup calibration CPU ceiling.",
+    "command.backup_configure": "Set the Backup calibration CPU ceiling.",
     "command.market_refresh": "Request a read-only check of the monitored markets.",
     "command.instances_list": "List local and saved instances.",
     "command.activity_history": "Read recent events matching the filters.",

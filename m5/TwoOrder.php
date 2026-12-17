@@ -1,0 +1,66 @@
+<?php
+declare(strict_types=1);
+namespace Trademinator\Client\M5;
+
+use Trademinator\Client\M4\Decimal as D;
+
+final class TwoOrder
+{
+    /** Free already excludes exchange holds. Add only this pair's unpaid remainder to the reference. */
+    public static function budget(string $free, string $held, int $markets, string $risk): array
+    {
+        if ($markets<1 || D::cmp(D::value($risk,true),'1')>0) {
+            throw new \InvalidArgumentException('Invalid market count or risk.');
+        }
+        $reference=D::add(D::value($free),D::value($held));
+        $cap=D::mul(D::div($reference,(string)$markets),$risk);
+        $remaining=D::max('0',D::sub($cap,$held));
+        $ordinary=D::min($remaining,$free,D::mul(D::div($free,(string)$markets),$risk));
+        return compact('reference','cap','remaining','ordinary');
+    }
+
+    public static function spend(array $budget,string $free,string $minimum,string $stepCost): string
+    {
+        // A rounding residue smaller than one tradable increment is not an allocation to top up.
+        if (D::cmp($budget['remaining'],$stepCost)>=0 && D::cmp($budget['remaining'],$minimum)<0
+            && D::cmp($free,$minimum)>=0) { return $minimum; }
+        return $budget['ordinary'];
+    }
+
+    public static function relevant(string $limit,string $target,string $tick,string $atr='0'): bool
+    {
+        $distance=D::sub(D::max($limit,$target),D::min($limit,$target));
+        return D::cmp($distance,D::max($tick,D::mul($atr,'0.25')))<=0;
+    }
+
+    public static function nextMain(int $now,int $interval):int
+    {
+        return (intdiv($now,$interval)+1)*$interval;
+    }
+
+    public static function paperReview(array $state,string $symbol,int $now,int $next,array $context):int
+    {
+        $rows=$context['candles']??[];
+        if (count($rows)<3 || !isset($context['local_atr'],$state['books'][$symbol])) { return $next; }
+        [$a,$b,$c]=array_slice($rows,-3);
+        $direction=D::cmp($b[4],$a[4]);
+        if (!$direction || D::cmp($c[4],$b[4])!==$direction || $c[0]<=$a[0]) { return $next; }
+        $speed=D::div(D::mul(D::sub($c[4],$a[4]),'1000'),(string)($c[0]-$a[0]));
+        foreach ($state['orders'] as $order) {
+            if ($order['symbol']!==$symbol || $order['role']!=='backup' || !in_array($order['status'],['open','pending'],true)) { continue; }
+            $current=$state['books'][$symbol][$order['side']==='buy'?'asks':'bids'][0][0];
+            return self::nextReview($now,$next,$current,$order['price'],$speed,$context['local_atr']);
+        }
+        return $next;
+    }
+
+    public static function nextReview(int $now,int $mainDue,string $current,string $limit,string $speed,string $atr): int
+    {
+        $gap=D::sub($limit,$current);
+        if (D::cmp(D::mul($gap,$speed),'0')<=0) { return $mainDue; }
+        $seconds=D::div($gap,$speed);
+        $distance=D::max($gap,D::sub('0',$gap));
+        $adjusted=D::mul($seconds,D::div($distance,D::add($distance,$atr)));
+        return min($mainDue,$now+max(1000,(int)D::min('2592000000',D::mul($adjusted,'1000'))));
+    }
+}

@@ -40,8 +40,10 @@
         ]
     },
     "scripts": {
+        "test:m61a": ["@php tests/m61a.php", "@php tests/m61a-storage.php"],
         "test": [
             "@test:profit",
+            "@test:m61a",
             "@php tests/run.php",
             "@php tests/m1.php",
             "@php tests/m2.php",

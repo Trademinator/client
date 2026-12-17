@@ -84,13 +84,29 @@ final class PaperDecision
         }
         $orders=[];$reservedBase='0';$mainPrice=null;
         [$base]=explode('/',$m['symbol']);
+        $pairRemaining=null;
         foreach (['main','backup'] as $role) {
+            if ($role==='backup' && ($evidence['policy']??'two_order')==='two_order') {
+                $main=$candidates['main'];
+                $signalData=$signal['evidence']['detail']['market']['signal']??[];
+                $eligible=fn(string $price)=>Planner::make($m,$rules,['price'=>$price]+$main,$side,'backup',
+                    $expires,$free,$this->accounting,$reservedBase,$pairRemaining)!==null;
+                $price=(new BackupSession())->choose($signalData,$side,$mainPrice,$rules['tick_size'],
+                    $evidence['book'][$side==='buy'?'bids':'asks'],$context['now_ms'],$expires,$eligible);
+                if ($price===null) { break; }
+                $candidates['backup']=['price'=>$price]+$main;
+            }
             if ($side==='hold' || !isset($candidates[$role])) { break; }
             $this->accounting->assertCurrent($m);
-            $order=Planner::make($m,$rules,$candidates[$role],$side,$role,$expires,$free,$this->accounting,$reservedBase);
+            $order=Planner::make($m,$rules,$candidates[$role],$side,$role,$expires,$free,$this->accounting,$reservedBase,$pairRemaining);
             if ($order===null) { break; }
             if ($role==='backup' && ($side==='buy'?D::cmp($order['price'],$mainPrice)>=0:D::cmp($order['price'],$mainPrice)<=0)) { break; }
             $orders[]=$order;
+            if ($role==='main' && $side==='buy') {
+                $main=$candidates['main'];
+                $cap=TwoOrder::budget($free[$order['reserve_currency']],'0',$main['quote_markets'],$main['risk_factor'])['cap'];
+                $pairRemaining=D::max('0',D::sub($cap,$order['reserve_amount']));
+            }
             $free[$order['reserve_currency']]=D::sub($free[$order['reserve_currency']],$order['reserve_amount']);
             if ($order['reserve_currency']===$base) { $reservedBase=D::add($reservedBase,$order['reserve_amount']); }
             $mainPrice??=$order['price'];
