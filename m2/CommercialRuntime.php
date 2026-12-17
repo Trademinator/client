@@ -160,6 +160,7 @@ final class CommercialRuntime
     {
         $balance = CommercialState::read(CommercialState::directory($this->config->dataDir).'/balance.json')['balance'] ?? null;
         return ['instance_id' => $this->instance, 'balance' => $balance, 'estimated_hours' => CommercialState::estimate($balance, $this->snapshot),
+            'live_disclosures_current' => $this->snapshot['live_disclosures_current'] ?? false,
             'estimate_is_approximate' => true, 'checked_at' => $this->snapshot['checked_at'] ?? null, 'warning' => $this->error, 'pending' => $this->pending !== null || $this->queue !== [],
             'last_action' => $this->lastAction, 'fallback_market_id' => $this->snapshot['fallback_market_id'] ?? null, 'choices' => $this->catalog,
             'markets' => $this->snapshot['markets'] ?? [], 'recent_activity' => $this->snapshot['recent_activity'] ?? []];

@@ -76,6 +76,9 @@ final class CommercialState
     {
         $now ??= time();
         try { self::validate($snapshot); } catch (\Throwable) { return false; }
+        if ($permission === 'live_trading' && ($snapshot['live_disclosures_current'] ?? null) !== true) {
+            return false;
+        }
         $checked = strtotime($snapshot['checked_at']);
         if ($checked > $now + 5 || $now - $checked >= 120) { return false; }
         foreach ($snapshot['markets'] as $row) {

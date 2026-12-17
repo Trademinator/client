@@ -1,4 +1,5 @@
 {
+    "live_disclosures_required": "New live orders are blocked. Review the disclosures in your Server profile. Existing orders remain your responsibility.",
     "app.title": "Trademinator Client",
     "activity": "Activity",
     "instance": "Instance",

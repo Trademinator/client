@@ -12,7 +12,7 @@ $checks = 0;
 function check(bool $ok, string $label): void { global $checks; if (!$ok) { throw new RuntimeException($label); } ++$checks; echo "PASS $label\n"; }
 function refuses(callable $fn, string $label): void { try { $fn(); } catch (Throwable) { check(true, $label); return; } check(false, $label); }
 function snapshot(int $now, bool $paid = true): array {
-    return ['protocol_version'=>1, 'checked_at'=>gmdate('Y-m-d\TH:i:s\Z', $now), 'heartbeat_seconds'=>900, 'ever_funded'=>true,
+    return ['protocol_version'=>1, 'live_disclosures_current'=>true, 'checked_at'=>gmdate('Y-m-d\TH:i:s\Z', $now), 'heartbeat_seconds'=>900, 'ever_funded'=>true,
         'markets'=>[['id'=>'11111111-1111-4111-8111-111111111111','subscription_id'=>'22222222-2222-4222-8222-222222222222',
             'exchange'=>'bitso','symbol'=>'XRP/USD','state'=>'active','owned_by_this_instance'=>true,'paid'=>$paid,
             'paid_until'=>gmdate('Y-m-d\TH:i:s\Z',$now+1800),'free_fallback'=>!$paid,'renewal_enabled'=>true,
