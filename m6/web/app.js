@@ -408,6 +408,9 @@ async function refreshCredits() {
         + ' · ' + t('estimated_hours') + ': ' + (data.estimated_hours ?? '—');
     el('credit-warning').textContent = data.last_action?.state === 'failed' ? data.last_action.message
         : (data.warning ? t(data.warning) : (data.pending ? t('commercial_queued') : ''));
+    if (data.fallback_required) {
+        el('credit-warning').textContent += ' ' + t('fallback_required');
+    }
     if (data.checked_at && data.live_disclosures_current !== true) {
         el('credit-warning').textContent += ' ' + t('live_disclosures_required');
     }

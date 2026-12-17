@@ -121,5 +121,6 @@
     "command.credits": "Show balance, approximate remaining hours, fallback and recent credit activity.",
     "command.fallback": "Select the Server-authoritative Free fallback market.",
     "command.priority": "Set the renewal order of commercial markets.",
+    "fallback_required": "Choose a fallback market to start or renew paid hours.",
     "choose_fallback": "Choose a fallback market"
 }

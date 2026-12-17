@@ -87,7 +87,7 @@ final class CommercialState
             if ($permission === 'live_trading' || $row['paid']) {
                 return $row['paid'] && is_string($row['paid_until'] ?? null) && strtotime($row['paid_until']) > $now;
             }
-            return ($row['free_fallback'] ?? false) === true;
+            return ($snapshot['fallback_required'] ?? false) === false && ($row['free_fallback'] ?? false) === true;
         }
         return false;
     }

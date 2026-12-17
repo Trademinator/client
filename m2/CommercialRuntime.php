@@ -68,7 +68,12 @@ final class CommercialRuntime
                     $this->lastAction = ['command' => $request['kind'], 'state' => 'saved'];
                 }
                 if (isset($data['protocol_version'])) {
+                    $previous = $this->snapshot['fallback_required'] ?? false;
                     $this->snapshot = CommercialState::validate($data);
+                    if (!$previous && ($this->snapshot['fallback_required'] ?? false) === true) {
+                        ($this->log)('warning', 'commercial_fallback_required', [],
+                            'Choose a fallback market to start or renew paid hours. Existing paid hours remain valid.');
+                    }
                     Paths::atomicJson(CommercialState::directory($this->config->dataDir).'/snapshot.json', $this->snapshot);
                 }
                 $this->error = null;
@@ -162,6 +167,7 @@ final class CommercialRuntime
         return ['instance_id' => $this->instance, 'balance' => $balance, 'estimated_hours' => CommercialState::estimate($balance, $this->snapshot),
             'live_disclosures_current' => $this->snapshot['live_disclosures_current'] ?? false,
             'estimate_is_approximate' => true, 'checked_at' => $this->snapshot['checked_at'] ?? null, 'warning' => $this->error, 'pending' => $this->pending !== null || $this->queue !== [],
+            'fallback_required' => $this->snapshot['fallback_required'] ?? false,
             'last_action' => $this->lastAction, 'fallback_market_id' => $this->snapshot['fallback_market_id'] ?? null, 'choices' => $this->catalog,
             'markets' => $this->snapshot['markets'] ?? [], 'recent_activity' => $this->snapshot['recent_activity'] ?? []];
     }
