@@ -23,7 +23,7 @@
         "symfony/console": "^7.4",
         "trademinator/bcmath": "^0.1.0",
         "trademinator/indicators": "^0.1.0",
-        "trademinator/profit": "dev-main"
+        "trademinator/profit": "^1.0"
     },
     "autoload": {
         "psr-4": {
