@@ -63,6 +63,13 @@ try {
     $real=new Server($config);
     try { $real->request('','markets');check(false,'Shared cooldown must defer discovery.'); }
     catch(RequestDeferred $e) { check($e->retryAfterMs>55000 && $e->retryAfterMs<=60000,'Discovery observes cooldown without sleeping through it.'); }
+    \Trademinator\Client\M1\Paths::atomicJson(\Trademinator\Client\M2\CommercialState::directory($config->dataDir).'/snapshot.json', [
+        'protocol_version'=>1, 'checked_at'=>gmdate('Y-m-d\TH:i:s\Z'), 'markets'=>[[
+            'id'=>'access', 'subscription_id'=>'00000000-0000-4000-8000-000000000001', 'exchange'=>'bitso', 'symbol'=>'XRP/USD',
+            'state'=>'active', 'owned_by_this_instance'=>true, 'paid'=>true, 'paid_until'=>gmdate('Y-m-d\TH:i:s\Z',time()+3600),
+            'renewal_enabled'=>true, 'permissions'=>['intelligence'=>true,'paper_trading'=>true,'live_trading'=>true],
+        ]],
+    ]);
     try { $real->request('00000000-0000-4000-8000-000000000001','replay/infer',[],[],true);check(false,'Shared cooldown must defer live inference.'); }
     catch(RequestDeferred $e) { check($e->retryAfterMs>55000 && $e->retryAfterMs<=60000,'Live inference deferral happens before a network request.'); }
 

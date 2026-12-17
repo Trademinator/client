@@ -8,7 +8,7 @@ use RuntimeException;
 /** Authenticated Server contract; injectable transport enables network-free tests. */
 final class ServerApi
 {
-    public function __construct(private readonly object $transport) {}
+    public function __construct(private readonly object $transport, private readonly ?string $dataDir = null) {}
 
     public function markets(string $requestId): void { $this->transport->start($requestId, '/api/v1/client/markets'); }
     public function risk(string $requestId): void { $this->transport->start($requestId, '/api/v1/client/risk-factor'); }
@@ -54,6 +54,10 @@ final class ServerApi
                 if ($data === null) { $row['error'] = 'invalid_json'; }
                 elseif (($data['api_version'] ?? null) !== 1) { $row['error'] = 'unsupported_api_version'; }
                 else { $row['data'] = $data; }
+            }
+            $row['credits_balance'] = CommercialState::balance(self::decode((string) ($response['body'] ?? '')) ?? []);
+            if ($this->dataDir !== null && $row['credits_balance'] !== null) {
+                CommercialState::recordBalance($this->dataDir, $row['credits_balance']);
             }
             $completed[] = $row;
         }
@@ -108,7 +112,7 @@ final class ServerApi
                 throw new RuntimeException('Invalid Server markets contract.');
             }
             $seen[$market['subscription_id']] = true;
-            $result[] = ['subscription_id' => $market['subscription_id'], 'exchange' => $market['exchange']['class'],
+            $result[] = ['market_id' => $market['market_id'] ?? null, 'subscription_id' => $market['subscription_id'], 'exchange' => $market['exchange']['class'],
                 'exchange_name' => $market['exchange']['name'], 'symbol' => $market['symbol'], 'period' => $market['period'],
                 'is_active' => $market['active'], 'latest_signal_id' => $market['latest_signal_id'] ?? null];
         }

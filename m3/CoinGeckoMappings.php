@@ -40,7 +40,8 @@ final class CoinGeckoMappings
     public function __construct(array $settings, ?object $api = null, ?callable $clock = null, ?callable $sink = null)
     {
         $this->api = ($settings['enabled'] ?? false)
-            ? ($api ?? new ServerApi(new Transport($settings['url'], $settings['token'], $settings['timeout_ms']))) : null;
+            ? ($api ?? new ServerApi(new Transport($settings['url'], $settings['token'], $settings['timeout_ms'],
+                instanceId: $settings['instance_id'] ?? null), $settings['data_dir'] ?? null)) : null;
         $this->clock = $clock === null ? static fn (): int => (int)floor(microtime(true) * 1000) : \Closure::fromCallable($clock);
         $this->sink = $sink === null ? null : \Closure::fromCallable($sink);
         if ($this->api === null) { $this->state = 'disabled'; }

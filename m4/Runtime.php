@@ -16,6 +16,7 @@ final class Runtime
     private array $status;
     private ?array $sessions = null;
     private float $nextDiscovery = 0;
+    private ?string $commercialFingerprint = null;
     private array $setupWaiting = [];
     private const SETUP_WARNING_REMINDER_SECONDS = 3600;
 
@@ -41,6 +42,23 @@ final class Runtime
         if (!@touch($flag)) {
             ($this->log)('warning', 'paper_check_unavailable', ['reason'=>$reason], 'Could not queue paper market check.');
         }
+    }
+
+    public function commercialChanged(array $markets): void
+    {
+        if (!$this->status['enabled'] || isset($this->config->paperTrading['markets'])) { return; }
+        $modes = [];
+        foreach ($markets as $row) {
+            if ($row['owned_by_this_instance'] && $row['state'] === 'active' && $row['permissions']['paper_trading']) {
+                $modes[$row['exchange'].'|'.$row['symbol']] = $row['paid'] ? 'paid' : 'free';
+            }
+        }
+        ksort($modes); $fingerprint = json_encode($modes);
+        if ($fingerprint === $this->commercialFingerprint) { return; }
+        $this->commercialFingerprint = $fingerprint;
+        $this->close();
+        $this->status['state'] = 'pending';
+        $this->nextDiscovery = 0;
     }
 
     public function tick(): void

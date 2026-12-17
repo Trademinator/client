@@ -64,7 +64,7 @@ final class Runtime
     private function buildApi(array $settings): ?object
     {
         if (!($settings['enabled'] ?? false)) { return null; }
-        return new ServerApi(new Transport($settings['url'], $settings['token'], $settings['timeout_ms']));
+        return new ServerApi(new Transport($settings['url'], $settings['token'], $settings['timeout_ms'], instanceId: $settings['instance_id'] ?? null));
     }
 
     public function reconfigure(array $settings): void
@@ -212,6 +212,15 @@ final class Runtime
 
     private function start(string $kind, array $context, int $nowMs): void
     {
+        if ($kind === 'market' && isset($this->settings['data_dir'])) {
+            $market = $this->markets->get($context['market_id']);
+            $authority = CommercialState::read(CommercialState::directory($this->settings['data_dir']).'/snapshot.json');
+            if (!CommercialState::permits($authority, $market['exchange'], $market['symbol'], 'intelligence', intdiv($nowMs, 1000))) {
+                unset($this->cache[$market['id']]);
+                $this->warnings[$market['id']] = 'commercial_permission_required';
+                return;
+            }
+        }
         $id = 'm2_'.(++$this->requestSequence);
         $this->requests[$id] = ['kind' => $kind, 'started_at_ms' => $nowMs] + $context;
         $this->nextRequestAt = $nowMs + $this->settings['min_request_interval_ms'];
@@ -241,6 +250,9 @@ final class Runtime
 
     private function complete(array $response, int $nowMs): void
     {
+        if (isset($this->settings['data_dir']) && is_int($response['credits_balance'] ?? null)) {
+            CommercialState::recordBalance($this->settings['data_dir'], $response['credits_balance']);
+        }
         $requestId = $response['request_id'] ?? '';
         $request = $this->requests[$requestId] ?? null;
         unset($this->requests[$requestId]);
@@ -573,6 +585,11 @@ final class Runtime
             } catch (Throwable) { /* Invalid cached data cannot become a trading opportunity. */ }
         }
         return $result;
+    }
+
+    public function commercialTargets(): array
+    {
+        return ['catalog' => array_values($this->catalog), 'local' => $this->markets->all()];
     }
 
     public function status(): array

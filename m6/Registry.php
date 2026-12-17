@@ -21,6 +21,9 @@ final class Registry
         'auth.sessions'        => ['read', [], 'sessions'],
         'auth.revoke'          => ['reauth', ['id','confirm'], 'ack'],
         'commands'             => ['read', [], 'commands'],
+        'credits'              => ['read', [], 'credits'],
+        'fallback'             => ['reauth', ['market'], 'ack'],
+        'priority'             => ['reauth', ['markets'], 'ack'],
         'status'               => ['read', [], 'status'],
         'market.refresh'       => ['read', [], 'ack'],
         'instances.list'       => ['read', [], 'instances'],
@@ -28,7 +31,7 @@ final class Registry
         'activity.subscribe'   => ['read', self::FILTERS, 'stream'],
         'activity.unsubscribe' => ['read', [], 'ack'],
     ];
-    private const LOCAL = ['commands','status','instances.list','activity.history'];
+    private const LOCAL = ['credits','fallback','priority','commands','status','instances.list','activity.history'];
 
     public static function describe(): array
     {
@@ -56,7 +59,7 @@ final class Registry
             $valid = match ($key) {
                 'limit' => is_int($value),
                 'remember', 'confirm' => is_bool($value),
-                default => is_string($value) && strlen($value) <= ($key === 'password' ? 1024 : 128),
+                default => is_string($value) && strlen($value) <= ($key === 'markets' ? 8192 : ($key === 'password' ? 1024 : 128)),
             };
             if (!$valid) { throw new InvalidArgumentException('invalid_arguments'); }
         }

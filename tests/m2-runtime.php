@@ -367,6 +367,24 @@ try {
     $f->runtime->reconfigure(array_replace($f->settings, ['enabled' => false])); $f->tick(20000);
     m2assert($f->status($id)['state'] === 'ACTIVE' && $f->status($id)['warning'] === 'server_disabled' && $f->api->pending() === 0, 'Disabling Server integration leaves selection and suppresses network.');
 
+    $commercialDir = sys_get_temp_dir().'/m2-commercial-'.bin2hex(random_bytes(8));
+    $f = new RuntimeFixture();
+    $f->settings['data_dir'] = $commercialDir;
+    $f->runtime = new Runtime($f->db, $f->settings, $f->api, fn(): int => $f->now);
+    $f->ready(); $id = $f->activate(); $f->tick(20000);
+    m2assert($f->api->pending()===0 && $f->status($id)['state']==='ACTIVE', 'Missing commercial authority stops intelligence pulls without losing active selection.');
+    \Trademinator\Client\M1\Paths::atomicJson(\Trademinator\Client\M2\CommercialState::directory($commercialDir).'/snapshot.json', [
+        'protocol_version'=>1, 'checked_at'=>gmdate('Y-m-d\TH:i:s\Z', intdiv($f->now,1000)), 'markets'=>[[
+            'id'=>'fixture', 'exchange'=>'bitso', 'symbol'=>'ATOM/USD', 'state'=>'active',
+            'owned_by_this_instance'=>true, 'paid'=>true, 'renewal_enabled'=>true,
+            'paid_until'=>gmdate('Y-m-d\TH:i:s\Z',intdiv($f->now,1000)+3600),
+            'permissions'=>['live_trading'=>true,'paper_trading'=>true,'intelligence'=>true],
+        ]],
+    ]);
+    $f->tick(40000);
+    m2assert($f->api->current()['kind']==='market', 'Renewed commercial authority restores pulls on the existing timetable.');
+    unlink($commercialDir.'/commercial/snapshot.json'); rmdir($commercialDir.'/commercial'); rmdir($commercialDir);
+
     echo json_encode(['status' => 'passed', 'assertions' => $assertions, 'network_requests' => 0, 'exchange_orders_submitted' => 0], JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR).PHP_EOL;
 } catch (Throwable $error) {
     fwrite(STDERR, json_encode(['status' => 'failed', 'assertions' => $assertions, 'error' => $error->getMessage(), 'line' => $error->getLine()], JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR).PHP_EOL);

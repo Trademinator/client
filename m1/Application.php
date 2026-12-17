@@ -59,7 +59,7 @@ final class Application
             if (in_array($command, ['status','stop','reload'], true)) {
                 self::output(Control::request($config, $command)); return 0;
             }
-            if (in_array($command, ['subscriptions','markets','market-activate','market-stop','market-checks','server-refresh','accounts','account-add','exchange-status','exchange-refresh','exchange-adjust','deposit-basis','transfer-link','hard-h-propose','hard-h-promote'], true)) {
+            if (in_array($command, ['credits','fallback','priority','subscriptions','markets','market-activate','market-stop','market-checks','server-refresh','accounts','account-add','exchange-status','exchange-refresh','exchange-adjust','deposit-basis','transfer-link','hard-h-propose','hard-h-promote'], true)) {
                 $arguments = array_intersect_key($options, array_flip(['account','subscription','market','exchange','label','operation','price','reason','withdrawal','deposit','approve','currency']));
                 foreach (['offset'=>1000000, 'limit'=>100] as $field=>$max) {
                     if (!isset($options[$field])) { continue; }
@@ -89,7 +89,8 @@ final class Application
                     $paper?->requestCheck('refresh');
                     $live?->requestCheck('refresh');
                 };
-                $tick = function (Daemon $daemon, Config $config) use (&$db, &$backup, &$hard, &$runtime, &$exchange, &$paper, &$live, &$nextMaintenance, &$hardCandidates, $wallet): void {
+                $commercial = null;
+                $tick = function (Daemon $daemon, Config $config) use (&$db, &$backup, &$hard, &$runtime, &$exchange, &$paper, &$live, &$nextMaintenance, &$hardCandidates, &$commercial, $wallet): void {
                     if ($db === null) {
                         $db = new Database($config->dataDir.'/client.sqlite');
                         $backup = new Backup($db, $config->dataDir);
@@ -97,6 +98,12 @@ final class Application
                         $hard->recover();
                         if (!$db->integrityCheck()['ok']) { throw new RuntimeException('Database integrity validation failed.'); }
                         $settings = $config->serverSettings();
+                        if ($settings['enabled']) {
+                            $settings['instance_id'] = \Trademinator\Client\M2\CommercialState::instance($config->dataDir);
+                            $settings['data_dir'] = $config->dataDir;
+                            $commercial = new \Trademinator\Client\M2\CommercialRuntime($config,
+                                fn(string $level, string $event, array $context, string $message) => $daemon->log($level, $event, $context, $message));
+                        }
                         EventRecord::hideSecret($settings['token']);
                         $exchange = new \Trademinator\Client\M3\Runtime($db, $config->exchange, null,
                             fn(string $level, string $event, array $context, string $message) => $daemon->log($level, $event, $context, $message),
@@ -128,6 +135,8 @@ final class Application
                         $exchange->tick();
                         $runtime->tick();
                     }
+                    $commercial?->tick($runtime->commercialTargets());
+                    if ($commercial !== null) { $paper->commercialChanged($commercial->status()['markets']); }
                     $paper->tick();
                     $now = hrtime(true) / 1e9;
                     if ($now < $nextMaintenance) { return; }
@@ -145,14 +154,18 @@ final class Application
                     }
                     $nextMaintenance = $now + 60;
                 };
-                $status = function () use (&$db, &$runtime, &$exchange, &$paper, &$live): array {
+                $status = function () use (&$db, &$runtime, &$exchange, &$paper, &$live, &$commercial): array {
                     $executionStatus = $live?->status();
                     return ['ready'=>$db!==null,'live_order_execution'=>($executionStatus['writes_enabled'] ?? false) === true,'exchange_connected'=>!empty($exchange?->status()['accounts']),
                         'exchange'=>$exchange?->status(), 'accounts'=>$db ? (int)$db->pdo()->query('SELECT COUNT(*) FROM exchange_accounts')->fetchColumn() : 0,
-                        'server'=>$runtime?->status(), 'paper_trading'=>$paper?->status(), 'live_execution'=>$executionStatus];
+                        'commercial'=>$commercial?->status(), 'server'=>$runtime?->status(), 'paper_trading'=>$paper?->status(), 'live_execution'=>$executionStatus];
                 };
-                $reload = function (Config $candidate) use (&$runtime, &$exchange, &$live, &$db, &$daemon, $wallet): void {
+                $reload = function (Config $candidate) use (&$runtime, &$exchange, &$live, &$db, &$daemon, &$commercial, $wallet): void {
                     $settings = $candidate->serverSettings();
+                    if ($settings['enabled']) {
+                        $settings['instance_id'] = \Trademinator\Client\M2\CommercialState::instance($candidate->dataDir);
+                        $settings['data_dir'] = $candidate->dataDir;
+                    }
                     EventRecord::hideSecret($settings['token']);
                     $nextExchange = new \Trademinator\Client\M3\Runtime($db, $candidate->exchange, null,
                         fn(string $level, string $event, array $context, string $message) => $daemon->log($level, $event, $context, $message),
@@ -160,14 +173,21 @@ final class Application
                         new \Trademinator\Client\M3\CoinGeckoMappings($settings, sink:
                             fn(string $level, string $event, array $context, string $message) => $daemon->log($level, $event, $context, $message)), $wallet);
                     $live?->reconfigure($candidate, $nextExchange->resolvedSettings());
+                    $commercial?->close($live?->commercialOutstanding() ?? []);
+                    $commercial = $settings['enabled'] ? new \Trademinator\Client\M2\CommercialRuntime($candidate,
+                        fn(string $level, string $event, array $context, string $message) => $daemon->log($level, $event, $context, $message)) : null;
                     $runtime?->reconfigure($settings);
                     $exchange?->close(); $exchange = $nextExchange;
                 };
                 $daemon = new Daemon($config, $tick, $status, $reload, [$console, 'write'], $refresh);
                 $daemon->setStopHandler(function () use (&$live): void { $live?->stop(); });
-                $daemon->setShutdownHandler(function () use (&$paper, &$exchange, &$live): void { $live?->close(); $paper?->close(); $exchange?->close(); });
-                $daemon->setHandler(function (string $command, array $arguments) use (&$runtime, &$db, &$exchange, $daemon): array {
+                $daemon->setShutdownHandler(function () use (&$paper, &$exchange, &$live, &$commercial): void { $live?->close(); $paper?->close(); $commercial?->close($live?->commercialOutstanding() ?? []); $exchange?->close(); });
+                $daemon->setHandler(function (string $command, array $arguments) use (&$runtime, &$db, &$exchange, &$commercial, $daemon): array {
                     if ($db === null || $runtime === null) { throw new RuntimeException('Local storage is not ready.'); }
+                    if (in_array($command, ['credits','fallback','priority'], true)) {
+                        if ($commercial === null) { throw new RuntimeException('Server commercial integration is disabled.'); }
+                        return $commercial->command($command, $arguments);
+                    }
                     if ($command === 'accounts') {
                         return ['accounts'=>$db->pdo()->query('SELECT id,exchange,label FROM exchange_accounts ORDER BY created_at,id')->fetchAll()];
                     }
@@ -269,6 +289,9 @@ Trademinator Client M6 — local Web UI and activity
   php bin/client.php init [--config=PATH] [--data-dir=PATH]
   php bin/client.php run [--config=PATH] [--data-dir=PATH] [--seconds=60]
                          [--output=human|json] [--color=auto|always|never] [--verbose|-v]
+  php bin/client.php credits [--config=PATH]
+  php bin/client.php fallback --market=SERVER_MARKET_ID [--config=PATH]
+  php bin/client.php priority --markets=COMMERCIAL_ID,COMMERCIAL_ID [--config=PATH]
   php bin/client.php status|stop|reload [--config=PATH] [--data-dir=PATH]
   php bin/client.php subscriptions|markets|accounts|server-refresh [--config=PATH]
   php bin/client.php subscriptions|markets --offset=0 --limit=50 [--config=PATH]

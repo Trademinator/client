@@ -105,5 +105,20 @@
     "command.activity_unsubscribe": "Pause updates for this connection.",
     "navigation": "Navigation",
     "toggle_navigation": "Toggle navigation",
-    "platform": "Platform"
+    "platform": "Platform",
+    "credits": "Credits",
+    "fallback": "Free fallback",
+    "save_fallback": "Save fallback",
+    "save_priority": "Save priority",
+    "credit_priority_hint": "Renewal priority: lower numbers renew first. Leave blank for default ordering.",
+    "credit_balance": "Available credits",
+    "estimated_hours": "Approximate hours remaining",
+    "commercial_queued": "Change queued. The Server will confirm it shortly.",
+    "commercial_unavailable": "Commercial state could not be refreshed.",
+    "MARKET_ALREADY_IN_USE": "This market is controlled by another Client instance.",
+    "priority_unique": "Use a different priority number for each market.",
+    "command.credits": "Show balance, approximate remaining hours, fallback and recent credit activity.",
+    "command.fallback": "Select the Server-authoritative Free fallback market.",
+    "command.priority": "Set the renewal order of commercial markets.",
+    "choose_fallback": "Choose a fallback market"
 }

@@ -31,6 +31,7 @@ final class Runtime
     private array $journal = [];
     private bool $journalUnavailable = false;
     private array $markets = [];
+    private bool $marketsUnavailable = false;
     private array $recoveryAttempted = [];
     private int $retryRecoveryAt = 0;
     private array $snapshot = [];
@@ -195,6 +196,23 @@ final class Runtime
             });
         } catch (Throwable) { return true; }
     }
+    public function commercialOutstanding(): array
+    {
+        $this->refreshLocal();
+        if ($this->marketsUnavailable || $this->journalUnavailable) { return ['*']; }
+        $result = [];
+        foreach ($this->markets as $market) {
+            $outstanding = $this->pending($market);
+            try {
+                $q = $this->database->pdo()->prepare("SELECT 1 FROM orders WHERE account_id=? AND market_id=? AND status IN ('open','partially_filled') LIMIT 1");
+                $q->execute([$market['account_id'], $market['id']]);
+                $outstanding = $outstanding || (bool)$q->fetchColumn();
+            } catch (Throwable) { $outstanding = true; }
+            if ($outstanding) { $result[] = $market['exchange'].'|'.$market['symbol']; }
+        }
+        return $result;
+    }
+
     private function timestamp(string $value): int
     {
         $date = new \DateTimeImmutable($value);
@@ -213,7 +231,8 @@ final class Runtime
         try {
             $rows = $this->readM3(static fn(PDO $db): array => $db->query('SELECT m.id,m.account_id,a.exchange,m.symbol,m.state,m.subscription_id,m.checks_per_candle FROM markets m JOIN exchange_accounts a ON a.id=m.account_id')->fetchAll());
             $this->markets = array_column($rows, null, 'id');
-        } catch (Throwable) { $this->markets = []; }
+            $this->marketsUnavailable = false;
+        } catch (Throwable) { $this->markets = []; $this->marketsUnavailable = true; }
         $this->journal = []; $this->journalUnavailable = false;
         $path = $this->config->dataDir.'/live/live-orders.sqlite';
         if (is_link(dirname($path))) { $this->journalUnavailable = true; return; }

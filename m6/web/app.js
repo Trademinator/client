@@ -10,6 +10,7 @@ const filterNames = ['search', 'severity', 'exchange', 'market', 'event'];
 const pending = new Map();
 let socket, reconnectTimer, statusTimer, filterTimer;
 let delay = 1000, sequence = 0, revision = 0;
+let pendingCommercial;
 let hello, statusInfo, active = false, paused = false, targetSession;
 let messages = {connected: 'Connected', connecting: 'Connecting', disconnected: 'Disconnected', failed: 'The request failed.'};
 const t = key => Object.hasOwn(messages, key) ? messages[key] : key;
@@ -186,6 +187,8 @@ function connect() {
 
 function lock() {
     active = false;
+    pendingCommercial = null;
+    targetSession = null;
     paused = false;
     revision++;
     clearInterval(statusTimer);
@@ -198,7 +201,7 @@ function lock() {
     el('login').reset();
     el('filters').reset();
     el('filter-switch').setAttribute('aria-expanded', 'false');
-    for (const key of ['payload', 'properties', 'sessions', 'instances', 'events', 'exchange-names', 'market-names', 'event-names', 'mode']) {
+    for (const key of ['credit-summary', 'credit-warning', 'credit-markets', 'credit-activity', 'fallback-choice', 'payload', 'properties', 'sessions', 'instances', 'events', 'exchange-names', 'market-names', 'event-names', 'mode']) {
         el(key).replaceChildren();
     }
     statusInfo = null;
@@ -218,7 +221,10 @@ function enter() {
     syncNavigation();
     showInstance(false);
     updateStatus().catch(report);
-    statusTimer = setInterval(() => updateStatus().catch(report), 10000);
+    statusTimer = setInterval(() => {
+        updateStatus().catch(report);
+        if (!el('instance').hidden && !document.activeElement?.closest('#fallback-form, #priority-form')) refreshCredits().catch(report);
+    }, 10000);
     subscribe().catch(report);
 }
 
@@ -332,6 +338,7 @@ function renderStatus() {
 
 async function refresh() {
     displayError('error');
+    refreshCredits().catch(report);
     const [, {sessions}, instances] = await Promise.all([updateStatus(), rpc('auth.sessions'), rpc('instances.list')]);
     if (!active) return;
     el('sessions').replaceChildren();
@@ -344,6 +351,7 @@ async function refresh() {
             const button = text('button', t('revoke'), 'btn btn-sm btn-outline-danger');
             button.onclick = () => {
                 if (!confirm(t('confirm_revoke'))) return;
+                pendingCommercial = null;
                 targetSession = session.id;
                 displayError('reauth-error');
                 el('reauth').showModal();
@@ -371,20 +379,70 @@ async function refresh() {
     }
 }
 el('cancel').onclick = () => el('reauth').close();
-el('reauth').onclose = () => el('verify').reset();
+el('reauth').onclose = () => { el('verify').reset(); pendingCommercial = null; targetSession = null; };
 el('verify').onsubmit = async event => {
     event.preventDefault();
     const id = targetSession;
+    const action = pendingCommercial;
     const button = el('verify').querySelector('button');
     button.disabled = true;
     try {
         await rpc('auth.reauthenticate', proof('admin-'));
-        if (!el('reauth').open || id !== targetSession) return;
-        await rpc('auth.revoke', {id, confirm: true});
+        if (!el('reauth').open || id !== targetSession || action !== pendingCommercial) return;
+        if (action) {
+            await rpc(action.command, action.args);
+            pendingCommercial = null;
+            el('credit-warning').textContent = t('commercial_queued');
+            setTimeout(() => refreshCredits().catch(report), 2000);
+        } else { await rpc('auth.revoke', {id, confirm: true}); }
         el('reauth').close();
         refresh().catch(report);
     } catch (error) { displayError('reauth-error', error); }
     finally { button.disabled = false; }
+};
+
+async function refreshCredits() {
+    const data = await rpc('credits');
+    if (!active) return;
+    el('credit-summary').textContent = t('credit_balance') + ': ' + (data.balance ?? t('unknown'))
+        + ' · ' + t('estimated_hours') + ': ' + (data.estimated_hours ?? '—');
+    el('credit-warning').textContent = data.last_action?.state === 'failed' ? data.last_action.message
+        : (data.warning ? t(data.warning) : (data.pending ? t('commercial_queued') : ''));
+    el('fallback-choice').replaceChildren(new Option(t('choose_fallback'), '', false, !data.fallback_market_id));
+    for (const market of data.choices.filter(item => item.is_active && item.market_id)) {
+        el('fallback-choice').append(new Option(market.exchange + ' · ' + market.symbol, market.market_id, false, market.market_id === data.fallback_market_id));
+    }
+    el('credit-markets').replaceChildren();
+    for (const market of data.markets) {
+        const label = text('label', market.exchange + ' · ' + market.symbol + ' ');
+        const input = document.createElement('input');
+        input.type = 'number'; input.min = '1'; input.max = '10000'; input.className = 'form-control';
+        input.dataset.market = market.id;
+        input.value = market.priority === null ? '' : market.priority + 1;
+        label.append(input); el('credit-markets').append(label);
+    }
+    el('credit-activity').replaceChildren(...data.recent_activity.map(item => text('li', item.created_at + ' · ' + item.delta + ' · ' + item.reason)));
+}
+async function commercialAction(command, args) {
+    try {
+        await rpc(command, args);
+        el('credit-warning').textContent = t('commercial_queued');
+        setTimeout(() => refreshCredits().catch(report), 2000);
+    } catch (error) {
+        if (error.message !== 'reauthentication_required') { report(error); return; }
+        pendingCommercial = {command, args}; targetSession = null;
+        displayError('reauth-error'); el('reauth').showModal();
+    }
+}
+el('fallback-form').onsubmit = event => {
+    event.preventDefault(); commercialAction('fallback', {market: el('fallback-choice').value});
+};
+el('priority-form').onsubmit = event => {
+    event.preventDefault();
+    const fields = [...el('credit-markets').querySelectorAll('input')].filter(input => input.value !== '');
+    if (new Set(fields.map(input => Number(input.value))).size !== fields.length) { el('credit-warning').textContent = t('priority_unique'); return; }
+    fields.sort((a, b) => Number(a.value) - Number(b.value));
+    commercialAction('priority', {markets: fields.map(input => input.dataset.market).join(',')});
 };
 
 function streamState() {

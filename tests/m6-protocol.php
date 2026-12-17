@@ -39,6 +39,7 @@ $secret = bin2hex(random_bytes(16));
 $password = bin2hex(random_bytes(16));
 $providerFailure = false;
 $reads = 0;
+$commercialCalls = [];
 $web = null;
 try {
     $config = new Config([
@@ -56,6 +57,9 @@ try {
         if ($providerFailure) { throw new RuntimeException('Confidential provider failure '.$secret); }
         return ['state'=>'running', 'mode'=>'local_core', 'trading_enabled'=>false, 'ticks'=>1,
             'exchange'=>['secret'=>$secret], 'token'=>$secret, 'data_dir'=>$secret, 'last_error'=>$secret];
+    }, commercialCommand: static function (string $command, array $args) use (&$commercialCalls): array {
+        $commercialCalls[] = [$command, $args];
+        return $command === 'credits' ? ['balance'=>12] : ['status'=>'queued'];
     });
     $web->start();
     $call = static fn(string $socket, string $command, array $args = []): array => $web->request(
@@ -155,6 +159,18 @@ try {
     protocolError($call('c', 'activity.history'), 'authentication_required', 'activity.history');
     protocolError($call('d', 'auth.resume', ['token'=>$a['token']]), 'authentication_required', 'auth.resume');
     protocolCheck($reads === 3, 'only authenticated reads and local status reached the provider');
+    protocolData($call('commercial', 'auth.login', ['password'=>$password]), 'auth.login');
+    protocolCheck(protocolData($call('commercial', 'credits'), 'credits')['balance'] === 12, 'Authenticated browser can read credits without reauthentication');
+    $fallback = ['market'=>'11111111-1111-4111-8111-111111111111'];
+    protocolError($call('commercial', 'fallback', $fallback), 'reauthentication_required', 'fallback');
+    protocolError($call('commercial', 'priority', ['markets'=>'']), 'reauthentication_required', 'priority');
+    protocolCheck(count($commercialCalls) === 1, 'Commercial mutations cannot reach the daemon before reauthentication');
+    protocolData($call('commercial', 'auth.reauthenticate', ['password'=>$password]), 'auth.reauthenticate');
+    protocolData($call('commercial', 'fallback', $fallback), 'fallback');
+    protocolCheck(end($commercialCalls) === ['fallback', $fallback], 'Reauthenticated fallback forwards exact selection to the daemon');
+    protocolData($call('commercial', 'auth.reauthenticate', ['password'=>$password]), 'auth.reauthenticate');
+    protocolData($call('commercial', 'priority', ['markets'=>'']), 'priority');
+    protocolCheck(end($commercialCalls) === ['priority', ['markets'=>'']], 'Reauthenticated priority can restore default ordering');
     echo "M6 protocol passed $checks checks.\n";
 } finally {
     $web?->close();

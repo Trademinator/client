@@ -19,6 +19,7 @@ final class Transport
         private readonly int $timeoutMs = 10000,
         private readonly int $maxBytes = 1048576,
         private readonly bool $allowLoopbackHttp = false,
+        private readonly ?string $instanceId = null,
     ) {
         self::validateOrigin($baseUrl, $allowLoopbackHttp);
         if ($token === '' || strlen($token) > 4096 || preg_match('/[^\x21-\x7E]/', $token)) {
@@ -54,7 +55,7 @@ final class Transport
         }
     }
 
-    public function start(string $requestId, string $path): void
+    public function start(string $requestId, string $path, string $method = 'GET', ?array $body = null): void
     {
         if ($this->closed || count($this->requests) >= 8 || $requestId === '' || strlen($requestId) > 128) {
             throw new RuntimeException('Server transport is unavailable or at capacity.');
@@ -62,7 +63,9 @@ final class Transport
         foreach ($this->requests as $request) {
             if ($request['request_id'] === $requestId) { throw new RuntimeException('Duplicate Server request identifier.'); }
         }
-        if (!preg_match('~^/api/v1/client/(?:markets(?:/[A-Za-z0-9_-]{1,128})?|risk-factor|coingecko-mappings(?:\?after=[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})?)$~D', $path)) {
+        $commercial = preg_match('~^/api/v1/client/commercial(?:\?instance_id=[a-f0-9-]{36}|/(?:heartbeat|shutdown|priority|fallback|markets/[a-f0-9-]{36}/(?:claim|state)))?$~D', $path);
+        if (!in_array($method, ['GET','POST','PUT'], true) || (!$commercial && $method !== 'GET')) { throw new InvalidArgumentException('Invalid Server method.'); }
+        if (!$commercial && !preg_match('~^/api/v1/client/(?:markets(?:/[A-Za-z0-9_-]{1,128})?|risk-factor|coingecko-mappings(?:\?after=[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})?)$~D', $path)) {
             throw new InvalidArgumentException('Invalid Server request path.');
         }
         $handle = curl_init();
@@ -72,7 +75,7 @@ final class Transport
         curl_setopt_array($handle, [
             CURLOPT_URL => $this->baseUrl.$path,
             CURLOPT_HTTPGET => true,
-            CURLOPT_HTTPHEADER => ['Authorization: Bearer '.$this->token, 'Accept: application/json'],
+            CURLOPT_HTTPHEADER => array_filter(['Authorization: Bearer '.$this->token, 'Accept: application/json', 'Content-Type: application/json', $this->instanceId === null ? null : 'X-Trademinator-Instance: '.$this->instanceId]),
             CURLOPT_FOLLOWLOCATION => false,
             CURLOPT_MAXREDIRS => 0,
             CURLOPT_PROTOCOLS => $this->allowLoopbackHttp ? CURLPROTO_HTTPS | CURLPROTO_HTTP : CURLPROTO_HTTPS,
@@ -108,6 +111,8 @@ final class Transport
                 return strlen($bytes);
             },
         ]);
+        curl_setopt($handle, CURLOPT_CUSTOMREQUEST, $method);
+        if ($body !== null) { curl_setopt($handle, CURLOPT_POSTFIELDS, json_encode($body, JSON_THROW_ON_ERROR)); }
         if (curl_multi_add_handle($this->multi, $handle) !== CURLM_OK) {
             unset($this->requests[$key]);
             curl_close($handle);

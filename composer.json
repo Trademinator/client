@@ -104,7 +104,8 @@
             "@php tests/m5-monitor-runtime.php",
             "@php tests/m5-supervision.php",
             "@php tests/m5-qualification.php",
-            "@test:m6"
+            "@test:m6",
+            "@php tests/com3.php"
         ],
         "lint": "@php tools/lint.php",
         "doctor": "@php bin/client.php doctor",
@@ -208,7 +209,8 @@
             "@php tests/m6-protocol.php",
             "@php tests/m6-daemon.php"
         ],
-        "test:profit": "@php tests/profit.php"
+        "test:profit": "@php tests/profit.php",
+        "test:com3": "@php tests/com3.php"
     },
     "config": {
         "sort-packages": true,

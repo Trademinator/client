@@ -39,7 +39,7 @@ final class Worker
             $server = new Server($config, $transport);
             if (!isset($config->paperTrading['markets'])) {
                 $status['state'] = 'discovering'; $publish();
-                $result = AutomaticSetup::discover($config, $server, $feedFactory, $keepRunning);
+                $result = AutomaticSetup::discover($config, $server, $feedFactory, $keepRunning, $transport === null ? $server->commercial() : null);
                 if (!$keepRunning()) { return $stop(); }
                 $status = [...$status, ...$result, 'state' => 'prepared']; $publish(); return 0;
             }

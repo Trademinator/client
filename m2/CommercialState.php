@@ -1,0 +1,100 @@
+<?php
+declare(strict_types=1);
+namespace Trademinator\Client\M2;
+
+use RuntimeException;
+use Trademinator\Client\M1\Paths;
+
+/** Operational commercial state is separate from financial accounting and live authorization. */
+final class CommercialState
+{
+    public static function directory(string $dataDir): string
+    {
+        $dir = $dataDir.'/commercial';
+        if (is_link($dir)) { throw new RuntimeException('Unsafe commercial directory.'); }
+        if (!is_dir($dir) && !mkdir($dir, 0700, true) && !is_dir($dir)) { throw new RuntimeException('Cannot create commercial directory.'); }
+        return $dir;
+    }
+    public static function instance(string $dataDir): string
+    {
+        $dir = self::directory($dataDir);
+        if (is_link($dir.'/identity.lock')) { throw new RuntimeException('Unsafe commercial identity lock.'); }
+        $lock = fopen($dir.'/identity.lock', 'c');
+        if (!$lock || !flock($lock, LOCK_EX)) { throw new RuntimeException('Cannot lock commercial identity.'); }
+        try {
+            $file = $dir.'/instance.json';
+            if (!file_exists($file)) {
+                $hex = bin2hex(random_bytes(16));
+                $id = substr($hex,0,8).'-'.substr($hex,8,4).'-4'.substr($hex,13,3).'-8'.substr($hex,17,3).'-'.substr($hex,20);
+                Paths::atomicJson($file, ['id' => $id]);
+            }
+            $id = self::read($file)['id'] ?? null;
+            if (!is_string($id) || !preg_match('/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/D', $id)) { throw new RuntimeException('Invalid commercial identity.'); }
+            return $id;
+        } finally { flock($lock, LOCK_UN); fclose($lock); }
+    }
+    public static function read(string $file): array
+    {
+        if (is_link($file)) { throw new RuntimeException('Unsafe commercial file.'); }
+        if (!is_file($file)) { return []; }
+        if (filesize($file) > 4194304) { throw new RuntimeException('Commercial state exceeds limit.'); }
+        return json_decode((string)file_get_contents($file), true, 64, JSON_THROW_ON_ERROR);
+    }
+    public static function balance(array $response): ?int
+    {
+        $balance = $response['meta']['credits']['balance'] ?? null;
+        return is_int($balance) && $balance >= 0 ? $balance : null;
+    }
+    public static function recordBalance(string $dataDir, int $balance): void
+    {
+        if ($balance < 0) { throw new RuntimeException('Invalid credit balance.'); }
+        Paths::atomicJson(self::directory($dataDir).'/balance.json', ['balance' => $balance, 'received_at' => time()]);
+    }
+    public static function validate(array $snapshot): array
+    {
+        if (($snapshot['protocol_version'] ?? null) !== 1 || !is_array($snapshot['markets'] ?? null)
+            || !array_is_list($snapshot['markets']) || count($snapshot['markets']) > 10000
+            || !is_string($snapshot['checked_at'] ?? null) || strtotime($snapshot['checked_at']) === false) {
+            throw new RuntimeException('Invalid commercial protocol.');
+        }
+        $seen = [];
+        foreach ($snapshot['markets'] as $row) {
+            if (!is_array($row) || !is_string($row['id'] ?? null) || isset($seen[$row['id']])
+                || !is_string($row['exchange'] ?? null) || !is_string($row['symbol'] ?? null)
+                || !is_bool($row['owned_by_this_instance'] ?? null) || !is_bool($row['paid'] ?? null)
+                || !is_bool($row['renewal_enabled'] ?? null) || !in_array($row['state'] ?? null, ['active','stopping','stopped','monitoring'], true)) {
+                throw new RuntimeException('Invalid commercial market.');
+            }
+            foreach (['live_trading','paper_trading','intelligence'] as $permission) {
+                if (!is_bool($row['permissions'][$permission] ?? null)) { throw new RuntimeException('Invalid commercial permissions.'); }
+            }
+            $seen[$row['id']] = true;
+        }
+        return $snapshot;
+    }
+    public static function permits(array $snapshot, string $exchange, string $symbol, string $permission, ?int $now = null): bool
+    {
+        $now ??= time();
+        try { self::validate($snapshot); } catch (\Throwable) { return false; }
+        $checked = strtotime($snapshot['checked_at']);
+        if ($checked > $now + 5 || $now - $checked >= 120) { return false; }
+        foreach ($snapshot['markets'] as $row) {
+            if ($row['exchange'] !== $exchange || $row['symbol'] !== $symbol) { continue; }
+            if (!$row['owned_by_this_instance'] || $row['state'] !== 'active' || ($row['permissions'][$permission] ?? false) !== true) { return false; }
+            if ($permission === 'live_trading' || $row['paid']) {
+                return $row['paid'] && is_string($row['paid_until'] ?? null) && strtotime($row['paid_until']) > $now;
+            }
+            return ($row['free_fallback'] ?? false) === true;
+        }
+        return false;
+    }
+    public static function estimate(?int $balance, array $snapshot, ?int $now = null): ?float
+    {
+        if ($balance === null) { return null; }
+        $now ??= time();
+        $active = array_filter($snapshot['markets'] ?? [], static fn(array $m): bool => ($m['renewal_enabled'] ?? false) === true);
+        if (!$active) { return null; }
+        $remaining = array_map(static fn(array $m): float => max(0, (strtotime($m['paid_until'] ?? '') - $now) / 3600), $active);
+        return round($balance / count($active) + min($remaining), 2);
+    }
+}

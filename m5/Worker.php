@@ -122,7 +122,7 @@ final class Worker
                 throw new RuntimeException('Invalid worker dependencies.');
             }
             $journal = new Journal($config->dataDir.'/live');
-            $execution = new Execution($journal, $ports['exchange'], $ports['accounting'], $authorization, $qualification, $clock, $guard, $observation);
+            $execution = new Execution($journal, $ports['exchange'], $ports['accounting'], $authorization, $qualification, $clock, $guard, $observation, $ports['commercial'] ?? null);
             if ($job['operation'] === 'recover') {
                 $publish('recovering', 'recovering_journal');
                 $result = $execution->recover($market);
@@ -141,7 +141,7 @@ final class Worker
             $result = $execution->evaluate($market, $job['slot_ms'], $job['next_evaluation_ms'], $ports['consult'], $ports['strategy']);
             $reason = $result['status'] ?? 'evaluation_complete';
             if (!in_array($reason, ['duplicate_or_expired_slot', 'expired_slot', 'blocked_shared_currency',
-                'blocked_exchange_information', 'blocked_fee_policy', 'hold', 'expired_signal', 'no_order', 'submitted'], true)) {
+                'blocked_commercial', 'blocked_exchange_information', 'blocked_fee_policy', 'hold', 'expired_signal', 'no_order', 'submitted'], true)) {
                 $reason = 'evaluation_complete';
             }
             $state = str_starts_with($reason, 'blocked_') ? 'blocked'
@@ -265,7 +265,8 @@ final class Worker
             return ['exchange' => CcxtExchange::observer($account, $config->exchange['timeout_ms'])];
         }
         $server = new Server($config);
-        $mappings = new CoinGeckoMappings($config->serverSettings());
+        $mappings = new CoinGeckoMappings($config->serverSettings() + ['data_dir' => $config->dataDir,
+            'instance_id' => \Trademinator\Client\M2\CommercialState::instance($config->dataDir)]);
         $accounting = Comptability::create($db, $config->exchange, $account, $config->dataDir, $mappings,
             recoveryOnly: $job['operation'] === 'recover');
         $exchange = CcxtExchange::create($account, $config->exchange['timeout_ms'], $authorization, $qualification, $server,
@@ -278,6 +279,11 @@ final class Worker
         $consult = ServerSignal::fromServer($server, $subscription, $job['period']);
         $strategy = StrategyProvider::create($db, $job['market'], $subscription, $job['period'], $server, $config->exchange['timeout_ms']);
         $mappingTimer = Loop::addPeriodicTimer(0.1, static fn() => $mappings->tick());
-        return compact('accounting', 'exchange', 'consult', 'strategy', 'mappings', 'mappingTimer');
+        $authority = [];
+        $commercial = static function (array $market, bool $refresh) use ($server, &$authority): bool {
+            if ($refresh) { $authority = \Trademinator\Client\M2\CommercialState::validate($server->commercial()); }
+            return \Trademinator\Client\M2\CommercialState::permits($authority, $market['exchange'], $market['symbol'], 'live_trading');
+        };
+        return compact('accounting', 'exchange', 'consult', 'strategy', 'mappings', 'mappingTimer', 'commercial');
     }
 }

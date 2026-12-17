@@ -154,6 +154,22 @@
         <div class="row g-3">
           <div class="col-lg-6">
             <dl id="properties" class="panel m-0"></dl>
+            <section class="panel options mt-3">
+              <h2 data-i18n="credits">Credits</h2>
+              <p id="credit-summary"></p>
+              <p id="credit-warning" role="status"></p>
+              <form id="fallback-form">
+                <label for="fallback-choice" data-i18n="fallback">Free fallback</label>
+                <select id="fallback-choice" class="form-select" required></select>
+                <button class="btn btn-secondary mt-2" data-i18n="save_fallback">Save fallback</button>
+              </form>
+              <form id="priority-form" class="mt-3">
+                <p data-i18n="credit_priority_hint">Renewal priority: lower numbers renew first. Leave blank for default ordering.</p>
+                <div id="credit-markets"></div>
+                <button class="btn btn-secondary mt-2" data-i18n="save_priority">Save priority</button>
+              </form>
+              <ul id="credit-activity" class="mt-3"></ul>
+            </section>
           </div>
           <div class="col-lg-6">
             <section class="panel options">

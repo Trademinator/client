@@ -19,15 +19,33 @@ final class Server
         $this->gate=$transport===null?new ServerRequestGate($config->dataDir.'/runtime',hash('sha256',$config->serverUrl."\0".$this->key)):null;
     }
 
-    public function request(string $subscription,string $resource,?array $body=null,array $query=[],bool $defer=false): array
+    public function commercial(string $resource = '', ?array $body = null, string $method = 'GET'): array
     {
-        if ($subscription === '' && in_array($resource, ['markets', 'risk-factor', 'exchanges'], true) && $body === null) {
+        return $this->request('', 'commercial'.($resource === '' ? '' : '/'.$resource), $body, $method === 'GET' ? ['instance_id' => \Trademinator\Client\M2\CommercialState::instance($this->config->dataDir)] : [], method: $method);
+    }
+
+    public function request(string $subscription,string $resource,?array $body=null,array $query=[],bool $defer=false, string $method='POST'): array
+    {
+        if ($subscription === '' && preg_match('~^commercial(?:/(?:heartbeat|shutdown|priority|fallback|markets/[a-f0-9-]{36}/(?:claim|state)))?$~D', $resource)) {
+            $path = '/api/v1/client/'.$resource;
+        } elseif ($subscription === '' && in_array($resource, ['markets', 'risk-factor', 'exchanges'], true) && $body === null) {
             $path = '/api/v1/client/'.$resource;
         } elseif (preg_match('/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/Di',$subscription)
             && in_array($resource,['market','replay/history','replay/models','replay/infer'],true)) {
             $path = '/api/v1/client/markets/'.$subscription.($resource === 'market' ? '' : '/'.$resource);
         } else { throw new RuntimeException('Invalid paper Server endpoint.'); }
         if($this->transport!==null) { return ($this->transport)($subscription,$resource,$body,$query); }
+        if ($subscription !== '') {
+            $authority = \Trademinator\Client\M2\CommercialState::read(\Trademinator\Client\M2\CommercialState::directory($this->config->dataDir).'/snapshot.json');
+            $allowed = false;
+            foreach ($authority['markets'] ?? [] as $row) {
+                if (($row['subscription_id'] ?? null) === $subscription) {
+                    $allowed = \Trademinator\Client\M2\CommercialState::permits($authority, $row['exchange'], $row['symbol'], 'intelligence');
+                    break;
+                }
+            }
+            if (!$allowed) { throw new ServerRequestFailed(403); }
+        }
         // Never hold the gate lock during network I/O or sleep. Live inference
         // defers immediately; discovery may wait only one short pacing interval.
         $deadline=(int)floor(microtime(true)*1000)+2100;
@@ -38,7 +56,7 @@ final class Server
         $url=$this->config->serverUrl.$path;
         if($query) { $url.='?'.http_build_query($query); }
         $h=curl_init($url);$buffer='';$retryAfter=null;
-        curl_setopt_array($h,[CURLOPT_HTTPHEADER=>['Authorization: Bearer '.$this->key,'Accept: application/json','Content-Type: application/json'],
+        curl_setopt_array($h,[CURLOPT_HTTPHEADER=>['Authorization: Bearer '.$this->key,'Accept: application/json','Content-Type: application/json','X-Trademinator-Instance: '.\Trademinator\Client\M2\CommercialState::instance($this->config->dataDir)],
             CURLOPT_TIMEOUT_MS=>$this->config->serverTimeoutMs,CURLOPT_CONNECTTIMEOUT_MS=>$this->config->serverTimeoutMs,CURLOPT_FOLLOWLOCATION=>false,
             CURLOPT_PROTOCOLS=>CURLPROTO_HTTPS,
             CURLOPT_HEADERFUNCTION=>static function($handle,string $line)use(&$retryAfter):int {
@@ -46,9 +64,12 @@ final class Server
                 return strlen($line);
             },
             CURLOPT_WRITEFUNCTION=>static function($handle,string $bytes) use(&$buffer): int { if(strlen($buffer)+strlen($bytes)>16777216) { return 0; }$buffer.=$bytes;return strlen($bytes); }]);
-        if($body!==null) { curl_setopt($h,CURLOPT_POST,true);curl_setopt($h,CURLOPT_POSTFIELDS,json_encode($body,JSON_THROW_ON_ERROR)); }
+        if($body!==null) { curl_setopt($h,CURLOPT_CUSTOMREQUEST,$method);curl_setopt($h,CURLOPT_POSTFIELDS,json_encode($body,JSON_THROW_ON_ERROR)); }
         $ok=curl_exec($h);$status=curl_getinfo($h,CURLINFO_RESPONSE_CODE);curl_close($h);
         if($ok===false) { throw new ServerRequestFailed(0); }
+        $decoded = json_decode($buffer, true);
+        $balance = \Trademinator\Client\M2\CommercialState::balance(is_array($decoded) ? $decoded : []);
+        if ($balance !== null) { \Trademinator\Client\M2\CommercialState::recordBalance($this->config->dataDir, $balance); }
         if($status!==200) {
             $now=(int)floor(microtime(true)*1000);
             $delay=$status===429 || $retryAfter!==null?ServerRequestFailed::retryDelayMs($retryAfter,$now):0;

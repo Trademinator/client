@@ -58,7 +58,7 @@ final class Daemon
         $this->state = 'starting';
         $signals = [];
         try {
-            $this->foundation = new Foundation($this->config, $this->status(...), $this->marketRefresh);
+            $this->foundation = new Foundation($this->config, $this->status(...), $this->marketRefresh, fn(string $command, array $args): array => $this->dispatch($command, $args));
             if (!$this->config->legacyRotation) {
                 $this->archive = new LogArchive($this->paths->logDir, $this->config->logging);
             }

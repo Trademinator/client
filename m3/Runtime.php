@@ -271,6 +271,11 @@ final class Runtime
                         function (array $progress) use ($id): void {
                             $this->syncs[$id] = array_replace($this->syncs[$id], $progress);
                         });
+                    if ($result['reconciled'] && $this->dataDir !== null) {
+                        \Trademinator\Client\M1\Paths::atomicJson(
+                            \Trademinator\Client\M2\CommercialState::directory($this->dataDir).'/wallet-'.hash('sha256', $id).'.json',
+                            ['account_id' => $id, 'revision' => $this->db->revision($id), 'at_ms' => $result['at_ms'], 'balances' => $result['balances']]);
+                    }
                     // Only a completed wallet read counts. WS invalidations and status rendering do not.
                     if ($this->onWalletReview !== null && isset($result['balances'])) {
                         try { ($this->onWalletReview)($this->accountExchanges[$id], $id); }

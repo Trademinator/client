@@ -92,6 +92,40 @@ try {
     check(json_decode($legacy->pdo()->query('SELECT wallet_balances_json FROM exchange_accounts')->fetchColumn(),true)['USD']==='123','Automatic registration preserves existing financial balances');
 
     $calls=[];$server=new Server($minimal,static function($sub,$resource,$body,$query)use(&$calls){$calls[]=$resource;return answer($sub,$resource,$body,$query);});
+    $commercialConfig = new Config([...$minimal->toArray(), 'data_dir'=>$dir.'/commercial']);
+    $commercialServer = new Server($commercialConfig, Closure::fromCallable('answer'));
+    $authority = ['protocol_version'=>1, 'checked_at'=>gmdate('Y-m-d\TH:i:s\Z'), 'ever_funded'=>false, 'markets'=>[[
+        'id'=>uuid(200), 'subscription_id'=>uuid(2), 'exchange'=>'bitso', 'symbol'=>'XRP/USD', 'state'=>'active',
+        'owned_by_this_instance'=>true, 'paid'=>false, 'free_fallback'=>true, 'renewal_enabled'=>true,
+        'permissions'=>['paper_trading'=>true,'intelligence'=>true,'live_trading'=>false],
+    ]]];
+    $free = AutomaticSetup::discover($commercialConfig,$commercialServer,'feed',commercial:$authority);
+    check(count($free['plans'])===1 && array_keys($free['plans'][0]['markets'])===['XRP/USD']
+        && $free['plans'][0]['balances']['USD']==='1000', 'COM3 no-key discovery starts only the selected fallback with USD 1000');
+    $freeRun = $free['plans'][0]['run_id'];
+    $commercialDb = new Database($commercialConfig->dataDir.'/client.sqlite');
+    $commercialLedger = new Ledger($commercialDb);
+    $commercialAccount = $commercialLedger->createAccount('bitso','Added keys', openingBalances:['USD'=>'150','XRP'=>'10']);
+    $commercialMarket = $commercialLedger->registerMarket($commercialAccount,'XRP/USD','XRP','USD', options:[
+        'opening_lots'=>[['id'=>'seed','quantity'=>'10','unit_cost'=>'2','acquired_at'=>'2026-01-01T00:00:00Z']],
+    ]);
+    $afterKeys = AutomaticSetup::discover($commercialConfig,$commercialServer,'feed',commercial:$authority);
+    check($afterKeys['plans'][0]['run_id']===$freeRun, 'COM3 adding exchange keys retains existing paper history');
+    $authority['ever_funded']=true;
+    $waiting = AutomaticSetup::discover($commercialConfig,$commercialServer,'feed',commercial:$authority);
+    check($waiting['plans']===[] && count($waiting['warnings'])===1, 'COM3 funded fallback waits for reconciliation without inventing balances');
+    $commercialLedger->reconcileAccount($commercialAccount,['USD'=>'150','XRP'=>'10']);
+    \Trademinator\Client\M1\Paths::atomicJson(\Trademinator\Client\M2\CommercialState::directory($commercialConfig->dataDir).'/wallet-'.hash('sha256',$commercialAccount).'.json',[
+        'account_id'=>$commercialAccount,'revision'=>$commercialDb->revision($commercialAccount),'at_ms'=>time()*1000,
+        'balances'=>['USD'=>['free'=>'120','used'=>'30','total'=>'150'],'XRP'=>['free'=>'7','used'=>'3','total'=>'10']],
+    ]);
+    $funded = AutomaticSetup::discover($commercialConfig,$commercialServer,'feed',commercial:$authority);
+    check(count($funded['plans'])===1 && $funded['plans'][0]['run_id']!==$freeRun
+        && $funded['plans'][0]['balances']['USD']==='120' && $funded['plans'][0]['balances']['XRP']==='7'
+        && $funded['plans'][0]['opening_lots'][0]['unit_cost']==='2', 'COM3 funded fallback uses isolated confirmed free balances and original acquisition costs');
+    check((new Store($commercialConfig->dataDir.'/paper'))->exists($freeRun)
+        && $commercialLedger->marketLots($commercialMarket)[0]['quantity']==='10', 'COM3 transition preserves prior paper history and live inventory');
+    unset($commercialLedger,$commercialDb);
     $result=AutomaticSetup::discover($minimal,$server,'feed');
     check(count($result['plans'])===2 && $result['warnings']===[],'Active Server subscriptions produce one isolated paper account per exchange');
     $bitso=$result['plans'][0];$kraken=$result['plans'][1];

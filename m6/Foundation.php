@@ -23,7 +23,7 @@ final class Foundation
     private float $nextRefreshAt = 0.0;
 
     public function __construct(private Config $config, private readonly \Closure $status,
-        private readonly ?\Closure $marketRefresh = null)
+        private readonly ?\Closure $marketRefresh = null, private readonly ?\Closure $commercialCommand = null)
     {
         $this->configure($config);
     }
@@ -103,6 +103,7 @@ final class Foundation
         [$command,$args] = Registry::expand($command, $args, $this->config->commandAliases);
         Registry::validate($command, $args, $interface);
         return match ($command) {
+            'credits', 'fallback', 'priority' => $this->commercialCommand === null ? throw new RuntimeException('unknown_command') : ($this->commercialCommand)($command, $args),
             'status' => array_intersect_key(($this->status)(), array_flip([
                 'mode','state','trading_enabled','uptime_seconds','updated_at','ticks',
             ])) + ['version'=>self::VERSION],

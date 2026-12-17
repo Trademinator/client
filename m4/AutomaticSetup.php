@@ -10,13 +10,14 @@ use Trademinator\Client\M2\ServerApi;
 /** Builds reproducible paper accounts from authenticated subscriptions and public rules. */
 final class AutomaticSetup
 {
-    public static function discover(Config $config, Server $server, ?callable $feedFactory = null, ?callable $keepRunning = null): array
+    public static function discover(Config $config, Server $server, ?callable $feedFactory = null, ?callable $keepRunning = null, ?array $commercial = null): array
     {
         $catalog = ServerApi::validateMarkets($server->request('', 'markets'));
         $groups = []; $warnings = []; $plans = []; $feeds = []; $risk = null; $created = [];
         $feedFactory ??= static fn(string $exchange): object => new LiveFeed($exchange);
         foreach ($catalog as $row) {
             if (!$row['is_active']) { continue; }
+            if ($commercial !== null && !\Trademinator\Client\M2\CommercialState::permits($commercial, $row['exchange'], $row['symbol'], 'paper_trading')) { continue; }
             if ($row['period'] === null || !preg_match('/^[A-Z0-9]{1,16}\/[A-Z0-9]{1,16}$/D', $row['symbol'])) {
                 $warnings[] = ['exchange' => $row['exchange'], 'symbol' => $row['symbol'], 'reason' => 'Server has not selected a supported spot candle period.']; continue;
             }
@@ -32,12 +33,15 @@ final class AutomaticSetup
                 if ($keepRunning !== null && !$keepRunning()) { throw new RuntimeException('Automatic paper setup stopped.'); }
                 $phase = 'existing_plan';
                 try {
-                    $completeRun = self::runId($exchange, array_map(self::identity(...), $subscriptions));
+                    $token = $commercial === null ? '' : CommercialPaper::token($config, $commercial, $exchange);
+                    $identities = array_map(self::identity(...), $subscriptions);
+                    $completeRun = self::runId($exchange, $token === '' ? $identities : [...$identities, $token]);
                     if ($store->exists($completeRun)) {
                         $plans[] = ['enabled' => true, 'run_id' => $completeRun, ...$store->run($completeRun)['config']];
                         continue;
                     }
 
+                    $inventory = $token === '' ? null : CommercialPaper::inventory($config, $exchange, array_column($subscriptions, 'symbol'));
                     $risk ??= ServerApi::validateRisk($server->request('', 'risk-factor'));
                     $phase = 'public_metadata';
                     $feeds[$exchange] ??= $feedFactory($exchange);
@@ -53,8 +57,8 @@ final class AutomaticSetup
                             || ($detail['period'] ?? null) !== $period || ($detail['active'] ?? false) !== true) {
                             throw new RuntimeException('Server market changed during setup; restart to refresh subscriptions.');
                         }
-                        $initial = Decimal::value($detail['settings']['paper_initial_quote'] ?? null, true);
                         [$base, $quote] = explode('/', $symbol);
+                        $initial = $inventory['balances'][$quote] ?? ($commercial === null ? Decimal::value($detail['settings']['paper_initial_quote'] ?? null, true) : CommercialPaper::initialQuote($quote, $feeds[$exchange]));
                         $phase = 'public_metadata';
                         $market = [...$feeds[$exchange]->rules($symbol), 'period_ms' => $periodMs,
                             'evaluation_ms' => max(1000, intdiv($periodMs, $config->checksPerCandle)), 'risk_factor' => $risk['risk_factor'],
@@ -80,15 +84,15 @@ final class AutomaticSetup
                         $readyIdentities[] = self::identity($subscription);
                     }
                     if ($markets === []) { continue; }
-                    $run = self::runId($exchange, $readyIdentities);
+                    $run = self::runId($exchange, $token === '' ? $readyIdentities : [...$readyIdentities, $token]);
                     if ($store->exists($run)) {
                         $settings = $store->run($run)['config'];
                     } else {
                         ksort($quotes); arsort($quotes, SORT_NUMERIC); ksort($markets); ksort($balances);
                         $settings = Settings::validate([
                             'account' => 'paper-'.$exchange, 'source_exchange' => $exchange, 'execution_exchange' => $exchange,
-                            'reporting_currency' => array_key_first($quotes), 'balances' => $balances,
-                            'opening_lots' => [], 'policy' => 'two_order', 'markets' => $markets,
+                            'reporting_currency' => array_key_first($quotes), 'balances' => $inventory['balances'] ?? $balances,
+                            'opening_lots' => $inventory['opening_lots'] ?? [], 'policy' => 'two_order', 'markets' => $markets,
                         ]);
                         if ($keepRunning !== null && !$keepRunning()) { throw new RuntimeException('Automatic paper setup stopped.'); }
                         $store->ensure($run, $settings); $created[] = $run;

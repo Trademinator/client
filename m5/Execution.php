@@ -18,7 +18,7 @@ final class Execution
     public function __construct(private readonly Journal $journal,private readonly ExchangePort $exchange,
         private readonly AccountingPort $accounting,private readonly Authorization $authorization=new Authorization(),
         private readonly Qualification $qualification=new Qualification(),?Closure $clock=null,
-        private readonly ?Closure $lifecycle=null,private readonly ?OrderObservation $observation=null)
+        private readonly ?Closure $lifecycle=null,private readonly ?OrderObservation $observation=null, private readonly ?Closure $commercial=null)
     {
         $this->clock=$clock??static fn():int=>(int)floor(microtime(true)*1000);
     }
@@ -140,6 +140,10 @@ final class Execution
                     $this->mark($m,$slot,'complete',[]);
                     return ['status'=>'blocked_shared_currency','orders'=>[]];
                 }
+                if ($this->commercial !== null && !($this->commercial)($m, true)) {
+                    $this->mark($m,$slot,'complete',[]);
+                    return ['status'=>'blocked_commercial','orders'=>[]];
+                }
                 try { $rules=$this->exchange->rules($m); }
                 catch (ExchangeInformationUnavailable $unavailable) {
                     // Cancellation and accounting are verified; no new write was attempted.
@@ -211,6 +215,7 @@ final class Execution
                     $this->accounting->assertCurrent($m);
                     $strategyGuard();
                     if ($this->now()>=$expires) { break; }
+                    if ($this->commercial !== null && !($this->commercial)($m, false)) { throw new RuntimeException('Paid market permission expired.'); }
                     $this->mark($m,$slot,'submitting_'.$role,$ids);
                     $this->accounting->invalidate($m);
                     $this->accounting->assertCurrent($m);
@@ -218,6 +223,7 @@ final class Execution
                         $this->authorize($m);
                         $this->accounting->assertCurrent($m);
                         $strategyGuard();
+                        if ($this->commercial !== null && !($this->commercial)($m, false)) { throw new RuntimeException('Paid market permission expired.'); }
                         if ($this->now()>=$expires) { throw new RuntimeException('Live evaluation expired before exchange submission.'); }
                     });
                     $id=Normalize::id($ack['id']??null);

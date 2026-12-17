@@ -101,6 +101,27 @@ try {
     ok($venue->log===[],'no exchange traffic when not authorized');
     $notQualified=new Execution($journal,$venue,$acct,$auth,clock:$clock);
     refuses(fn()=>$notQualified->evaluate($m,$now,$now+60000,$consult,$strategy),'qualification required separately from authorization');
+    $commercialVenue = new FakeExchange(); $commercialAccounting = new FakeAccounting($commercialVenue, $clock);
+    $commercialJournal = new Journal($root.'/commercial-journal'); $paidPermission = false;
+    $commercial = static function(array $market, bool $refresh) use (&$paidPermission): bool { return $paidPermission; };
+    $commercialExecution = new Execution($commercialJournal, $commercialVenue, $commercialAccounting, $auth, $qual, $clock, commercial: $commercial);
+    $commercialConsult = static function()use(&$now):array { return ['eligible'=>true,'action'=>'buy','expires_at_ms'=>$now+60000]; };
+    $commercialVenue->manual('existing');
+    $denied = $commercialExecution->evaluate($m, $now, $now+60000, static function(): never { throw new RuntimeException('Free must not pull live intelligence.'); }, $strategy);
+    ok($denied['status']==='blocked_commercial' && $commercialVenue->submitted===[], 'Free blocks new live orders despite existing local authorization');
+    ok($commercialVenue->orders['existing']['status']==='cancelled' && in_array('comptability',$commercialVenue->log,true), 'Commercial denial preserves cancellation and reconciliation');
+    $paidPermission = true; $now++;
+    $restoredPaid = $commercialExecution->evaluate($m, $now, $now+60000, $commercialConsult, $strategy);
+    ok(count($restoredPaid['orders'])===2, 'Replenishment resumes previously authorized execution without a new authorization');
+    $now++; $paidPermission = false;
+    $commercialJournal->mark($m,$now,'uncertain',['exchange-1','exchange-2'],$now);
+    ok($commercialExecution->recover($m)['status']==='recovered', 'Zero credits do not prevent uncertain-order recovery');
+    $expiryChecks=0; $now++;
+    $expiring = new Execution($commercialJournal,$commercialVenue,$commercialAccounting,$auth,$qual,$clock,
+        commercial: static function(array $market,bool $refresh)use(&$expiryChecks):bool{return ++$expiryChecks<=2;});
+    $writesBeforeExpiry=count($commercialVenue->submitted);
+    refuses(fn()=>$expiring->evaluate($m,$now,$now+60000,$commercialConsult,$strategy),'Commercial authority is rechecked inside the exchange write callback');
+    ok(count($commercialVenue->submitted)===$writesBeforeExpiry,'Expiry before the actual write submits no order');
     $service=new Execution($journal,$venue,$acct,$auth,$qual,$clock);
     $venue->manual('manual');$venue->manual('foreign-pair','BTC/USD');
     $result=$service->evaluate($m,$now,$now+60000,$consult,$strategy);
