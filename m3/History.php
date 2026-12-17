@@ -16,7 +16,7 @@ final class History
     public function hasArchives(): bool
     {
         foreach ($this->db->pdo()->query('SELECT hard_t0_json FROM exchange_accounts')->fetchAll() as $row) {
-            if ((Numbers::decode($row['hard_t0_json'])['kind'] ?? '') === 'HardH0') {
+            if (in_array(Numbers::decode($row['hard_t0_json'])['kind']??null,['HardH0','HardT1'],true)) {
                 return true;
             }
         }return false;
@@ -31,7 +31,7 @@ final class History
             $chain = [$current];
             $baseline = Numbers::decode($current['account']['hard_t0_json']);
             $visited = [];
-            while (($baseline['kind'] ?? '') === 'HardH0') {
+            while (in_array($baseline['kind']??null,['HardH0','HardT1'],true)) {
                 $id = $baseline['hardpoint_id'];
                 if (isset($visited[$id])) {
                     throw new RuntimeException('Cyclic hard-point ancestry.');
@@ -141,7 +141,7 @@ final class History
                 $wallet = $real->expectedBalances($account);
                 $fullOps = array_column($full['operations'], null, 'id');
                 $changes = [];
-                if (($baseline['kind'] ?? '') === 'HardH0') {
+                if (in_array($baseline['kind']??null,['HardH0','HardT1'],true)) {
                     $cashSeeds = [];
                     foreach ($current['markets'] as $market) {
                         foreach (Numbers::decode($market['baseline_lots_json']) as $lot) {
@@ -150,7 +150,7 @@ final class History
                             }
                         }
                     }
-                    $cutoff = $baseline['cutoff_ms'];
+                    $cutoff = $baseline['cutoff_ms']??$baseline['created_at_ms'];
                     $prefix = $full;
                     foreach (['orders','operations','signal_decisions'] as $table) {
                         $prefix[$table] = array_values(array_filter($prefix[$table], static fn ($row) => Numbers::ms($row['occurred_at']) <= $cutoff));
@@ -188,6 +188,7 @@ final class History
                     foreach ($prefix['operations'] as $op) {
                         $changes[$op['id']] = $op['metadata_json'];
                     }
+                    $baseline['profit']=Profit::identity();
                     $baseline['cost_corrections'][] = ['at' => gmdate('c'),'reason' => $reason,'archive_unchanged' => true,'operations' => $changes]
                         + ($cashSeeds === [] ? [] : ['cash_inventory_seeds' => $cashSeeds]);
                     $math->execute('UPDATE exchange_accounts SET hard_t0_json=? WHERE id=?', [Numbers::json($baseline),$account]);

@@ -335,8 +335,18 @@ final class Accounting
     public function profitableSellCapacity(string $account, string $marketId, string $price,
         string $highestFee, string $feeAsset, string $minimumProfit, string $reservedBase='0'): string
     {
+        return $this->profitableSellDecision($account,$marketId,$price,$highestFee,$feeAsset,$minimumProfit,$reservedBase)['sell_quantity'];
+    }
+
+    public function profitableSellDecision(string $account, string $marketId, string $price,
+        string $highestFee, string $feeAsset, string $minimumProfit, string $reservedBase='0'): array
+    {
         $market=$this->rows('SELECT * FROM markets WHERE account_id=? AND id=?',[$account,$marketId])[0]
             ?? throw new RuntimeException('Unknown Comptability market.');
+        $baseline=Numbers::decode($this->rows('SELECT hard_t0_json FROM exchange_accounts WHERE id=?',[$account])[0]['hard_t0_json']);
+        if (in_array($baseline['kind']??null,['HardH0','HardT1'],true) && ($baseline['profit']??null)!=Profit::identity()) {
+            throw new RuntimeException('Prepare accounting with its original archives before evaluating a legacy profit baseline.');
+        }
         $price=Ledger::decimal($price,true);$highestFee=Ledger::decimal($highestFee);
         $minimumProfit=Ledger::decimal($minimumProfit);$reservedBase=Ledger::decimal($reservedBase);
         if (bccomp($highestFee,'1',24)>=0 || !in_array($feeAsset,['base','quote','either'],true)) {
@@ -345,12 +355,10 @@ final class Accounting
         // An outstanding order in another market can consume the same LIFO
         // inventory before our order fills; a free balance alone does not
         // establish which lots will remain. Do not guess at allocation order.
-        if ($this->rows("SELECT o.id FROM orders o JOIN markets m ON m.id=o.market_id
+        $competing=$this->rows("SELECT o.id FROM orders o JOIN markets m ON m.id=o.market_id
             WHERE o.account_id=? AND o.market_id<>? AND o.status IN ('open','partially_filled')
             AND ((o.side='SELL' AND m.base_currency=?) OR (o.side='BUY' AND m.quote_currency=?)) LIMIT 1",
-            [$account,$marketId,$market['base_currency'],$market['base_currency']])!==[]) {
-            return '0';
-        }
+            [$account,$marketId,$market['base_currency'],$market['base_currency']])!==[];
         $pool=[];
         foreach ($this->rows('SELECT id,quote_currency FROM markets WHERE account_id=? AND base_currency=?',
             [$account,$market['base_currency']]) as $owner) {
@@ -359,32 +367,9 @@ final class Accounting
                 $pool[$lot['source_key']]=$lot+['quote_currency'=>$owner['quote_currency']];
             }
         }
-        // Exactly the ordering used by Accounting::rebuild().
-        uasort($pool,static fn($a,$b)=>[$b['acquired_at'],$b['source_key']]<=>[$a['acquired_at'],$a['source_key']]);
-        // For variable fees, independently protect the maximum base debit
-        // and minimum quote proceeds. This also covers mixed-currency fills.
-        $unit=in_array($feeAsset,['base','either'],true)?bcadd('1',$highestFee,24):'1';
-        $proceeds=in_array($feeAsset,['quote','either'],true)?bcmul($price,bcsub('1',$highestFee,24),48):$price;
-        $profit=bcadd('1',$minimumProfit,24);
-        $eligible='0';
-        foreach ($pool as $lot) {
-            $quantity=$lot['quantity'];
-            if (bccomp($reservedBase,'0',24)>0) {
-                $skip=Numbers::min($quantity,$reservedBase);
-                $quantity=bcsub($quantity,$skip,24);$reservedBase=bcsub($reservedBase,$skip,24);
-            }
-            if (bccomp($quantity,'0',24)===0) { continue; }
-            if ($lot['quote_currency']!==$market['quote_currency'] || $lot['unit_cost']===null
-                || ($lot['acquisition_cost']??null)===null
-                || bccomp($lot['acquisition_quantity'],'0',24)<=0) { break; }
-            // Compare by cross multiplication without truncating acquisition unit cost.
-            $left=bcmul($proceeds,$lot['acquisition_quantity'],96);
-            $right=bcmul(bcmul($lot['acquisition_cost'],$unit,48),$profit,96);
-            if (bccomp($left,$right,96)<=0) { break; }
-            $eligible=bcadd($eligible,$quantity,24);
-        }
-        if (bccomp($reservedBase,'0',24)>0) { return '0'; }
-        return Ledger::decimal(bcdiv($eligible,$unit,24));
+        return Profit::calculator()->capacity(Profit::inventory($pool,$account,$market['base_currency'],$market['quote_currency'])+[
+            'price'=>$price,'fee_rate'=>$highestFee,'fee_mode'=>$feeAsset,'minimum_profit'=>$minimumProfit,
+            'reserved_base'=>$reservedBase,'competing_spend'=>$competing]);
     }
 
     /** Recompute currency outflows from real evidence; never fabricate wallet entries. */
@@ -400,10 +385,17 @@ final class Accounting
             $old = $this->rows('SELECT * FROM buys_vs_sells WHERE account_id=? ORDER BY allocation_key', [$account]);
             $previousDebits = [];
             $previousWithdrawals = [];
+            $previousProfit = [];
+            $profitEvents = [];
             $this->execute('DELETE FROM buys_vs_sells WHERE account_id=?', [$account]);
             foreach (['orders','operations'] as $table) {
                 foreach ($this->rows('SELECT * FROM '.$table.' WHERE account_id=?', [$account]) as $row) {
                     $meta = Numbers::decode($row['metadata_json']);
+                    if (isset($meta['m3']['profit_accounting'])) {
+                        $previousProfit[$table.':'.$row['id']]=$meta['m3']['profit_accounting'];
+                        unset($meta['m3']['profit_accounting']);
+                        $this->execute('UPDATE '.$table.' SET metadata_json=? WHERE id=?',[Numbers::json($meta),$row['id']]);
+                    }
                     if (isset($meta['m3']['inventory_debits'])) {
                         $previousDebits[$table.':'.$row['id']] = $meta['m3']['inventory_debits'];
                         unset($meta['m3']['inventory_debits']);
@@ -421,6 +413,7 @@ final class Accounting
                     if (isset($pool[$lot['source_key']])) { throw new RuntimeException('Acquisition lot has ambiguous inventory ownership.'); }
                     $lot['market_id'] = $market['id'];
                     $lot['currency'] = $market['base_currency'];
+                    $lot['quote_currency'] = $market['quote_currency'];
                     $origin = $lot['origin'] ?? [];
                     if (in_array($origin['kind'] ?? '', ['fill','quote_fill','order'], true)) {
                         $tradeId = $origin['trade_id'] ?? 'legacy:'.$origin['exchange_order_id'];
@@ -443,11 +436,12 @@ final class Accounting
                     $event = ['at' => Numbers::iso($fill['timestamp']), 'sequence' => [$fill['id'],$market['symbol']],
                         'priority' => 1, 'table' => 'orders', 'row' => $order, 'symbol' => $market['symbol'],
                         'execution' => 'order:'.$order['id'].':'.$fill['id']];
-                    $baseFee = '0'; $quoteFee = '0';
+                    $baseFee = '0'; $quoteFee = '0'; $otherFee = '0';
                     foreach ($fill['fees'] as $fee) {
                         if ($fee['currency'] === $market['base_currency']) { $baseFee = Numbers::add($baseFee, $fee['cost']); }
                         elseif ($fee['currency'] === $market['quote_currency']) { $quoteFee = Numbers::add($quoteFee, $fee['cost']); }
                         else {
+                            if (bccomp($fee['cost'],'0',24)>0) { $otherFee=null; }
                             $events[] = $event + ['key' => 'fee:'.$order['id'].':'.$fill['id'].':'.$fee['currency'],
                                 'kind' => 'fee', 'currency' => $fee['currency'], 'quantity' => $fee['cost']];
                         }
@@ -455,7 +449,9 @@ final class Accounting
                     if ($order['side'] === 'SELL') {
                         $events[] = $event + ['key' => 'sell:'.$order['id'].':'.$fill['id'], 'kind' => 'sell',
                             'market' => $market['id'], 'currency' => $market['base_currency'],
-                            'quantity' => Numbers::add($fill['amount'], $baseFee)];
+                            'quantity' => Numbers::add($fill['amount'], $baseFee),
+                            'sale'=>['sold_base'=>$fill['amount'],'base_fee'=>$baseFee,'gross_quote_proceeds'=>$fill['cost'],
+                                'quote_fee'=>$quoteFee,'other_fee_quote_cost'=>$otherFee]];
                     } else {
                         $events[] = $event + ['key' => 'quote:'.$order['id'].':'.$fill['id'], 'kind' => 'quote_spend',
                             'currency' => $market['quote_currency'], 'quantity' => Numbers::add($fill['cost'], $quoteFee)];
@@ -479,7 +475,7 @@ final class Accounting
                 }
             }
             usort($events, static fn ($a, $b) => [$a['at'],$a['priority'],$a['sequence'],$a['key']] <=> [$b['at'],$b['priority'],$b['sequence'],$b['key']]);
-            uasort($pool, static fn ($a, $b) => [$b['acquired_at'],$b['source_key']] <=> [$a['acquired_at'],$a['source_key']]);
+            uasort($pool, [Profit::class,'newest']);
             $allocations = []; $withdrawals = []; $debits = [];
             $groups = [];
             foreach ($events as $event) {
@@ -520,14 +516,29 @@ final class Accounting
                             // Quote-only cash has no acquisition market. Its money still
                             // reconciles through expectedBalances, including all fees.
                             if (!isset($byCurrency[$event['currency']]) || bccomp($event['quantity'], '0', 24) === 0) { continue; }
-                            $left = $event['quantity']; $taken = [];
-                            foreach ($pool as $key => &$lot) {
-                                if ($lot['currency'] !== $event['currency'] || !$available($lot, $event['at'], $completed)) { continue; }
-                                $take = Numbers::min($left, $lot['quantity']);
-                                if (bccomp($take, '0', 24) === 0) { continue; }
-                                $lot['quantity'] = Numbers::sub($lot['quantity'], $take);
-                                $left = Numbers::sub($left, $take);
-                                $taken[$key] = $take;
+                            // The chronological funding gate above proves the complete newest-first
+                            // consumption prefix. Keep only that prefix in the durable normalized receipt.
+                            $left=$event['quantity'];$prefix=[];
+                            foreach ($pool as $lot) {
+                                if ($lot['currency']!==$event['currency'] || !$available($lot,$event['at'],$completed)
+                                    || bccomp($lot['quantity'],'0',24)===0) { continue; }
+                                $prefix[]=$lot;$left=Numbers::sub($left,Numbers::min($left,$lot['quantity']));
+                                if ($left==='0') { break; }
+                            }
+                            $quote=isset($event['market'])?$marketMap[$event['market']]['quote_currency']:$prefix[0]['quote_currency'];
+                            $input=Profit::inventory($prefix,$account,$event['currency'],$quote);
+                            $result=$event['kind']==='sell'
+                                ? Profit::calculator()->sale($input+$event['sale'])
+                                : Profit::calculator()->consume($input+['base_debit'=>$event['quantity']]);
+                            $fkey=$event['table'].':'.$event['row']['id'];
+                            $profitEvents[$fkey][$event['key']]=$result;
+                            $remaining=array_column($result['remaining_lots'],null,'lot_id');
+                            $taken=[];
+                            foreach ($result['matches'] as $match) {
+                                $key=$match['lot_id'];$take=$match['quantity'];$lot=&$pool[$key];
+                                $lot['quantity']=$remaining[$key]['remaining_quantity']??'0';
+                                $lot['cost_amount']=$remaining[$key]['remaining_cost']??($lot['acquisition_cost']===null?null:'0');
+                                $taken[$key]=$take;
                                 if ($event['kind'] === 'sell') {
                                     $sourceId = $lot['source_id'] ?? $lot['id'];
                                     $keyId = hash('sha256', $event['key'].'|'.$key);
@@ -543,10 +554,8 @@ final class Accounting
                                     $previous = $debits[$fkey]['debits'][$lot['market_id']][$key] ?? '0';
                                     $debits[$fkey]['debits'][$lot['market_id']][$key] = Numbers::add($previous, $take);
                                 }
-                                if (bccomp($left, '0', 24) === 0) { break; }
                             }
                             unset($lot);
-                            if (bccomp($left, '0', 24) > 0) { throw new InventoryEvidenceError($event, $event['quantity'], $left, $pool, $completed); }
                             if ($event['kind'] === 'withdrawal') { $withdrawals[$event['row']['id']] = $taken; }
                         }
                         $completed[$execution] = true;
@@ -577,6 +586,12 @@ final class Accounting
                 $currentDebits[$key] = $entry['debits'];
                 $this->execute('UPDATE '.$entry['table'].' SET metadata_json=? WHERE id=?', [Numbers::json($meta),$entry['row']['id']]);
             }
+            foreach ($profitEvents as $key=>$receipts) {
+                [$table,$id]=explode(':',$key,2);
+                $meta=Numbers::decode($this->rows('SELECT metadata_json FROM '.$table.' WHERE id=?',[$id])[0]['metadata_json']);
+                $meta['m3']['profit_accounting']=$receipts;
+                $this->execute('UPDATE '.$table.' SET metadata_json=? WHERE id=?',[Numbers::json($meta),$id]);
+            }
             $canonical = static function (array $rows): array {
                 foreach ($rows as &$r) { unset($r['id'],$r['created_at']); ksort($r); } unset($r);
                 usort($rows, static fn ($a, $b) => $a['allocation_key'] <=> $b['allocation_key']);
@@ -586,7 +601,7 @@ final class Accounting
             // Every owner's checkpoint reflects all currency legs. Repeating
             // the same evidence must leave revisions and checkpoints intact.
             if ($canonical($old) !== $canonical($allocations) || $previousDebits != $currentDebits
-                || $nonempty($previousWithdrawals) != $nonempty($withdrawals)) {
+                || $nonempty($previousWithdrawals) != $nonempty($withdrawals) || $previousProfit != $profitEvents) {
                 foreach ($markets as $market) { $this->touch($account, $market['id']); }
             }
         });

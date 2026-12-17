@@ -413,9 +413,9 @@ final class Ledger
         $market = $this->market($marketId);
         $lots = [];
         foreach (self::decode($market['baseline_lots_json']) as $lot) {
-            $lot['cost_amount'] ??= $lot['unit_cost'] === null ? null : self::trimDecimal(bcmul($lot['quantity'], $lot['unit_cost'], self::SCALE));
+            if (!array_key_exists('cost_amount',$lot)) { $lot['cost_amount']=$lot['unit_cost']===null?null:self::trimDecimal(bcmul($lot['quantity'],$lot['unit_cost'],self::SCALE)); }
             $lot['acquisition_quantity'] ??= $lot['quantity'];
-            $lot['acquisition_cost'] ??= $lot['cost_amount'];
+            if (!array_key_exists('acquisition_cost',$lot)) { $lot['acquisition_cost']=$lot['cost_amount']; }
             $lot['source_key'] = 'baseline:' . $lot['id'];
             $lot['source_type'] = 'baseline';
             $lots[$lot['source_key']] = $lot;
@@ -425,10 +425,16 @@ final class Ledger
             if ($fragments !== null) { foreach ($fragments as $fragment) { $lots[$fragment['source_key']] = $fragment; } continue; }
             $quantity = bcsub($order['filled_quantity'], $order['fee_currency'] === $market['base_currency'] ? $order['fee_amount'] : '0', self::SCALE);
             if (bccomp($quantity, '0', self::SCALE) <= 0) { continue; }
-            $cost = bcadd($order['cost_amount'], $order['fee_currency'] === $market['quote_currency'] ? $order['fee_amount'] : '0', self::SCALE);
+            $normalized=\Trademinator\Client\M3\Profit::calculator()->acquisition([
+                'gross_base'=>$order['filled_quantity'],'gross_quote_cost'=>$order['cost_amount'],
+                'base_fee'=>$order['fee_currency']===$market['base_currency']?$order['fee_amount']:'0',
+                'quote_fee'=>$order['fee_currency']===$market['quote_currency']?$order['fee_amount']:'0',
+                'other_fee_quote_cost'=>$order['fee_currency']!==null && !in_array($order['fee_currency'],[$market['base_currency'],$market['quote_currency']],true) && bccomp($order['fee_amount'],'0',24)>0?null:'0']);
+            $cost=$normalized['acquisition_cost'];
             $lots['order:' . $order['id']] = ['id' => $order['id'], 'source_key' => 'order:' . $order['id'], 'source_type' => 'order',
-                'quantity' => self::trimDecimal($quantity), 'unit_cost' => self::trimDecimal(bcdiv($cost, $quantity, self::SCALE)),
-                'cost_amount' => self::trimDecimal($cost), 'acquisition_quantity' => self::trimDecimal($quantity), 'acquisition_cost' => self::trimDecimal($cost),
+                'quantity' => self::trimDecimal($quantity), 'unit_cost' => $cost===null?null:self::trimDecimal(bcdiv($cost, $quantity, self::SCALE)),
+                'profit_acquisition'=>$normalized,
+                'cost_amount' => $cost, 'acquisition_quantity' => self::trimDecimal($quantity), 'acquisition_cost' => $cost,
                 'origin' => ['kind' => 'order', 'exchange_order_id' => $order['exchange_order_id'], 'order_id' => $order['id']], 'acquired_at' => $order['occurred_at']];
         }
         foreach ($this->rows('SELECT * FROM operations WHERE market_id=? AND kind=\'deposit\' ORDER BY occurred_at,id', [$marketId]) as $operation) {
@@ -448,13 +454,21 @@ final class Ledger
             $sourceMarket = $this->market($order['market_id'], $market['account_id']);
             foreach (\Trademinator\Client\M3\Lots::quoteAcquisitions($order, $sourceMarket, $market) as $fragment) { $lots[$fragment['source_key']] = $fragment; }
         }
+        foreach ($lots as &$lot) {
+            $lot['lifo_key'] ??= \Trademinator\Client\M3\Lots::originalKey($lot);
+            $lot['basis_id'] ??= $lot['lifo_key'];
+        }
+        unset($lot);
         if ($includeConsumptions) {
-            $consume = static function (string $key, string $quantity) use (&$lots): void {
+            $initial=$lots;$consumed=[];
+            $consume = static function (string $key, string $quantity) use (&$lots,&$consumed,$market): void {
                 if (!isset($lots[$key])) { throw new RuntimeException('An allocation references missing acquisition inventory.'); }
-                $left = bcsub($lots[$key]['quantity'], $quantity, self::SCALE);
-                if (bccomp($left, '0', self::SCALE) < 0) { throw new RuntimeException('Acquisition inventory is overallocated.'); }
-                $lots[$key]['quantity'] = self::trimDecimal($left);
-                $lots[$key]['cost_amount'] = $lots[$key]['acquisition_cost'] === null ? null : self::trimDecimal(bcdiv(bcmul($lots[$key]['acquisition_cost'], $left, self::SCALE * 2), $lots[$key]['acquisition_quantity'], self::SCALE));
+                $result=\Trademinator\Client\M3\Profit::calculator()->consume(
+                    \Trademinator\Client\M3\Profit::inventory([$lots[$key]],$market['account_id'],$market['base_currency'],$market['quote_currency'])
+                    +['base_debit'=>$quantity]);
+                $lots[$key]['quantity']=$result['remaining_lots'][0]['remaining_quantity']??'0';
+                $lots[$key]['cost_amount']=$result['remaining_lots'][0]['remaining_cost']??($lots[$key]['acquisition_cost']===null?null:'0');
+                $consumed[$key]=self::trimDecimal(bcadd($consumed[$key]??'0',$quantity,self::SCALE));
             };
             foreach ($this->rows('SELECT * FROM buys_vs_sells WHERE inventory_market_id=?', [$marketId]) as $allocation) {
                 $key = $allocation['buy_order_id'] !== null ? 'order:' . $allocation['buy_order_id'] : ($allocation['buy_operation_id'] !== null ? 'operation:' . $allocation['buy_operation_id'] : 'baseline:' . $allocation['baseline_lot_id']);
@@ -472,8 +486,37 @@ final class Ledger
                 }
             }
         }
+        // Rebuilt M3 receipts allocate every observed debit at its actual event boundary.
+        // Category/grouped quantity reads above still validate the legacy allocation ledger.
+        if ($includeConsumptions) {
+            $matched=[];$stale=[];
+            foreach (['orders','operations'] as $table) {
+                foreach ($this->rows('SELECT metadata_json FROM '.$table.' WHERE account_id=?',[$market['account_id']]) as $row) {
+                    foreach (self::decode($row['metadata_json'])['m3']['profit_accounting']??[] as $receipt) {
+                        $inputs=array_column($receipt['inputs']['lots'],null,'lot_id');
+                        foreach ($receipt['matches'] as $match) {
+                            $key=$match['lot_id'];if (!isset($initial[$key])) { continue; }
+                            foreach (['acquisition_quantity','acquisition_cost','lifo_key','basis_id'] as $field) {
+                                if (($inputs[$key][$field]??null)!==$initial[$key][$field]) { $stale[$key]=true; }
+                            }
+                            $matched[$key] ??= ['quantity'=>'0','cost'=>'0'];
+                            $matched[$key]['quantity']=self::trimDecimal(bcadd($matched[$key]['quantity'],$match['quantity'],self::SCALE));
+                            $matched[$key]['cost']=$matched[$key]['cost']===null || $match['cost']===null?null
+                                :self::trimDecimal(bcadd($matched[$key]['cost'],$match['cost'],self::SCALE));
+                        }
+                    }
+                }
+            }
+            foreach ($matched as $key=>$match) {
+                // During ingestion an old receipt can precede the next rebuild. It is
+                // never authoritative for a changed quantity allocation.
+                if (isset($stale[$key]) || $match['quantity']!==($consumed[$key]??'0')) { continue; }
+                $lots[$key]['cost_amount']=$initial[$key]['cost_amount']===null || $match['cost']===null?null
+                    :self::trimDecimal(bcsub($initial[$key]['cost_amount'],$match['cost'],self::SCALE));
+            }
+        }
         $lots = array_values(array_filter($lots, static fn ($lot) => bccomp($lot['quantity'], '0', self::SCALE) > 0));
-        usort($lots, static fn ($a, $b) => [$a['acquired_at'], $a['source_key']] <=> [$b['acquired_at'], $b['source_key']]);
+        usort($lots, static fn ($a,$b)=>-\Trademinator\Client\M3\Profit::newest($a,$b));
         return $lots;
     }
 
@@ -493,7 +536,7 @@ final class Ledger
         $market = $this->market($marketId);
         $lots = $this->marketLots($marketId);
         $holdings = '0'; $known = true;
-        foreach ($lots as $lot) { $holdings = bcadd($holdings, $lot['quantity'], self::SCALE); $known = $known && $lot['unit_cost'] !== null; }
+        foreach ($lots as $lot) { $holdings = bcadd($holdings, $lot['quantity'], self::SCALE); $known = $known && $lot['acquisition_cost'] !== null; }
         $unmatched = '0';
         foreach ($this->rows('SELECT * FROM orders WHERE market_id=? AND side=\'SELL\'', [$marketId]) as $sell) {
             $remaining = bcadd($sell['filled_quantity'], \Trademinator\Client\M3\Lots::fee($sell, $market['base_currency']), self::SCALE);

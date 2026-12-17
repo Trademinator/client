@@ -4,6 +4,7 @@ namespace Trademinator\Client\M5;
 
 use Closure;
 use RuntimeException;
+use Trademinator\Client\M3\Profit;
 use Trademinator\Client\M1\Database;
 use Trademinator\Client\M2\{Intelligence,ServerApi};
 use Trademinator\Client\M3\Numbers;
@@ -173,7 +174,7 @@ final class StrategyProvider
         $validUntil=min($cycle['expires_at_ms'],$observed+$this->policy['stale_ms'],
             $started+$this->policy['stale_ms'],$lastClosed+2*$this->periodMs);
         if ($now>=$validUntil) { throw new RuntimeException('Strategy evidence expired during capture.'); }
-        $inputs=['strategy_version'=>Strategy::VERSION,'market'=>$m,'subscription'=>$this->subscription,
+        $inputs=['profit'=>Profit::identity(),'strategy_version'=>Strategy::VERSION,'market'=>$m,'subscription'=>$this->subscription,
             'period'=>$this->period,'signal'=>$signal,'rules'=>$rules,'balances'=>$balances,'evidence'=>$evidence,'context'=>$context];
         $digest=$inputs;unset($digest['subscription'],$digest['period']);
         $this->captured=['inputs'=>$inputs,'ledger'=>$local,'valid_until_ms'=>$validUntil,
@@ -212,7 +213,7 @@ final class StrategyProvider
     public function report():array
     {
         if ($this->captured===null) { throw new RuntimeException('Strategy has no captured decision.'); }
-        return ['strategy_version'=>Strategy::VERSION,'input_sha256'=>$this->captured['input_sha256'],
+        return ['profit'=>Profit::identity(),'strategy_version'=>Strategy::VERSION,'input_sha256'=>$this->captured['input_sha256'],
             'scope'=>'decision_planning','expires_at_ms'=>$this->captured['valid_until_ms'],
             'legacy_paper_engine'=>'m4-paper-v1','legacy_equivalence'=>false];
     }

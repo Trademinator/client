@@ -245,6 +245,7 @@ final class HardPoints
                     }
                 }
                 $baseline = $hard;
+                $baseline['profit']=Profit::identity();
                 unset($baseline['snapshot']);
                 $baseline['activation_nonce'] = $nonce;
                 $baseline['approval'] = ['explicit' => true,'token' => $c['token'],'verified_at_ms' => $c['verified_at_ms']];

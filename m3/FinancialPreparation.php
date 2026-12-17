@@ -155,6 +155,7 @@ final class FinancialPreparation
         $before=$this->revisions();
         try {
             return $this->db->transaction(function()use($id,$batch,$account,$progress,$before):array {
+                $profitUpgraded=ProfitUpgrade::apply($this->db,$this->dataDir,$this->settings);
                 $this->stage($id,'reconcile_account',$progress);
                 $result=$this->reconciler->apply($id,$batch,$account);
                 $appliedRevision=$this->db->revision($id);
@@ -187,7 +188,7 @@ final class FinancialPreparation
                 foreach ($this->revisions() as $other=>$revision) {
                     if (($before[$other]??null)!==$revision) { $affected[]=$other; }
                 }
-                return $result+['transfer_links'=>$links,'transfer_candidates'=>$candidates,
+                return $result+['profit'=>Profit::identity(),'profit_baseline_upgraded'=>$profitUpgraded,'transfer_links'=>$links,'transfer_candidates'=>$candidates,
                     'transfer_blocks'=>$blocks,'transfer_blocked_accounts'=>array_keys($blockedAccounts),
                     'affected_accounts'=>$affected,'prepared_revision'=>$final['revision']];
             });

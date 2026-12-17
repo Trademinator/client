@@ -161,7 +161,7 @@ try {
     $context=parityContext();$signal=paritySignal();$evidence=parityEvidence();
     $buy=parityFixture($directory,parityWallet(),parityRules());
     $paper=parityPaper($buy,$signal,$evidence,$context);
-    parityCheck($paper['version']==='m5-paper-decisions-v1'&&$paper['strategy_version']==='m5-strategy-v1'
+    parityCheck($paper['version']==='m5-paper-decisions-v2'&&$paper['strategy_version']==='m5-strategy-v1'
         &&$paper['scope']==='decision_planning','paper decisions carry their separate strategy and decision contract versions');
     parityCheck($paper['legacy_engine_version']==='m4-paper-v1'&&!$paper['legacy_equivalence']
         &&count($paper['legacy_differences'])===2,'report identifies both deliberate differences from frozen M4');
@@ -186,6 +186,13 @@ try {
         $provider($buy['market'],$signal,$buy['venue']->marketRules,$buy['venue']->wallet,
             array_intersect_key($context,array_flip(['slot_ms','next_evaluation_ms','expires_at_ms'])));
         $capture=$provider->snapshot();
+        foreach (['algorithm','revision','missing'] as $variant) {
+            $oldProfit=$capture;
+            if ($variant==='missing') { unset($oldProfit['profit']); }
+            elseif ($variant==='algorithm') { $oldProfit['profit']['algorithm']='m4-paper-v1'; }
+            else { $oldProfit['profit']['package']['reference']=str_repeat('0',40); }
+            parityRefuses(fn()=>$planner->replay($oldProfit),'rejects incompatible profit capture: '.$variant);
+        }
         parityRefuses(fn()=>(new PaperDecision($buy['accounting']))->replay($capture),
             'replay cannot substitute current accounting for the captured strategy ledger');
         $unscoped=new class implements AccountingPort {
@@ -215,7 +222,7 @@ try {
         parityRefuses(fn()=>$planner->replay($incomplete),'a decision capture requires the complete wallet evidence');
         foreach (['quote_markets'=>1,'campaign'=>['side'=>'buy','quantity'=>'2','value'=>'196'],'local_fingerprint'=>str_repeat('0',64)] as $field=>$value) {
             $mismatch=$capture;$mismatch['evidence'][$field]=$value;
-            $hashInput=array_intersect_key($mismatch,array_flip(['strategy_version','market','signal','rules','balances','evidence','context']));
+            $hashInput=array_intersect_key($mismatch,array_flip(['profit','strategy_version','market','signal','rules','balances','evidence','context']));
             $mismatch['input_sha256']=PaperConfig::fingerprint($hashInput);
             parityRefuses(fn()=>$planner->replay($mismatch),'a matching digest cannot replace local '.$field.' provenance');
         }

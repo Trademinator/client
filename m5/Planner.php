@@ -3,6 +3,7 @@ declare(strict_types=1);
 namespace Trademinator\Client\M5;
 
 use RuntimeException;
+use Trademinator\Client\M3\Profit;
 use Trademinator\Client\M4\Decimal as D;
 
 /** Sizes a candidate within exchange, funding, risk and liquidity constraints. */
@@ -21,6 +22,7 @@ final class Planner
         $available=D::value($free[$currency]??'0');
         $maximum=D::div($available,$unit);
         $minimum=Rules::minimum($r,$price,$side);
+        $profitCapacity=null;
         if ($side==='buy') {
             $risk=D::value($candidate['risk_factor']??null,true);
             $count=$candidate['quote_markets']??null;
@@ -30,7 +32,11 @@ final class Planner
             $maximum=D::min($maximum,$liquidity,D::div(D::mul(D::div($available,(string)$count),$risk),$unit));
         } else {
             $minimumProfit=D::value($candidate['minimum_profit']??null);
-            $maximum=D::min($maximum,$accounting->sellCapacity($m,$price,$r,$minimumProfit,$reservedBase));
+            if ($accounting instanceof ProfitAccountingPort) {
+                $profitCapacity=$accounting->sellDecision($m,$price,$r,$minimumProfit,$reservedBase);
+                $capacity=$profitCapacity['sell_quantity'];
+            } else { $capacity=$accounting->sellCapacity($m,$price,$r,$minimumProfit,$reservedBase); }
+            $maximum=D::min($maximum,$capacity);
         }
         if (isset($r['maximum_amount'])) { $maximum=D::min($maximum,$r['maximum_amount']); }
         if (isset($r['maximum_cost'])) { $maximum=D::min($maximum,D::div($r['maximum_cost'],$price)); }
@@ -40,9 +46,16 @@ final class Planner
         $reserve=bcmul($quantity,$unit,48);
         $rounded=bcadd($reserve,'0',24);
         if (bccomp($reserve,$rounded,48)>0) { $rounded=bcadd($rounded,'0.000000000000000000000001',24); }
+        $profitReservation=null;
+        if ($side==='sell') {
+            $profitReservation=Profit::calculator()->reservation(['sold_base'=>$quantity,'fee_rate'=>Rules::sizingFee($r),
+                'fee_mode'=>$r['fee_asset']==='either'?'either':Rules::feeAsset($r,'sell')]);
+            $rounded=$profitReservation['base_debit'];
+        }
         if (D::cmp($rounded,$available)>0) { return null; }
         return ['role'=>$role,'side'=>$side,'price'=>$price,'quantity'=>$quantity,
             'time_in_force'=>$side==='buy'&&($r['buy_gtd']??false)===true?'GTD':'GTC',
-            'expires_at_ms'=>$expires,'reserve_currency'=>$currency,'reserve_amount'=>$rounded];
+            'expires_at_ms'=>$expires,'reserve_currency'=>$currency,'reserve_amount'=>$rounded,
+            'profit'=>Profit::identity(),'profit_capacity'=>$profitCapacity,'profit_reservation'=>$profitReservation];
     }
 }

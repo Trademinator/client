@@ -87,8 +87,10 @@ try {
     check($ledger->marketState($mxn['id'])['holdings'] === '59'
         && $ledger->marketState($doge['id'])['holdings'] === '4.25', 'quote fees and third-currency fees consume the correct inventory');
     $btcLot = $ledger->marketLots($btcMxn['id'])[0];
-    check($btcLot['origin']['quote_currency'] === 'MXN' && $btcLot['acquisition_cost'] === '41'
-        && $btcLot['acquisition_quantity'] === '1.9', 'surviving BUY lot retains its original quote cost and net acquisition');
+    check($btcLot['origin']['quote_currency'] === 'MXN' && $btcLot['acquisition_cost'] === null
+        && $btcLot['profit_acquisition']['inputs']['gross_quote_cost'] === '40'
+        && $btcLot['profit_acquisition']['inputs']['quote_fee'] === '1'
+        && $btcLot['acquisition_quantity'] === '1.9', 'surviving BUY retains exact known costs but unvalued third-currency fee leaves total basis unknown');
     $sell = orderRow($accounting,$account,'sell');
     $allocations = $accounting->rows('SELECT * FROM buys_vs_sells WHERE sell_order_id=? ORDER BY quantity',[$sell['id']]);
     $allocated = [];

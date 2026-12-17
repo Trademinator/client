@@ -6,6 +6,11 @@ password with `php bin/client.php web-setup --config=config.local.json` and find
 its local URL with `php bin/client.php instances`. Web access does not authorize
 orders. Existing paper and exchange settings remain in effect.
 
+P5 connects active M3/M5 accounting to the locked `trademinator/profit` package.
+Exact acquisition ratios survive linked transfers and compacted checkpoints;
+new calculations identify their algorithm and package commit. See
+[Client profit integration](docs/PROFIT-P5.md) for upgrade behavior and validation.
+
 ## Earlier milestones
 
 M3 adds read-only CCXT exchange connectivity, account reconciliation, manual

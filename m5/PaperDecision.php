@@ -3,6 +3,7 @@ declare(strict_types=1);
 namespace Trademinator\Client\M5;
 
 use RuntimeException;
+use Trademinator\Client\M3\Profit;
 use Trademinator\Client\M4\Decimal as D;
 
 /**
@@ -11,7 +12,7 @@ use Trademinator\Client\M4\Decimal as D;
  */
 final class PaperDecision
 {
-    public const VERSION='m5-paper-decisions-v1';
+    public const VERSION='m5-paper-decisions-v2';
     public const LEGACY_ENGINE_VERSION='m4-paper-v1';
 
     public function __construct(private readonly AccountingPort $accounting,private readonly ?StrategyLedger $ledger=null) {}
@@ -24,12 +25,13 @@ final class PaperDecision
     public function replay(array $capture):array
     {
         $this->assertLedgerScope();
+        Profit::assertIdentity($capture['profit']??null);
         if (($capture['strategy_version']??null)!==Strategy::VERSION
             || !is_string($capture['input_sha256']??null)
             || !preg_match('/^[a-f0-9]{64}$/D',$capture['input_sha256'])) {
             throw new RuntimeException('Unsupported or incomplete strategy decision capture.');
         }
-        $input=['strategy_version'=>Strategy::VERSION];
+        $input=['profit'=>Profit::identity(),'strategy_version'=>Strategy::VERSION];
         foreach (['market','signal','rules','balances','evidence','context'] as $field) {
             if (!is_array($capture[$field]??null)) { throw new RuntimeException('Strategy decision capture is incomplete.'); }
             $input[$field]=$capture[$field];
@@ -94,9 +96,9 @@ final class PaperDecision
             $mainPrice??=$order['price'];
         }
         $this->accounting->assertCurrent($m);
-        $input=['strategy_version'=>Strategy::VERSION,'market'=>$m,
+        $input=['profit'=>Profit::identity(),'strategy_version'=>Strategy::VERSION,'market'=>$m,
             'signal'=>$signal,'rules'=>$rules,'balances'=>$balances,'evidence'=>$evidence,'context'=>$context];
-        return ['version'=>self::VERSION,'strategy_version'=>Strategy::VERSION,'scope'=>'decision_planning',
+        return ['version'=>self::VERSION,'profit'=>Profit::identity(),'strategy_version'=>Strategy::VERSION,'scope'=>'decision_planning',
             'input_sha256'=>self::digest($input),
             'market'=>$m,'slot_ms'=>$context['slot_ms']??null,'next_evaluation_ms'=>$expires,
             'status'=>$side==='hold'?'hold':($orders===[]?'no_order':'decision_planned'),'orders'=>$orders,
