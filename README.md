@@ -17,6 +17,31 @@ remain Client policy. With P4/P5/P6 applied, run the package's
 `composer test:integrations -- /path/to/client /path/to/server` to compare actual
 Client ledger/Planner results with Server replay. Frozen M4 results are retained.
 
+<!-- trademinator:exchange-support:start -->
+## Exchange support
+
+The [spot order adapter](m5/CcxtExchange.php) accepts **five exchanges**. A listing does not enable live orders. Each account and market still needs [qualification and authorization](docs/M5.2.md). For public candle data, see [Server exchange support](https://github.com/Trademinator/server#exchange-support).
+
+_Reviewed 2026-12-17 · CCXT 4.5.57_
+
+| Exchange | CCXT ID | Developer paper trading | Live execution status |
+| --- | --- | --- | --- |
+| Binance | `binance` | Unconfirmed | ⚪ Untested |
+| Bitso | `bitso` | 📝 In testing | ⚪ Untested |
+| Crypto.com | `cryptocom` | 📝 In testing | ⚪ Untested |
+| Kraken | `kraken` | Unconfirmed | ⚪ Untested |
+| NDAX | `ndax` | 📝 In testing | ⚪ Untested |
+
+**Testing status**
+
+| Tag | Evidence |
+| --- | --- |
+| 🟢 Fully tested | Trademinator developers trade live on this exchange using Trademinator. |
+| 🔵 Community tested | A community member reports live trading with Trademinator on this exchange. |
+| 🟡 Technically tested | All Client execution checks passed for this exchange. No live trading report is on record. |
+| ⚪ Untested | The evidence is incomplete. Paper runs, mock orders and read-only account checks alone are insufficient. |
+<!-- trademinator:exchange-support:end -->
+
 ## Earlier milestones
 
 M3 adds read-only CCXT exchange connectivity, account reconciliation, manual
