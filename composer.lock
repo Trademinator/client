@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "c4c4ab25e2c1e677173bb5a90b281faa",
+    "content-hash": "2e9d4eb5c75d126da1d5b2ff832253d0",
     "packages": [
         {
             "name": "ccxt/ccxt",
@@ -2462,23 +2462,22 @@
         },
         {
             "name": "trademinator/profit",
-            "version": "dev-main",
+            "version": "v1.0.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/Trademinator/profit.git",
-                "reference": "9ab396a4565a4591235f4bfb3b45f65ea55ae54a"
+                "reference": "a5b82f888776ec1cd61ffafd55b3946b7aef90a6"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/Trademinator/profit/zipball/9ab396a4565a4591235f4bfb3b45f65ea55ae54a",
-                "reference": "9ab396a4565a4591235f4bfb3b45f65ea55ae54a",
+                "url": "https://api.github.com/repos/Trademinator/profit/zipball/a5b82f888776ec1cd61ffafd55b3946b7aef90a6",
+                "reference": "a5b82f888776ec1cd61ffafd55b3946b7aef90a6",
                 "shasum": ""
             },
             "require": {
                 "ext-bcmath": "*",
                 "php": "^8.3"
             },
-            "default-branch": true,
             "type": "library",
             "autoload": {
                 "psr-4": {
@@ -2495,6 +2494,9 @@
                 ],
                 "test:historical-sources": [
                     "@php tools/compare-historical.php"
+                ],
+                "test:integrations": [
+                    "@php tools/compare-integrations.php"
                 ]
             },
             "license": [
@@ -2502,18 +2504,16 @@
             ],
             "description": "Pure strict LIFO inventory, cost-basis and profit calculations for Trademinator.",
             "support": {
-                "source": "https://github.com/Trademinator/profit/tree/main",
+                "source": "https://github.com/Trademinator/profit/tree/v1.0.0",
                 "issues": "https://github.com/Trademinator/profit/issues"
             },
-            "time": "2026-12-16T23:16:41+00:00"
+            "time": "2026-12-17T02:49:56+00:00"
         }
     ],
     "packages-dev": [],
     "aliases": [],
     "minimum-stability": "stable",
-    "stability-flags": {
-        "trademinator/profit": 20
-    },
+    "stability-flags": {},
     "prefer-stable": true,
     "prefer-lowest": false,
     "platform": {

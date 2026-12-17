@@ -920,6 +920,8 @@ try {
     }
     echo json_encode(['milestone'=>'M5.2','status'=>'passed','checks'=>$checks,'network_requests'=>0,'exchange_orders_submitted'=>0,'exchange_orders_cancelled'=>0],JSON_THROW_ON_ERROR).PHP_EOL;
 } finally {
-    unset($nested,$partialBridge,$bridge,$math,$db,$ledger,$journal,$reopened,$restored,$service,$off,$notQualified,$blockedExec,$blockedJournal);
+        // Release every commercial journal owner before removing SQLite files on Windows.
+    unset($commercialExecution,$expiring,$commercialJournal);
+unset($nested,$partialBridge,$bridge,$math,$db,$ledger,$journal,$reopened,$restored,$service,$off,$notQualified,$blockedExec,$blockedJournal);
     gc_collect_cycles();Backup::removeTree($root);
 }
