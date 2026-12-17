@@ -11,6 +11,12 @@ Exact acquisition ratios survive linked transfers and compacted checkpoints;
 new calculations identify their algorithm and package commit. See
 [Client profit integration](docs/PROFIT-P5.md) for upgrade behavior and validation.
 
+P6 also delegates fee aliases and SELL reservations to that package and uses its
+quote-leg acquisition quantity. BUY budgeting, exchange limits and authorization
+remain Client policy. With P4/P5/P6 applied, run the package's
+`composer test:integrations -- /path/to/client /path/to/server` to compare actual
+Client ledger/Planner results with Server replay. Frozen M4 results are retained.
+
 ## Earlier milestones
 
 M3 adds read-only CCXT exchange connectivity, account reconciliation, manual

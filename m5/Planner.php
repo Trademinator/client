@@ -42,15 +42,16 @@ final class Planner
         if (isset($r['maximum_cost'])) { $maximum=D::min($maximum,D::div($r['maximum_cost'],$price)); }
         $quantity=D::step($maximum,$r['amount_step']);
         if (D::cmp($quantity,$minimum)<0 || !Rules::valid($r,$side,$price,$quantity)) { return null; }
-        // Round the funding requirement UP at the financial precision boundary.
-        $reserve=bcmul($quantity,$unit,48);
-        $rounded=bcadd($reserve,'0',24);
-        if (bccomp($reserve,$rounded,48)>0) { $rounded=bcadd($rounded,'0.000000000000000000000001',24); }
         $profitReservation=null;
         if ($side==='sell') {
             $profitReservation=Profit::calculator()->reservation(['sold_base'=>$quantity,'fee_rate'=>Rules::sizingFee($r),
                 'fee_mode'=>$r['fee_asset']==='either'?'either':Rules::feeAsset($r,'sell')]);
             $rounded=$profitReservation['base_debit'];
+        } else {
+            // BUY budgeting remains the caller's policy. SELL reservation is shared.
+            $reserve=bcmul($quantity,$unit,48);
+            $rounded=bcadd($reserve,'0',24);
+            if (bccomp($reserve,$rounded,48)>0) { $rounded=bcadd($rounded,'0.000000000000000000000001',24); }
         }
         if (D::cmp($rounded,$available)>0) { return null; }
         return ['role'=>$role,'side'=>$side,'price'=>$price,'quantity'=>$quantity,

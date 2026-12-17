@@ -68,6 +68,8 @@ final class Lots
                 $normalized=Profit::calculator()->acquisition(['gross_base'=>$part['amount'],'gross_quote_cost'=>$part['cost'],
                     'base_fee'=>$baseFee,'quote_fee'=>$quoteFee,'other_fee_quote_cost'=>$otherFee]);
                 $quantity = $normalized['acquisition_quantity'];
+                // Display the evidenced fill price; unknown third-asset fees still
+                // leave the authoritative acquisition basis null in the receipt.
                 $cost = Numbers::add($part['cost'], $quoteFee);
                 if (bccomp($quantity, '0', 24) === 0) {
                     continue;
@@ -110,19 +112,19 @@ final class Lots
             'amount' => $order['filled_quantity'], 'cost' => $order['cost_amount'], 'fees' => self::fees($order)]];
         $lots = [];
         foreach ($fills as $fill) {
-            $quantity = $fill['cost'];
             $spent = $fill['amount'];
             $baseFee='0';$quoteFee='0';$otherFee='0';
             foreach ($fill['fees'] as $fee) {
-                if ($fee['currency'] === $sourceMarket['quote_currency']) { $quantity = Numbers::sub($quantity, $fee['cost']);$baseFee=Numbers::add($baseFee,$fee['cost']); }
+                if ($fee['currency'] === $sourceMarket['quote_currency']) { $baseFee=Numbers::add($baseFee,$fee['cost']); }
                 if ($fee['currency'] === $sourceMarket['base_currency']) { $spent = Numbers::add($spent, $fee['cost']);$quoteFee=Numbers::add($quoteFee,$fee['cost']); }
                 if (!in_array($fee['currency'],[$sourceMarket['base_currency'],$sourceMarket['quote_currency']],true) && bccomp($fee['cost'],'0',24)>0) { $otherFee=null; }
             }
-            if (bccomp($quantity, '0', 24) === 0) { continue; }
             // The fill directly prices the quote in the sold base only. Never
             // reuse that price as a cost in an unrelated valuation currency.
             $normalized=Profit::calculator()->acquisition(['gross_base'=>$fill['cost'],'gross_quote_cost'=>$fill['amount'],
                 'base_fee'=>$baseFee,'quote_fee'=>$quoteFee,'other_fee_quote_cost'=>$otherFee]);
+            if (!$normalized['creates_lot']) { continue; }
+            $quantity = $normalized['acquisition_quantity'];
             $cost = $inventoryMarket['quote_currency'] === $sourceMarket['base_currency'] ? $normalized['acquisition_cost'] : null;
             $id = 'quote:'.$fill['id'];
             $at = Numbers::iso($fill['timestamp']);
