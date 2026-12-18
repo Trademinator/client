@@ -13,7 +13,7 @@
         "ext-mbstring": "*",
         "ext-openssl": "*",
         "ext-pdo_sqlite": "*",
-        "ccxt/ccxt": "^4.5",
+        "ccxt/ccxt": "dev-trademinator-4.5.98-composer as 4.5.98",
         "guzzlehttp/psr7": "^2.7",
         "ratchet/rfc6455": "^0.4.1",
         "react/async": "^4.3",
@@ -230,6 +230,11 @@
     "minimum-stability": "stable",
     "prefer-stable": true,
     "repositories": [
+        {
+            "name": "ccxt-trademinator",
+            "type": "vcs",
+            "url": "https://github.com/daniel-lucio/ccxt.git"
+        },
         {
             "type": "vcs",
             "url": "https://github.com/Trademinator/profit.git"

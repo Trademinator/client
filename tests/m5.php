@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 require_once dirname(__DIR__).'/vendor/autoload.php';
 require_once dirname(__DIR__).'/m1/bootstrap.php';
+require_once __DIR__.'/fixtures/ccxt-offline-transport.php';
 
 use Trademinator\Client\M1\{Database,Ledger,Backup};
 use Trademinator\Client\M3\{Accounting,Reconciler};
@@ -420,6 +421,7 @@ try {
         ok($sync->fetch_accounts()[0]['id']==='449'&&$sync->reads===1,
             'real synchronous CCXT account discovery signs API-key GET without password');
         $async=new class($credentialOptions+['enableRateLimit'=>false]) extends \ccxt\async\ndax {
+            use CcxtOfflineTransport;
             public int $reads=0;
             public function fetch($url,$method='GET',$headers=null,$body=null) {
                 if ($method!=='GET' || !str_ends_with(parse_url($url,PHP_URL_PATH),'/GetUserAccounts') || $body!==null) {

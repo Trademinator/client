@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 require_once dirname(__DIR__).'/vendor/autoload.php';
 require_once dirname(__DIR__).'/m1/bootstrap.php';
+require_once __DIR__.'/fixtures/ccxt-offline-transport.php';
 
 use React\Promise\PromiseInterface;
 use Trademinator\Client\M1\{Database,Ledger};
@@ -38,6 +39,7 @@ function rawOrder(string $side,string $amount,string $filled,string $price,strin
 
 final class KrakenFixture extends KrakenReadClient
 {
+    use CcxtOfflineTransport;
     public array $calls=[],$tradePages=[],$ledgerPages=[],$fixtureOrders=[],$fixtureOpen=[],$fixtureDeposits=[],$fixtureWithdrawals=[];
     public array $fixtureWallet=['total'=>['USD'=>'96.96','XRP'=>'1.98'],'free'=>['USD'=>'96.96','XRP'=>'1.98'],'used'=>['USD'=>'0','XRP'=>'0']];
     public function __construct() {
@@ -81,8 +83,7 @@ final class KrakenFixture extends KrakenReadClient
             'QueryOrders'=>array_intersect_key($this->fixtureOrders,array_flip(explode(',',(string)($params['txid']??'')))),
             default=>throw new RuntimeException('Unexpected Kraken fixture request.'),
         };
-        // Match CCXT's actual decoding boundary, including quoteJsonNumbers
-        // under strval. Returning the fixture array directly hid numeric types.
+        // Exercise CCXT's actual JSON decoding boundary so numeric types are tested.
         return resolve($this->parse_json(json_encode(['error'=>[],'result'=>$result],JSON_THROW_ON_ERROR)));
     }
     public function fetch_balance($params=[]):PromiseInterface { return resolve($this->fixtureWallet); }
@@ -101,7 +102,7 @@ function snapshot(KrakenFixture $client,int $pages=20,int $since=0,int $original
 }
 $client=new KrakenFixture();
 $decoded=$client->parse_json('{"error":[],"result":{"trades":{},"count":0}}');
-check($decoded['result']['count']==='0','real CCXT strval JSON decoder quotes numeric Kraken count');
+check($decoded['result']['count']===0,'CCXT retains the numeric Kraken count as an exact integer');
 $batch=snapshot($client,20,3500000,0);
 check($batch['complete']&&$batch['kraken_trade_ledger_verified']===true&&$batch['kraken_transfer_history_verified']===true
     &&count($batch['trades'])===3&&count($batch['orders'])===2,

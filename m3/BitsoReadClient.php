@@ -15,7 +15,7 @@ class BitsoReadClient extends \ccxt\async\bitso
 {
     private ?\WeakMap $withdrawalFailures = null;
 
-    public function describe(): mixed
+    public function describe(): array
     {
         return $this->deep_extend(parent::describe(), ['has' => ['fetchWithdrawals' => true]]);
     }

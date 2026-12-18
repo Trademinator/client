@@ -22,7 +22,7 @@ Client ledger/Planner results with Server replay. Frozen M4 results are retained
 
 The [spot order adapter](m5/CcxtExchange.php) accepts **five exchanges**. A listing does not enable live orders. Each account and market still needs [qualification and authorization](docs/M5.2.md). For public candle data, see [Server exchange support](https://github.com/Trademinator/server#exchange-support).
 
-_Reviewed 2026-12-17 · CCXT 4.5.57_
+_CCXT 4.5.98 fork · Adapter compatibility checked offline on 2026-12-18 · Paper and live status as of 2026-12-17_
 
 | Exchange | CCXT ID | Developer paper trading | Live execution status |
 | --- | --- | --- | --- |

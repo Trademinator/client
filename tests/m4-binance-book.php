@@ -79,17 +79,16 @@ check($book['nonce']===8 && count($book['asks']->index)===6 && count($book['bids
     'Inherited update dispatches through the compatible reset for a newer snapshot');
 
 $snapshot=snapshot(3);$view=new BinanceOrderBook([],3);
-$view['asks']->n=2;$view['bids']->n=2;$view->reset($snapshot);
+$view->reset($snapshot);
 foreach(['asks','bids'] as $side) {
-    check(count($view[$side])===2 && count($view[$side]->jsonSerialize())===2
+    check(count($view[$side])===5 && $view[$side]->jsonSerialize()===$snapshot[$side]
         && count($view[$side]->getArrayCopy())===5 && count($view[$side]->index)===5,
-        'An n-limited '.$side.' view keeps the complete underlying price index after reset');
-    $view[$side]->n=PHP_INT_MAX;
+        'Before depth limiting, serialized '.$side.' rows match the complete price index after reset');
 }
 $view->limit();applyDeltas($view,$snapshot,3);
 check($view['asks']->getArrayCopy()===expectedAfterDeltas($snapshot,'asks',3)
     && $view['bids']->getArrayCopy()===expectedAfterDeltas($snapshot,'bids',3),
-    'Restoring the full view preserves correct depth limiting and subsequent deltas');
+    'The full snapshot preserves correct depth limiting and subsequent deltas');
 
 // Neither the factory nor the private container normalizer needs an exchange connection.
 $exchange=(new ReflectionClass(BinancePro::class))->newInstanceWithoutConstructor();

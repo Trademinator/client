@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 require_once dirname(__DIR__).'/vendor/autoload.php';
 require_once dirname(__DIR__).'/m1/bootstrap.php';
+require_once __DIR__.'/fixtures/ccxt-offline-transport.php';
 
 use Trademinator\Client\M3\{CryptocomHistory,CryptocomReadClient,HistoryCoverageError,Normalize};
 use function React\Async\await;
@@ -368,6 +369,7 @@ foreach ([[$base - 1, $base + 10], [$base, $base + 11], [$base + 1, $base + 10],
 // only fetch(). No fixture can fall through to a real HTTP request.
 final class CryptocomFixture extends CryptocomReadClient
 {
+    use CcxtOfflineTransport;
     public array $calls = [];
     public array $results = [];
     public array $envelopes = [];
@@ -463,8 +465,8 @@ function cryptoTransportPage(CryptocomFixture $client, string $kind, int $at = 1
 
 $client = new CryptocomFixture();
 $decoded = $client->parse_json('{"code":0,"create_time":1740000000000,"create_time_ns":1740000000000000123}');
-check($decoded['code'] === '0' && $decoded['create_time'] === '1740000000000'
-    && $decoded['create_time_ns'] === '1740000000000000123',
+check($decoded['code'] === 0 && $decoded['create_time'] === 1740000000000
+    && $decoded['create_time_ns'] === 1740000000000000123,
     'real CCXT strval JSON decoding retains integer timestamps and nanoseconds exactly');
 $raw = cryptoRawTrade('6142909898247428343');
 $raw['trade_id'] = 6142909898247428343;

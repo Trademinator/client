@@ -65,10 +65,10 @@ class BitsoHistoryProbe extends BitsoReadClient
     }
 
     /** All credentials, HTTP, throttling and error handling remain in CCXT. */
-    public function sign($path, $api = 'public', $method = 'GET', $params = [], $headers = null, $body = null)
+    public function sign(string $path, array $api = ['public'], string $method = 'GET', $params = [], $headers = null, $body = null): array
     {
         if ($method !== 'GET' || $body !== null) { throw new RuntimeException('History probe permits GET requests only.'); }
-        if ($api !== 'diagnostic_rfq') { return parent::sign($path, $api, $method, $params, $headers, $body); }
+        if ($api !== ['diagnostic_rfq']) { return parent::sign($path, $api, $method, $params); }
         // This documented read endpoint uses a different host/path from v3.
         // Never prepend /api/v3, or reuse a signature for another request path.
         // https://docs.bitso.com/bitso-api/docs/get-rfq-conversion-history
@@ -136,7 +136,7 @@ class BitsoHistoryProbe extends BitsoReadClient
         $cursor = null; $cursors = []; $seen = []; $oldest = PHP_INT_MAX;
         for ($page = 1; $page <= $maxPages; ++$page) {
             if ($progress !== null) { $progress($source, $page, $summary['records_scanned']); }
-            $response = await($this->request($definition['path'], $rfq ? 'diagnostic_rfq' : 'private', 'GET', $params));
+            $response = await($this->request($definition['path'], [$rfq ? 'diagnostic_rfq' : 'private'], 'GET', $params));
             ++$summary['pages_read'];
             $rows = is_array($response) ? ($response[$rfq ? 'conversions' : 'payload'] ?? null) : null;
             if ((!$rfq && ($response['success'] ?? null) !== true) || !is_array($rows) || !array_is_list($rows) || count($rows) > $limit) {

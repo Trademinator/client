@@ -11,7 +11,7 @@ use RuntimeException;
  */
 trait NdaxBookSnapshot
 {
-    public function parse_order_book($orderbook,$symbol,$timestamp=null,$bidsKey='bids',$asksKey='asks',int|string $priceKey=6,int|string $amountKey=8,int|string $countOrIdKey=2): array
+    public function parse_order_book($orderbook,$symbol,$timestamp=null,$bidsKey='bids',$asksKey='asks',mixed $priceKey=6,mixed $amountKey=8,mixed $countOrIdKey=2): array
     {
         $book=parent::parse_order_book($orderbook,$symbol,$timestamp,$bidsKey,$asksKey,$priceKey,$amountKey,$countOrIdKey);
         // Replace, rather than append to, the parent sides so an upstream fix
