@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 require_once dirname(__DIR__).'/vendor/autoload.php';
 require_once dirname(__DIR__).'/m1/bootstrap.php';
+require_once __DIR__.'/fixtures/ccxt-offline-transport.php';
 
 use React\Promise\PromiseInterface;
 use Trademinator\Client\M1\{Backup,Database,Ledger};
@@ -26,6 +27,7 @@ function refuses(callable $call, string $message, ?string $expected = null): Thr
 
 final class CryptoSnapshotFixture extends CryptocomReadClient
 {
+    use CcxtOfflineTransport;
     public array $calls = [], $fixtureTrades = [], $fixtureJournal = [], $fixtureDeposits = [], $fixtureWithdrawals = [], $fixtureOrders = [], $fixtureOpen = [];
     public array $fixtureWallet = ['total' => ['USD' => '90', 'ETH' => '0.99'],
         'free' => ['USD' => '90', 'ETH' => '0.99'], 'used' => ['USD' => '0', 'ETH' => '0']];

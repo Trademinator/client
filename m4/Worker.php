@@ -68,7 +68,11 @@ final class Worker
                         if (($sample['sequence']??null)!==$sequence) {
                             $sample=\Trademinator\Client\M6\Operations::paper($store->run($id),$id,$next,$checks);
                         }
-                        foreach ($sample['markets'] as &$market) { $market['next']=$next[$market['symbol']]??null; }
+                        foreach ($sample['markets'] as &$market) {
+                            $symbol=$market['symbol'];
+                            $market['next']=$next[$symbol]??null;
+                            $market['observation_due']=$checks[$symbol]->schedule->nextObservation();
+                        }
                         unset($market);
                         $sample['sampled']=(int)floor(microtime(true)*1000);
                         Paths::atomicStatusJson($directory.'/operations.json',$sample);

@@ -60,7 +60,7 @@ final class Operations
             $signal=$decision['intelligence']['signal']??[];
             $row=['symbol'=>$symbol,'period'=>$spec['period']??null,'period_ms'=>$spec['period_ms'],
                 'state'=>($state['paused'][$symbol]??false)?'paused':($book?'running':'waiting'),
-                'at'=>$book['time_ms']??null,'stale_after'=>$book?$book['time_ms']+$config['stale_ms']:null,'current'=>$current,'next'=>$next[$symbol]??null,
+                'at'=>$book['time_ms']??null,'current'=>$current,'next'=>$next[$symbol]??null,
                 'orders'=>[],'decision'=>self::decision($signal,$decision)];
             foreach ($orders[$symbol]??[] as $order) {
                 $order['eta']=isset($checks[$symbol])?$checks[$symbol]->estimate($order['id']):null;
@@ -96,6 +96,9 @@ final class Operations
             }
             $accounts[$id]=['mode'=>'live','id'=>$id,'exchange'=>$a['exchange'],'label'=>$a['label'],
                 'state'=>$state['state']??'offline','at'=>$state['at_ms']??null,'warning'=>$state['warning']??null,
+                'snapshot_retries'=>$state['snapshot_retries']??0,
+                'transfer_reviews'=>$state['transfer_review']['count']??0,
+                'movement_reviews'=>$state['unclassified_review']['count']??0,
                 'discrepancies'=>count($state['discrepancies']??[]),
                 'reviews'=>($state['transfer_review']['count']??0)+($state['unclassified_review']['count']??0),
                 'wallet'=>$wallet,'markets'=>[]];

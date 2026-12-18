@@ -229,13 +229,13 @@ foreach (['revision','invalidation','close'] as $mode) {
 
 final class WaitingSnapshot
 {
-    public int $calls=0;
+    public int $calls=0,$resets=0;
     public Deferred $pending;
     public bool $throwOnClose=false;
     public function __construct() { $this->pending=new Deferred(); }
     public function wsCapabilities():array { return []; }
     public function snapshot(array $context):object { ++$this->calls;return $this->pending->promise(); }
-    public function resetRest():void {}
+    public function resetRest():void { ++$this->resets; }
     public function close():void { if ($this->throwOnClose) { throw new RuntimeException('Fixture close failure'); } }
 }
 $db=new Database(':memory:');$ledger=new Ledger($db);$id=$ledger->createAccount('fixture','Runtime lease');
@@ -280,6 +280,33 @@ $lease=FinancialLease::acquire($db);$reader->pending->resolve(batch([],[],$now+1
 check(!$runtime->status()['accounts'][$id]['sync']['in_progress'] && !$ledger->accountState($id)['reconciled'],
     'shutdown releases the lease and a late snapshot cannot restore readiness');
 $lease->close();
+
+// A stale REST capture is discarded before importing any history or delivering a wallet.
+$db=new Database(':memory:');$ledger=new Ledger($db);
+$id=$ledger->createAccount('fixture','Snapshot under review');
+$other=$ledger->createAccount('fixture','Transfer dependency');
+$settings=Settings::validate(['accounts'=>[policy($id)]]);
+$reader=new WaitingSnapshot();$walletUpdates=0;
+$runtime=new Runtime($db,$settings,fn()=>$reader,onWalletReview:static function()use(&$walletUpdates){ ++$walletUpdates; });
+foreach ([$other,$id,$other] as $i=>$changed) {
+    $reader->pending=new Deferred();
+    $runtime->tick($now+100000*($i+1));
+    (new Reconciler($db))->invalidate($changed);
+    $reader->pending->resolve(batch([operation('discard','deposit','BTC','1',$time)],['BTC'=>'1'],$now+1000));
+    $state=$runtime->status()['accounts'][$id];
+    check(!$state['rest_ok'] && $state['state']==='RECONCILING' && $state['failures']===0
+        && $state['snapshot_retries']===$i+1 && $state['snapshot_changes']===[$changed=>'invalidation']
+        && $state['warning']===($i===2?'repeated_snapshot_changes':'snapshot_superseded')
+        && !$reader->resets && !$walletUpdates && !$ledger->accountState($id)['reconciled']
+        && (new Accounting($db))->rows('SELECT id FROM operations')===[],
+        'Interrupted capture '.($i+1).' preserves the guard, identifies the change and avoids a REST reset');
+}
+$reader->pending=new Deferred();$runtime->tick($now+400000);
+$reader->pending->resolve(batch([],[],$now+400000));
+$state=$runtime->status()['accounts'][$id];
+check($state['rest_ok'] && !$state['warning'] && !isset($state['snapshot_retries']) && $walletUpdates===1,
+    'Only a fresh consistent retry clears the conflict and publishes a wallet');
+$runtime->close();
 
 // Matching cached source evidence does not repair that account's credentials.
 $db=new Database(':memory:');$ledger=new Ledger($db);

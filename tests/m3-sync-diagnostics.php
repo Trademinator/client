@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 require_once dirname(__DIR__).'/vendor/autoload.php';
 require_once dirname(__DIR__).'/m1/bootstrap.php';
+require_once __DIR__.'/fixtures/ccxt-offline-transport.php';
 
 use Trademinator\Client\M1\{Backup, Database, Ledger};
 use Trademinator\Client\M3\{Accounting, CcxtAccount, Runtime, Settings, SyncDiagnostics};
@@ -130,8 +131,26 @@ foreach ([
 check(!isset(SyncDiagnostics::describe(new RuntimeException($httpErrors[503]->getMessage()), 'bitso')['http_status']),
     'local errors cannot masquerade as CCXT HTTP failures');
 
+// Exercise the actual fork without sending an HTTP request.
+try {
+    (new ccxt\async\ndax())->handle_errors(404, 'PRIVATE_STATUS', 'https://private.invalid/?key=PRIVATE_KEY',
+        'GET', [], 'PRIVATE_BODY', null, ['APIKey' => 'PRIVATE_KEY'], null);
+    throw new RuntimeException('NDAX accepted a missing resource');
+} catch (ccxt\ExchangeNotAvailable $ndax404) {
+    check($ndax404->getMessage() === 'ndax HTTP 404 Not Found', 'NDAX 404 omits request and response details');
+}
+$detail = SyncDiagnostics::describe($ndax404, 'ndax');
+check(($detail['http_status'] ?? null) === 404 && $detail['reason'] === 'http_not_found',
+    'NDAX redacted 404 identifies a missing resource');
+check(!isset(SyncDiagnostics::describe($ndax404, 'bitso')['http_status'])
+    && !isset(SyncDiagnostics::describe(new RuntimeException($ndax404->getMessage()), 'ndax')['http_status'])
+    && !isset(SyncDiagnostics::describe(new ccxt\AuthenticationError($ndax404->getMessage()), 'ndax')['http_status'])
+    && !isset(SyncDiagnostics::describe(new ccxt\ExchangeNotAvailable($ndax404->getMessage().' PRIVATE_BODY'), 'ndax')['http_status']),
+    'NDAX 404 diagnosis requires the exact exchange, error type and redacted message');
+
 // Real pinned CCXT argument validation, with all network access forbidden by the fixture.
 $bitso = new class extends ccxt\async\bitso {
+    use CcxtOfflineTransport;
     public int $networkCalls = 0;
     public function fetch($url, $method = 'GET', $headers = null, $body = null)
     {

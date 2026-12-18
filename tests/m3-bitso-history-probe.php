@@ -201,8 +201,8 @@ foreach (['2022-01-01', '2022-01-01T10:00:00', '2022-02-30T10:00:00Z', 'tomorrow
     refuses(fn() => BitsoHistoryProbe::time($bad), 'rejects ambiguous or invalid window '.$bad);
 }
 $client = new ProbeClient();
-foreach (['POST', 'PUT', 'PATCH', 'DELETE'] as $method) { refuses(fn() => $client->sign('orders', 'private', $method), 'probe blocks '.$method.' before HTTP'); }
-refuses(fn() => $client->sign('other', 'diagnostic_rfq'), 'RFQ signer is restricted to the documented read path');
+foreach (['POST', 'PUT', 'PATCH', 'DELETE'] as $method) { refuses(fn() => $client->sign('orders', ['private'], $method), 'probe blocks '.$method.' before HTTP'); }
+refuses(fn() => $client->sign('other', ['diagnostic_rfq']), 'RFQ signer is restricted to the documented read path');
 check($client->transport->calls === [], 'write and malformed requests never reach the transport');
 $client->close();
 

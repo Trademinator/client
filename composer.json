@@ -13,7 +13,7 @@
         "ext-mbstring": "*",
         "ext-openssl": "*",
         "ext-pdo_sqlite": "*",
-        "ccxt/ccxt": "^4.5",
+        "ccxt/ccxt": "dev-trademinator-4.5.98-composer as 4.5.98",
         "guzzlehttp/psr7": "^2.7",
         "ratchet/rfc6455": "^0.4.1",
         "react/async": "^4.3",
@@ -72,6 +72,7 @@
             "@php tests/m3-cryptocom-history.php",
             "@php tests/m3-cryptocom-evidence.php",
             "@php tests/m3-cryptocom-snapshot.php",
+            "@php tests/m3-cryptocom-balance.php",
             "@php tests/m3-kraken-history.php",
             "@php tests/m4.php",
             "@php tests/m4-market-checks.php",
@@ -141,6 +142,7 @@
             "@php tests/m3-cryptocom-history.php",
             "@php tests/m3-cryptocom-evidence.php",
             "@php tests/m3-cryptocom-snapshot.php",
+            "@php tests/m3-cryptocom-balance.php",
             "@php tests/m3-kraken-history.php",
             "@php tests/m3-financial-preparation.php"
         ],
@@ -171,6 +173,7 @@
             "@php tests/m3-cryptocom-history.php",
             "@php tests/m3-cryptocom-evidence.php",
             "@php tests/m3-cryptocom-snapshot.php",
+            "@php tests/m3-cryptocom-balance.php",
             "@php tests/m3-kraken-history.php",
             "@php tests/m3-financial-preparation.php",
             "@php tests/m5-financial-handoff.php",
@@ -227,6 +230,11 @@
     "minimum-stability": "stable",
     "prefer-stable": true,
     "repositories": [
+        {
+            "name": "ccxt-trademinator",
+            "type": "vcs",
+            "url": "https://github.com/daniel-lucio/ccxt.git"
+        },
         {
             "type": "vcs",
             "url": "https://github.com/Trademinator/profit.git"

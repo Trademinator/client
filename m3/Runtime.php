@@ -26,6 +26,7 @@ final class Runtime
     private ?string $lastFinancialAccount = null;
     private const PROGRESS_INTERVAL_MS = 30000;
     private array $watchers = [];
+    private array $balanceBaseline = [];
     private array $generation = [];
     private Reconciler $reconciler;
     private array $weekly=[];
@@ -86,7 +87,7 @@ final class Runtime
             $id = $account['account_id'];
             if (isset($this->weekly[$id])) {
                 $this->weekly[$id]->observe($now,[]);
-                if ($this->weekly[$id]->deadline()<=$now && !$this->states[$id]['failures']) {
+                if ($this->weekly[$id]->deadline()<=$now && !$this->states[$id]['failures'] && empty($this->states[$id]['snapshot_retries'])) {
                     $this->states[$id]['due']=min($this->states[$id]['due'],$now);
                 }
             }
@@ -130,6 +131,27 @@ final class Runtime
             }
         }
     }
+    /** A duplicate may refresh transport liveness, never financial readiness or REST freshness. */
+    private function repeatedBalance(string $id, mixed $payload): bool
+    {
+        $current = CryptocomBalance::units($payload) ?? CryptocomBalance::emptyFingerprint($payload);
+        $previous = $this->balanceBaseline[$id] ?? null;
+        $this->balanceBaseline[$id] = $current;
+        $kind = match (true) {
+            $current === null => 'unverified',
+            is_string($current) => $current === $previous ? 'empty_repeated' : 'empty_notice',
+            $previous === null => 'initial',
+            $previous === $current => 'repeated',
+            default => 'changed',
+        };
+        $counts = $this->states[$id]['balance_events'] ?? [
+            'initial'=>0, 'repeated'=>0, 'changed'=>0, 'unverified'=>0, 'empty_notice'=>0, 'empty_repeated'=>0,
+        ];
+        ++$counts[$kind];
+        $this->states[$id]['balance_events'] = $counts;
+        return $kind === 'repeated' || $kind === 'empty_repeated';
+    }
+
     private function watch(string $id, string $channel, ?string $symbol, int $now): void
     {
         $key = $channel.':'.($symbol ?? 'account');
@@ -155,7 +177,10 @@ final class Runtime
                     $volume=$channel==='trades' && is_array($payload)?array_sum(array_column($payload,'amount')):0;
                     $this->weekly[$id]->observe($now,[$change,$volume,(int)($channel==='orders'),(int)($channel==='trades'),0,1]);
                 }
+                if ($channel === 'balance' && $this->accountExchanges[$id] === 'cryptocom'
+                    && $this->repeatedBalance($id, $payload)) { return; }
                 if ($channel !== 'ticker') {
+                    if ($channel !== 'balance') { unset($this->balanceBaseline[$id]); }
                     $this->states[$id]['event_sequence']++;
                 } elseif (is_array($payload)) {
                     try {
@@ -175,6 +200,7 @@ final class Runtime
                     return;
                 }unset($this->watchers[$id][$key]);
                 $now = (int)floor(microtime(true) * 1000);
+                unset($this->balanceBaseline[$id]);
                 $this->states[$id]['ws'][$key] = ['state' => 'unavailable','due' => $now + $this->settings['ws_retry_ms']];
                 if (self::auth($error)) {
                     $this->blockAuth($id, $error, 'websocket:'.$key);
@@ -190,7 +216,7 @@ final class Runtime
                 }
             });
         } catch (Throwable $error) {
-            unset($this->watchers[$id][$key]);
+            unset($this->watchers[$id][$key], $this->balanceBaseline[$id]);
             $this->states[$id]['ws'][$key] = ['state' => 'unavailable','due' => $now + $this->settings['ws_retry_ms']];
             if (self::auth($error)) {
                 $this->blockAuth($id, $error, 'websocket:'.$key);
@@ -243,8 +269,9 @@ final class Runtime
                 } else {
                     $batch=await($this->clients[$id]->snapshot($context));
                 }
-                if ($captureState !== FinancialGeneration::snapshot($this->db)) {
-                    throw new RuntimeException('Financial state changed during preparation.');
+                $current = FinancialGeneration::snapshot($this->db);
+                if ($captureState !== $current) {
+                    throw new SnapshotSuperseded($captureState, $current);
                 }
                 $batch = (new MovementDecisions($this->db))->prepare($id,$batch);
                 foreach ($this->movementReviews->observeLedgerMovements($id, $batch) as $review) {
@@ -317,6 +344,19 @@ final class Runtime
                             $this->emit('warning', 'market_check_unavailable', ['account_id'=>$id], 'Wallet market check could not be queued.');
                         }
                     }
+                    unset($this->states[$id]['snapshot_retries'], $this->states[$id]['snapshot_changes']);
+                    // A later return to an older WS value must not look like a duplicate.
+                    $baseline = $this->balanceBaseline[$id] ?? null;
+                    $balances = $result['balances'] ?? null;
+                    if (is_string($baseline)) {
+                        // Only independently confirmed zero holdings can retain an empty notice
+                        // across a completed read. A funded wallet needs a new invalidation.
+                        if (!is_array($balances) || array_filter($balances, static fn($b) => ($b['total'] ?? null) !== '0')) {
+                            unset($this->balanceBaseline[$id]);
+                        }
+                    } elseif ($baseline !== $balances) {
+                        unset($this->balanceBaseline[$id]);
+                    }
                     $financial = array_intersect_key($result, array_flip(['reconciled','discrepancies','at_ms','balances']));
                     $this->states[$id] = array_replace($this->states[$id], $financial, ['quotes' => $batch['quotes'] ?? $this->states[$id]['quotes'],'rest_ok' => $result['reconciled'],'state' => $result['reconciled'] ? 'READY' : 'RECONCILING','warning' => $result['reconciled'] ? null : 'wallet_discrepancy','failures' => 0,'due' => (int)floor(microtime(true) * 1000) + $this->settings['sync_interval_ms']]);
                     if ($result['reconciled']) {
@@ -365,6 +405,10 @@ final class Runtime
             }, function (Throwable $error) use ($id, $generation, $lease): void {
                 try {
                     if ($this->closed || $generation !== $this->generation[$id]) { return; }
+                    if ($error instanceof SnapshotSuperseded) {
+                        $this->retrySnapshot($id, $error);
+                        return;
+                    }
                     $stage = $this->syncs[$id]['stage'];
                     $this->failed($id, $error, $stage);
                 } finally {
@@ -382,12 +426,34 @@ final class Runtime
             }
         }
     }
+    /** Discard the entire capture before any movement, review or wallet handoff. */
+    private function retrySnapshot(string $id, SnapshotSuperseded $error): void
+    {
+        $state = &$this->states[$id];
+        $state['rest_ok'] = false;
+        $this->reconciler->invalidate($id);
+        if ($state['state'] === 'AUTH_BLOCKED') { return; }
+        $attempt = ($state['snapshot_retries'] ?? 0) + 1;
+        $delay = min($this->settings['retry_max_ms'], $this->settings['retry_base_ms'] * (2 ** min(16, $attempt - 1)));
+        $state['snapshot_retries'] = $attempt;
+        $state['snapshot_changes'] = $error->changes;
+        $state['state'] = 'RECONCILING';
+        $state['warning'] = $attempt >= 3 ? 'repeated_snapshot_changes' : 'snapshot_superseded';
+        $state['due'] = (int)floor(microtime(true) * 1000) + $delay;
+        if (!$state['failures']) { unset($state['last_error']); }
+        $this->emit($attempt >= 3 ? 'warning' : 'info', 'exchange_snapshot_superseded', [
+            'account_id'=>$id, 'exchange'=>$this->accountExchanges[$id],
+            'changes'=>$error->changes, 'attempt'=>$attempt, 'retry_in_ms'=>$delay,
+        ], 'Account data changed during the history read. Discarded the snapshot. New orders remain blocked pending reconciliation.');
+    }
+
     private static function auth(Throwable $e): bool
     {
         return is_a($e, 'ccxt\\AuthenticationError') || is_a($e, 'ccxt\\PermissionDenied') || is_a($e, 'ccxt\\AccountSuspended');
     }
     private function failed(string $id, Throwable $error, ?string $stage = null): void
     {
+        unset($this->states[$id]['snapshot_retries'], $this->states[$id]['snapshot_changes']);
         $stage ??= $this->syncs[$id]['stage'] ?? 'reconcile_account';
         $this->reconciler->invalidate($id);
         $this->states[$id]['rest_ok'] = false;

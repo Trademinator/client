@@ -422,8 +422,14 @@ final class SyncDiagnostics
         // that anchored prefix. URLs, headers and response text remain private.
         if (is_a($error, 'ccxt\\NetworkError') && preg_match('/^[a-z][a-z0-9]{1,40}$/D', $exchange)) {
             $id = preg_quote($exchange, '~');
-            if (preg_match('~\A'.$id.' '.$id.' https?://[^\x00-\x20\x7f]{1,8192} (?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) ([45][0-9]{2})(?: |$)~', $message, $match)) {
+            $status = null;
+            // The fork intentionally omits the private request URL and response from NDAX 404s.
+            if ($exchange === 'ndax' && $error instanceof \ccxt\ExchangeNotAvailable && $message === 'ndax HTTP 404 Not Found') {
+                $status = 404;
+            } elseif (preg_match('~\A'.$id.' '.$id.' https?://[^\x00-\x20\x7f]{1,8192} (?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) ([45][0-9]{2})(?: |$)~', $message, $match)) {
                 $status = (int)$match[1];
+            }
+            if ($status !== null) {
                 [$reason, $detail] = match ($status) {
                     400 => ['http_bad_request', 'HTTP request rejected; check the adapter and history parameters.'],
                     401 => ['http_unauthorized', 'HTTP authentication rejected; check API credentials and the requested endpoint.'],
