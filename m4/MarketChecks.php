@@ -74,6 +74,20 @@ final class MarketChecks
     }
 
     /** Reasons sharing a deadline are served by the same network read. */
+    /** Inspect the planned observation without consuming or moving it. */
+    public function nextObservation(): ?int
+    {
+        $times = array_values($this->deadlines);
+        foreach ($this->fills as $fill) {
+            foreach (['before_fill','after_fill'] as $key) {
+                if (isset($fill[$key])) { $times[] = $fill[$key]; }
+            }
+        }
+        // Zero denotes an unscheduled wallet or manual refresh request.
+        $times = array_filter($times, static fn(int $time):bool => $time > 0);
+        return $times ? min($times) : null;
+    }
+
     public function due(int $nowMs): array
     {
         $reasons = [];

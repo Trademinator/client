@@ -105,7 +105,7 @@ try {
     check(poll($runtime,fn()=>isset($runtime->operations()[0]['sampled'])), 'Read-only dashboard receives a paper worker snapshot');
     $sample=$runtime->operations()[0];
     check($sample['id']==='trial-01' && $sample['markets'][0]['symbol']==='ATOM/USD'
-        && $sample['markets'][0]['decision']['action']==='buy' && $sample['markets'][0]['next']>0,
+        && $sample['markets'][0]['decision']['action']==='buy' && $sample['markets'][0]['next']>0 && $sample['markets'][0]['observation_due']>0,
         'Worker exposes the correct market decision and next deadline without another evaluation');
     $runtime->requestCheck('wallet','ndax');
     $runtime->requestCheck('refresh');

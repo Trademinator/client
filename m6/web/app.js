@@ -719,6 +719,13 @@ const operations = (() => {
         if (ms) { node.dataset.due = ms; node.title = date(ms); }
         return node;
     };
+    function age(ms) {
+        if (!ms) return '—';
+        const seconds = Math.max(0,Math.floor((now()-ms)/1000));
+        const [value,unit] = seconds<60 ? [seconds,'second'] : seconds<3600 ? [Math.floor(seconds/60),'minute']
+            : seconds<86400 ? [Math.floor(seconds/3600),'hour'] : [Math.floor(seconds/86400),'day'];
+        return new Intl.RelativeTimeFormat(document.documentElement.lang,{style:'short'}).format(-value,unit);
+    }
     function tick() {
         if (!page || !active) return;
         for (const node of body.querySelectorAll('[data-due]')) {
@@ -792,11 +799,13 @@ const operations = (() => {
         if (snapshot.paper === 'failed') out.push([label('paper'), label('failed')]);
         for (const a of accounts) {
             const name = accountName(a);
-            if (a.warning) out.push([name,label(a.warning)]);
+            if (a.warning) out.push([name,label(a.warning)+(a.snapshot_retries?' · '+a.snapshot_retries:'')]);
             if (a.mode === 'paper' && a.sampled && now()-a.sampled>15000) out.push([name,label('stale')]);
             if (a.state === 'offline' || a.state === 'failed') out.push([name,stateName(a.state)]);
             if (a.discrepancies) out.push([name,label('discrepancies')+' · '+a.discrepancies]);
-            if (a.reviews) out.push([name,label('reviews')+' · '+a.reviews]);
+            if (a.movement_reviews) out.push([name,label('movement_reviews')+' · '+a.movement_reviews]);
+            if (a.transfer_reviews) out.push([name,label('transfer_reviews')+' · '+a.transfer_reviews]);
+            if (a.reviews && !a.movement_reviews && !a.transfer_reviews) out.push([name,label('reviews')+' · '+a.reviews]);
         }
         for (const [a,m] of markets) {
             const flags = new Set();
@@ -806,7 +815,7 @@ const operations = (() => {
             if (['uncertain','reconciling','submitting_main','submitting_backup'].includes(m.phase)) flags.add(m.phase);
             if (m.orders.some(o=>o.role==='unidentified')) flags.add('unidentified');
             if (m.unconfirmed?.length) flags.add('pending_ids');
-            if (m.stale) flags.add('stale_book');
+            if (m.missed) flags.add('observation_overdue');
             if (m.next && now()-m.next>60000) flags.add('overdue');
             for (const flag of flags) out.push([pair(a,m), label(flag)]);
         }
@@ -827,8 +836,9 @@ const operations = (() => {
         const group = box('op-grid');
         group.append(facts('market',[['account',a.id],...(a.simulation?[['simulation',a.simulation]]:[]),
             [a.mode==='paper'?'midpoint':m.current!=null?'last_trade':'midpoint',num(current)+' '+quote],
-            ['price_time',date(m.at || cached?.decision?.time_ms)],['period',m.period || (m.period_ms ? m.period_ms/60000+' min':'—')],
-            ['next',timerNode(m.next)],['warning',m.warning ? label(m.warning):m.stale ? label('stale_book'):'—']]));
+            ['price_time',date(m.at || cached?.decision?.time_ms)],
+            ...(a.mode==='paper'?[['observation_due',date(m.observation_due)]]:[]),['period',m.period || (m.period_ms ? m.period_ms/60000+' min':'—')],
+            ['next',timerNode(m.next)],['warning',m.warning ? label(m.warning):m.missed ? label('observation_overdue'):'—']]));
         group.append(facts('trace',[['action',signal(d.action)],['last',date(d.time_ms || d.decision_at_ms)],
             ['algorithm',d.model_id],['confidence',d.confidence==null?'—':pct(d.confidence*100)],
             ['expires',date(d.expires_at_ms)],['reason',label(d.reason)],['outcome',label(review.outcome)],
@@ -890,7 +900,8 @@ const operations = (() => {
         const accounts = pool.filter(a=>(!account.value || account.value===accountKey(a)) &&
             (matches(a) || a.markets.some(m=>matches(a,m.symbol)) || a.wallet.some(w=>matches(a,w.currency))));
         const markets = accounts.flatMap(a=>a.markets.filter(m=>matches(a,m.symbol)).map(m=>[a,m]));
-        for (const [,m] of markets) m.stale=!!m.stale_after && m.stale_after<now();
+        // A book may age between planned checks. Execution freshness stays in the engine.
+        for (const [,m] of markets) m.missed=m.state==='running' && m.observation_due>0 && now()>m.observation_due+30000;
         const chosen = selected && markets.find(([a,m])=>marketKey(a,m)===selected);
         el('ops-filters').hidden = !!chosen;
         if (chosen) {
@@ -930,8 +941,8 @@ const operations = (() => {
                     return o ? stack(num(o.price),label(o.side)+' · '+num(o.remaining)) : '—';
                 };
                 body.append(table(['market','mode_column','state','current','action','main','backup','next'],markets.map(([a,m])=>[
-                    pair(a,m),tag(a.mode),tag(m.warning || (m.stale?'stale_book':m.state),m.warning || m.stale || m.state==='paused'?'amber':''),
-                    num(m.current),signal(m.decision.action),role(m,'main'),role(m,'backup'),timerNode(m.next)
+                    pair(a,m),tag(a.mode),tag(m.warning || (m.missed?'observation_overdue':m.state),m.warning || m.missed || m.state==='paused'?'amber':''),
+                    stack(num(m.current),age(m.at)),signal(m.decision.action),role(m,'main'),role(m,'backup'),timerNode(m.next)
                 ]),waiting?'pending':'empty'));
             } else if (page==='orders') {
                 body.append(table(['market','mode_column','role','side','limit','filled','remaining','state'],orderRows(markets),incomplete?'incomplete':'no_orders'));

@@ -20,9 +20,11 @@ foreach ([1=>1,3=>1,5=>3,15=>5,30=>15,60=>30,240=>60,1440=>240] as $period=>$low
 $s=new MarketChecks(14400000,0);
 $s->plan(4800000);
 $s->request('wallet'); $s->request('refresh'); $s->request('wallet');
+verifyCheck($s->nextObservation()===3600000, 'Wallet and manual hints do not move the displayed periodic deadline');
 verifyCheck($s->consume(5000)===['wallet','refresh'] && !$s->due(5001), 'Concurrent manual and wallet requests share one check');
 $s->orders(true,5000,['main'=>80000,'backup'=>115000]);
 $s->orders(true,25000,['main'=>80000,'backup'=>115000]);
+verifyCheck($s->nextObservation()===65000, 'Reading the earliest partial or fill check leaves the timer armed');
 verifyCheck(!$s->due(64999) && $s->consume(65000)===['partial','before_fill'], 'Partial and ETA minus 15s coincide without drifting');
 $s->orders(true,70000,['main'=>80000,'backup'=>115000]);
 verifyCheck(!$s->due(94999) && $s->consume(95000)===['after_fill'], 'A later snapshot preserves the original ETA plus 15s');
