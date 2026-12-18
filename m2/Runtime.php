@@ -499,7 +499,7 @@ final class Runtime
                     try {
                         $valid = Intelligence::validate($cache['detail'], $cache['subscription_id'], $cache['period'], $freshnessMs, 5000, $market['exchange'], $market['symbol']);
                         $entry['intelligence_eligible'] = $valid['eligible'];
-                        $entry['signal'] = $valid['signal'] === null ? null : array_intersect_key($valid['signal'], array_flip(['id', 'action', 'period', 'reason', 'evidence_status', 'decision_at_ms', 'recorded_at_ms', 'is_current_model', 'is_fresh', 'expires_at_ms']));
+                        $entry['signal'] = $valid['signal'] === null ? null : array_intersect_key($valid['signal'], array_flip(['id', 'action', 'period', 'reason', 'model_id', 'confidence', 'evidence_status', 'decision_at_ms', 'recorded_at_ms', 'is_current_model', 'is_fresh', 'expires_at_ms']));
                         $entry['warning'] = $valid['eligible'] ? null : $valid['reason'];
                         if ($valid['reason'] === 'intelligence_expired') {
                             $this->expireSignal($market);

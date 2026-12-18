@@ -201,7 +201,9 @@
             "@php tests/m5-strategy-parity.php"
         ],
         "test:m5-qualification": "@php tests/m5-qualification.php",
+        "test:m61b": ["@php tests/m61b.php"],
         "test:m6": [
+            "@test:m61b",
             "@php tests/m6-auth.php",
             "@php tests/m6-refresh.php",
             "@php tests/m6-activity.php",

@@ -44,6 +44,30 @@ final class Runtime
         }
     }
 
+    public function operations():array
+    {
+        $runs=[];
+        foreach ($this->sessions??[] as $session) { array_push($runs,...$session->operations()); }
+        $config=$this->config->paperTrading;
+        if (!$this->directory || !isset($config['markets'])) { return $runs; }
+        $file=$this->directory.'/operations.json';
+        $flag=$this->directory.'/sample';
+        clearstatcache(true,$file);
+        if (!is_file($flag) && !is_link($flag) && (!is_file($file) || filemtime($file)<=time()-2)) {
+            @touch($flag);
+        }
+        $view=null;
+        if (is_file($file) && !is_link($file) && filesize($file)<=4194304) {
+            $view=json_decode((string)@file_get_contents($file),true,64);
+        }
+        if (($view['id']??null)!==$this->status['run_id']) {
+            $view=['mode'=>'paper','id'=>$this->status['run_id'],'exchange'=>$config['execution_exchange'],
+                'wallet'=>[],'markets'=>[],'warning'=>'waiting_for_sample'];
+        }
+        $runs[]=$view+['state'=>$this->status['state']];
+        return $runs;
+    }
+
     public function manualReview(string $exchange,string $symbol,string $account):bool
     {
         foreach ($this->sessions??[] as $session) {

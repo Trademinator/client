@@ -84,6 +84,9 @@ try {
     (new Auth(Settings::directory($a)))->provision($password,false);
     check(rpc($ws,'hello')['data']['configured'], 'CLI enrollment while running');
     $token = rpc($ws,'auth.login',compact('password'))['data']['token'];
+    $ops=rpc($ws,'operations.snapshot');
+    check($ops['ok'] && $ops['data']['accounts']===[] && !str_contains(json_encode($ops),$base),'Authenticated dashboard isolates local paths and has no invented wallets');
+    check(!rpc($ws,'operations.snapshot',['confirm'=>true])['ok'],'Dashboard rejects write arguments');
     $other = launch($b,['web_ui'=>['port'=>$instance['port']]]);
     check($other['web_ui']['state'] === 'unavailable' && !$other['trading_enabled'], 'Fixed conflict isolates listener failure');
     check($other['web_ui']['instance'] === [] && $other['mode'] === 'local_core',

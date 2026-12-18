@@ -32,7 +32,25 @@
       </div>
       <nav id="nav" aria-label="Navigation" hidden>
         <div class="nav-group" data-i18n="platform">Platform</div>
-        <button type="button" id="activity-tab" aria-controls="stream" aria-current="page">
+        <button type="button" data-page="dashboard" aria-controls="operations">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"/></svg><span data-i18n="ops.dashboard">Dashboard</span>
+        </button>
+        <button type="button" data-page="markets" aria-controls="operations">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 18l6-7 4 3 8-10 M15 4h6v6"/></svg><span data-i18n="ops.markets">Markets</span>
+        </button>
+        <button type="button" data-page="orders" aria-controls="operations">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 5h13M8 12h13M8 19h13M3 5h.5M3 12h.5M3 19h.5"/></svg><span data-i18n="ops.orders">Orders</span>
+        </button>
+        <button type="button" data-page="wallets" aria-controls="operations">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 8V5H5a2 2 0 0 0 0 4h16v11H5a2 2 0 0 1-2-2V7 M21 13h-5v3h5"/></svg><span data-i18n="ops.wallets">Wallets</span>
+        </button>
+        <button type="button" data-page="decisions" aria-controls="operations">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4h16v12H9l-5 4z M8 8h8M8 12h5"/></svg><span data-i18n="ops.decisions">Decisions</span>
+        </button>
+        <button type="button" data-page="warnings" aria-controls="operations">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3 2 21h20z M12 9v5M12 17v.2"/></svg><span data-i18n="ops.warnings">Warnings</span>
+        </button>
+        <button type="button" id="activity-tab" aria-controls="stream">
           <svg aria-hidden="true"><use href="#wave"/></svg><span data-i18n="activity">Activity</span>
         </button>
         <button type="button" id="instance-tab" aria-controls="instance">
@@ -83,6 +101,16 @@
     </div>
     <div id="workspace" hidden>
       <p id="error" class="alert alert-danger" role="alert" hidden></p>
+      <section id="operations" hidden aria-labelledby="ops-title">
+        <div class="headline"><h1 id="ops-title" tabindex="-1"></h1><span id="ops-sync" class="signal"></span></div>
+        <div id="ops-filters">
+          <input class="form-control" type="search" id="ops-query" maxlength="100">
+          <select class="form-select" id="ops-mode"></select>
+          <select class="form-select" id="ops-account"></select>
+        </div>
+        <p id="ops-notice" role="status" hidden></p>
+        <div id="ops-content"></div>
+      </section>
       <section id="stream" aria-labelledby="activity-tab">
         <div class="headline">
           <h1 data-i18n="activity">Activity</h1>

@@ -102,6 +102,11 @@ try {
     check(poll($runtime, fn() => $runtime->status()['state'] === 'running'), 'Daemon supervisor starts a live paper worker');
     check(count($store->run('trial-01')['state']['fills']) === 1, 'Worker performs inference and commits a paper fill through the real pipeline');
     check(in_array('paper_resumed', $events, true) && in_array('paper_evaluated', $events, true), 'Paper lifecycle and decisions reach the daemon event sink');
+    check(poll($runtime,fn()=>isset($runtime->operations()[0]['sampled'])), 'Read-only dashboard receives a paper worker snapshot');
+    $sample=$runtime->operations()[0];
+    check($sample['id']==='trial-01' && $sample['markets'][0]['symbol']==='ATOM/USD'
+        && $sample['markets'][0]['decision']['action']==='buy' && $sample['markets'][0]['next']>0,
+        'Worker exposes the correct market decision and next deadline without another evaluation');
     $runtime->requestCheck('wallet','ndax');
     $runtime->requestCheck('refresh');
     $reasons = static fn() => $runtime->status()['markets']['ATOM/USD']['reasons'] ?? [];

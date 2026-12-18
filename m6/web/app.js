@@ -81,6 +81,7 @@ function receive(event) {
     try { message = JSON.parse(event.data); } catch { socket.close(); return; }
     if (message?.v !== 1) return;
     if (message.event === 'activity') {
+        if (active) operations.changed();
         if (active && !paused) appendEvent(message.data);
         return;
     }
@@ -129,6 +130,7 @@ async function translate(locale) {
     setConnection('connected');
     if (active) {
         streamState();
+        operations.render();
         renderStatus();
         for (const tag of el('events').querySelectorAll('[data-level]')) tag.textContent = t(tag.dataset.level);
         if (!el('instance').hidden) await refresh();
@@ -187,6 +189,8 @@ function connect() {
 
 function lock() {
     active = false;
+    operations.reset();
+    el("order-detail")?.remove();
     pendingCommercial = null;
     targetSession = null;
     paused = false;
@@ -220,7 +224,7 @@ function enter() {
     el('gate').hidden = true;
     el('nav-toggle').hidden = el('workspace').hidden = el('logout').hidden = false;
     syncNavigation();
-    showInstance(false);
+    operations.open('dashboard');
     updateStatus().catch(report);
     statusTimer = setInterval(() => {
         updateStatus().catch(report);
@@ -275,6 +279,7 @@ el('retry').onclick = connect;
 el('reload').onclick = () => location.reload();
 
 function showInstance(show) {
+    operations.hide();
     if (compactNav.matches && !el('nav').hidden) {
         setNavigation(false);
         el('nav-toggle').focus();
@@ -486,6 +491,20 @@ function streamState() {
     el('toggle').querySelector('span').textContent = t(action);
 }
 let detailTimer;
+function exchangeLink(exchange,symbol) {
+    if (!symbol?.includes('/')) return null;
+    const [base,quote] = symbol.split('/').map(encodeURIComponent);
+    const urls = {binance:'https://www.binance.com/en/trade/'+base+'_'+quote,
+        kraken:'https://pro.kraken.com/app/trade/'+base.toLowerCase()+'-'+quote.toLowerCase(),
+        cryptocom:'https://crypto.com/exchange/trade/'+base+'_'+quote,
+        bitso:'https://bitso.com/alpha/markets/'+base.toLowerCase()+'_'+quote.toLowerCase(),
+        ndax:'https://ndax.io/en/trade/'+base+quote};
+    if (Object.hasOwn(urls,exchange)) {
+        const link = text('a',t('ops.link'));
+        link.href = urls[exchange]; link.target = '_blank'; link.rel = 'noreferrer noopener';
+        return link;
+    }
+}
 function marketDetail(record) {
     clearInterval(detailTimer);
     document.getElementById('order-detail')?.remove();
@@ -528,17 +547,8 @@ function marketDetail(record) {
         box.append(evaluate);
     }
     box.append(text('h3', record.market + ' · Midpoint ' + fmt(data.current)), countdown);
-    const [base,quote] = record.market.split('/').map(encodeURIComponent);
-    const urls = {binance:'https://www.binance.com/en/trade/'+base+'_'+quote,
-        kraken:'https://pro.kraken.com/app/trade/'+base.toLowerCase()+'-'+quote.toLowerCase(),
-        cryptocom:'https://crypto.com/exchange/trade/'+base+'_'+quote,
-        bitso:'https://bitso.com/alpha/markets/'+base.toLowerCase()+'_'+quote.toLowerCase(),
-        ndax:'https://ndax.io/en/trade/'+base+quote};
-    if (Object.hasOwn(urls,record.exchange)) {
-        const link = text('a','Exchange market');
-        link.href = urls[record.exchange]; link.target = '_blank'; link.rel = 'noreferrer noopener';
-        box.append(text('p',''),link);
-    }
+    const venueLink=exchangeLink(record.exchange,record.market);
+    if (venueLink) box.append(text('p',''),venueLink);
     for (const order of data.orders || []) {
         if (order.eta) box.append(text('small',order.role+' · estimated fill '+new Date(order.eta).toLocaleString()));
         const direction = +order.distance > 0 ? 'above' : +order.distance < 0 ? 'below' : 'at';
@@ -673,4 +683,339 @@ el('toggle').onclick = async () => {
 };
 el('close').onclick = () => el('detail').close();
 el('detail').onclose = () => el('payload').replaceChildren();
+
+// All values come from the daemon. Only presentation and relative times run here.
+const operations = (() => {
+    const root = el('operations'), body = el('ops-content'), sync = el('ops-sync');
+    const query = el('ops-query'), mode = el('ops-mode'), account = el('ops-account');
+    const pages = [...document.querySelectorAll('#nav [data-page]')];
+    let page, selected, snapshot, generation = 0, pendingRead = false, timer, wake, lastRead = 0;
+    let offset = 0, failed = false, liveDetail = null, detailRead = 0;
+    const label = key => messages['ops.' + key] || String(key || '—').replaceAll('_', ' ');
+    const stateName = key => messages['ops.state_' + key] || String(key || '—').replaceAll('_',' ');
+    const num = value => value == null || value === '' ? '—' : String(value).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
+    const pct = value => value == null ? '—' : Number(value).toFixed(2) + '%';
+    const date = ms => ms ? new Date(ms).toLocaleString() : '—';
+    const now = () => Date.now() + offset;
+    const box = (css = '') => text('div', '', css);
+    const stack = (title, value) => {
+        const cell = box('op-stack');
+        cell.append(text('strong', title), text('small', value, 'subtle'));
+        return cell;
+    };
+    const tag = (value, css = '') => text('span', label(value), 'op-tag ' + css);
+    const signal = value => tag(value, ['buy','sell'].includes(value) ? value : '');
+    const button = (title, action, css = 'op-link') => {
+        const b = text('button', title, css);
+        b.type = 'button';
+        b.onclick = action;
+        return b;
+    };
+    const accountKey = a => JSON.stringify([a.mode, a.exchange, a.id, a.simulation]);
+    const marketKey = (a,m) => JSON.stringify([accountKey(a), m.symbol]);
+    const accountName = a => a.exchange + ' · ' + (a.label || a.id);
+    const timerNode = ms => {
+        const node = text('time', '—');
+        if (ms) { node.dataset.due = ms; node.title = date(ms); }
+        return node;
+    };
+    function tick() {
+        if (!page || !active) return;
+        for (const node of body.querySelectorAll('[data-due]')) {
+            const seconds = Math.ceil((Number(node.dataset.due) - now()) / 1000);
+            node.textContent = seconds <= 0 ? label('due') : [Math.floor(seconds/3600), Math.floor(seconds/60)%60, seconds%60]
+                .map(n => String(n).padStart(2,'0')).join(':');
+            node.classList.toggle('op-amber', seconds <= 0);
+        }
+    }
+    function choices(select, entries) {
+        const before = select.value;
+        const key = JSON.stringify(entries);
+        if (select.dataset.items === key) return;
+        select.dataset.items = key;
+        select.replaceChildren(...entries.map(([id, name]) => new Option(name,id)));
+        if (entries.some(([id]) => id === before)) select.value = before;
+    }
+    function table(headers, rows, empty = 'empty') {
+        if (!rows.length) return text('p', label(empty), 'op-empty panel');
+        const shell = box('panel op-table'), grid = document.createElement('table');
+        const tr = grid.createTHead().insertRow();
+        for (const key of headers) tr.append(text('th', label(key)));
+        const data = grid.createTBody();
+        for (const row of rows) {
+            const line = data.insertRow();
+            row.forEach((value, i) => {
+                const td = line.insertCell();
+                td.dataset.label = label(headers[i]);
+                td.append(value ?? '—');
+            });
+        }
+        shell.append(grid);
+        return shell;
+    }
+    function facts(title, pairs) {
+        const card = box('panel op-card');
+        card.append(text('h2',label(title)));
+        const dl = document.createElement('dl');
+        for (const [key, value] of pairs) {
+            const dd = text('dd','');
+            dd.append(value ?? '—');
+            dl.append(text('dt',label(key)),dd);
+        }
+        card.append(dl);
+        return card;
+    }
+    function inspect(a,m) {
+        selected = marketKey(a,m);
+        liveDetail = null;
+        detailRead = 0;
+        render();
+        el('ops-title').focus();
+        refresh();
+    }
+    function pair(a,m) {
+        const b = button(m.symbol, () => inspect(a,m));
+        b.dataset.focus = marketKey(a,m);
+        const group = box('op-stack');
+        group.append(b,text('small',accountName(a),'subtle'));
+        return group;
+    }
+    function orderStatus(o) {
+        return o.status === 'partially_filled' || (o.status === 'open' && Number(o.filled)>0) ? 'partially_filled' : o.status;
+    }
+    function orderRows(markets) {
+        return markets.flatMap(([a,m]) => [...m.orders,...(m.pending || [])].map(o => [pair(a,m),tag(a.mode),stack(label(o.role),o.id),
+            signal(o.side),num(o.price),num(o.filled),num(o.remaining),stateName(orderStatus(o))]));
+    }
+    function issues(accounts, markets) {
+        const out = snapshot.warnings.map(key => ['—',label(key)]);
+        if (snapshot.paper === 'failed') out.push([label('paper'), label('failed')]);
+        for (const a of accounts) {
+            const name = accountName(a);
+            if (a.warning) out.push([name,label(a.warning)]);
+            if (a.mode === 'paper' && a.sampled && now()-a.sampled>15000) out.push([name,label('stale')]);
+            if (a.state === 'offline' || a.state === 'failed') out.push([name,stateName(a.state)]);
+            if (a.discrepancies) out.push([name,label('discrepancies')+' · '+a.discrepancies]);
+            if (a.reviews) out.push([name,label('reviews')+' · '+a.reviews]);
+        }
+        for (const [a,m] of markets) {
+            const flags = new Set();
+            if (m.warning && m.warning!=='server_hold') flags.add(m.warning);
+            if (m.state==='paused') flags.add('paused');
+            if (m.managed && !m.qualified) flags.add('unqualified');
+            if (['uncertain','reconciling','submitting_main','submitting_backup'].includes(m.phase)) flags.add(m.phase);
+            if (m.orders.some(o=>o.role==='unidentified')) flags.add('unidentified');
+            if (m.unconfirmed?.length) flags.add('pending_ids');
+            if (m.stale) flags.add('stale_book');
+            if (m.next && now()-m.next>60000) flags.add('overdue');
+            for (const flag of flags) out.push([pair(a,m), label(flag)]);
+        }
+        return out;
+    }
+    function details(a,m) {
+        const cached = liveDetail?.key===selected ? liveDetail.data : null;
+        const d = m.decision, review = cached?.decision || d, f = review.forecast || {};
+        const current = m.current ?? cached?.current;
+        if (a.sampled && now()-a.sampled>15000) body.append(text('p',label('stale'),'op-amber'));
+        const top = box('op-top');
+        top.append(button('← '+label('back'),()=>{ selected=null; liveDetail=null; render(); },'btn btn-sm btn-outline-secondary'),
+            tag(a.mode), text('span',accountName(a)), tag(m.state));
+        const [base,quote] = m.symbol.split('/');
+        const url = exchangeLink(a.exchange,m.symbol);
+        if (url) top.append(url);
+        body.append(top);
+        const group = box('op-grid');
+        group.append(facts('market',[['account',a.id],...(a.simulation?[['simulation',a.simulation]]:[]),
+            [a.mode==='paper'?'midpoint':m.current!=null?'last_trade':'midpoint',num(current)+' '+quote],
+            ['price_time',date(m.at || cached?.decision?.time_ms)],['period',m.period || (m.period_ms ? m.period_ms/60000+' min':'—')],
+            ['next',timerNode(m.next)],['warning',m.warning ? label(m.warning):m.stale ? label('stale_book'):'—']]));
+        group.append(facts('trace',[['action',signal(d.action)],['last',date(d.time_ms || d.decision_at_ms)],
+            ['algorithm',d.model_id],['confidence',d.confidence==null?'—':pct(d.confidence*100)],
+            ['expires',date(d.expires_at_ms)],['reason',label(d.reason)],['outcome',label(review.outcome)],
+            ['last_execution',date(review.time_ms)]]));
+        group.append(facts('forecast',[['backup_reason',label(review.backup_reason)],['attempts',review.attempts],
+            ['method',label(f.method)],['projection',num(f.projection)],['speed',num(f.speed_per_second)],
+            ['cap',num(f.cap)],['periods',review.periods?.map(ms=>ms/60000+' min').join(', ') || '—']]));
+        body.append(group);
+        if (a.mode==='live') body.append(facts('accounting',[['account_status',stateName(a.state)],
+            ['trade',label(!m.managed?'monitor':m.qualified?'qualified':'unqualified')],['phase',label(m.phase)],
+            ['pending_ids',m.unconfirmed?.join(', ') || '—']]));
+        const orders = box('op-grid');
+        for (const o of [...m.orders,...(m.pending || [])]) {
+            const evidence = cached?.orders?.find(item=>item.id===o.id);
+            const dist = o.distance!=null ? o : evidence;
+            const delta = dist?.distance == null ? '—' : num(dist.distance)+' '+quote+' · '+pct(dist.percent)+' '+label(dist.distance>0?'above':dist.distance<0?'below':'at');
+            orders.append(facts(o.role,[['id',o.id],['parent',o.parent],['side',signal(o.side)],['state',stateName(orderStatus(o))],
+                ['limit',num(o.price)+' '+quote],['distance',delta],['quantity',num(o.quantity)+' '+base],
+                ['filled',num(o.filled)],['remaining',num(o.remaining)],...(o.reserved?[['used',num(o.reserved)+' '+o.reserve_currency]]:[]),['eta',date(o.eta ?? evidence?.eta)],
+                ...(o.allocation?.cap?[['allocation',num(o.allocation.cap)+' '+quote],['available',num(o.allocation.remaining)+' '+quote]]:[])]));
+        }
+        body.append(text('h2',label('orders')),orders.childElementCount ? orders : text('p',label('no_orders'),'subtle'));
+        const report = cached || m;
+        body.append(text('h2',label('sales')));
+        if (!report.sales?.length) body.append(text('p',label(m.sales_omitted?'omitted':'no_match'),'subtle'));
+        else {
+            body.append(text('p',label('total_profit')+' · '+num(report.profit)+' '+quote+' ('+pct(report.percent)+')','subtle'));
+            for (const sale of [...report.sales].reverse()) {
+                const card = document.createElement('details');
+                card.dataset.sale=sale.id;
+                card.className='op-sale panel';
+                card.append(text('summary',label('sell')+' #'+sale.id+' · '+num(sale.quantity)+' '+base+
+                    (new Set(sale.matches.map(l=>num(l.price))).size===1?' × '+num(sale.matches[0].price)+' '+quote:'')+' · '+num(sale.profit)+' '+quote+' ('+pct(sale.percent)+')'));
+                for (const lot of sale.matches) card.append(stack(label('buy')+' #'+lot.lot_id+' → '+num(lot.quantity)+' '+base+' × '+num(lot.price)+' '+quote,
+                    label('remaining')+' '+num(lot.remaining)+' · '+label('cost')+' '+num(lot.cost)+' · '+label('profit')+' '+num(lot.profit)+' '+quote+' ('+pct(lot.percent)+')'));
+                body.append(card);
+            }
+        }
+    }
+    function render() {
+        if (!active || !page) return;
+        const focus = document.activeElement?.dataset.focus;
+        const expanded = new Set([...body.querySelectorAll('details[open]')].map(n=>n.dataset.sale));
+        body.replaceChildren();
+        el('ops-title').textContent = label(page);
+        query.placeholder = label('search');
+        for (const [node,key] of [[query,'search'],[mode,'mode'],[account,'account']]) node.setAttribute('aria-label',label(key));
+        choices(mode, ['', 'paper','live'].map(k=>[k,label(k||'mode')]));
+        const pool = (snapshot?.accounts || []).filter(a=>!mode.value || a.mode===mode.value);
+        choices(account,[['',label('all')],...pool.map(a=>[accountKey(a),label(a.mode)+' · '+accountName(a)+' · '+a.id.slice(-8)])]);
+        const notice = el('ops-notice');
+        notice.hidden = !failed;
+        notice.textContent = failed ? label('unavailable') : '';
+        sync.classList.toggle('online',!failed && !!snapshot);
+        sync.textContent = snapshot ? label(failed?'stale':'updated')+' '+new Date(snapshot.time).toLocaleTimeString() : label('pending');
+        if (!snapshot) return;
+        const needle = query.value.trim().toLowerCase();
+        const matches = (a,s='') => [a.id,a.exchange,a.label,s].join(' ').toLowerCase().includes(needle);
+        const accounts = pool.filter(a=>(!account.value || account.value===accountKey(a)) &&
+            (matches(a) || a.markets.some(m=>matches(a,m.symbol)) || a.wallet.some(w=>matches(a,w.currency))));
+        const markets = accounts.flatMap(a=>a.markets.filter(m=>matches(a,m.symbol)).map(m=>[a,m]));
+        for (const [,m] of markets) m.stale=!!m.stale_after && m.stale_after<now();
+        const chosen = selected && markets.find(([a,m])=>marketKey(a,m)===selected);
+        el('ops-filters').hidden = !!chosen;
+        if (chosen) {
+            el('ops-title').textContent = chosen[1].symbol;
+            details(...chosen);
+            for (const d of body.querySelectorAll('details')) d.open=expanded.has(d.dataset.sale);
+        } else {
+            selected=null;
+            const warnings = issues(accounts,markets);
+            const orders = markets.flatMap(([,m])=>m.orders);
+            const waiting = accounts.some(a=>a.warning==='waiting_for_sample');
+            const incomplete = waiting || markets.some(([,m])=>m.unconfirmed?.length) || snapshot.warnings.includes('snapshot_truncated');
+            if (page!=='dashboard' && page!=='warnings' && (incomplete || accounts.some(a=>a.sampled && now()-a.sampled>15000))) {
+                body.append(button(label('incomplete')+' →',()=>open('warnings'),'op-alert'));
+            }
+            if (page==='dashboard') {
+                const header = box('op-top');
+                header.append(tag(snapshot.execution.writes_enabled?'live_on':'live_off',snapshot.execution.writes_enabled?'sell':''),
+                    text('span',label('paper')+' · '+stateName(snapshot.paper)),text('span',label('read'),'subtle'));
+                const stats = box('op-metrics');
+                for (const [title,value,dest] of [['markets',markets.length,'markets'],['open',orders.length,'orders'],
+                    ['partial',orders.filter(o=>orderStatus(o)==='partially_filled').length,'orders'],['alerts',warnings.length,'warnings']]) {
+                    const card = button('',()=>open(dest),'panel op-metric');
+                    card.append(text('span',label(title)),text('strong',incomplete && title==='open'?'—':waiting && !value?'—':value,title==='alerts' && value?'op-amber':''));
+                    stats.append(card);
+                }
+                body.append(header,stats);
+                if (warnings.length) {
+                    const first=warnings[0];
+                    body.append(button(label('review')+' · '+(first[0].children ? [...first[0].children].map(n=>n.textContent).join(' · ') : first[0])+' · '+first[1]+' →',()=>open('warnings'),'op-alert'));
+                }
+                body.append(text('h2',label('markets')));
+            }
+            if (page==='dashboard' || page==='markets') {
+                const role = (m,key) => {
+                    const o=m.orders.find(o=>o.role===key);
+                    return o ? stack(num(o.price),label(o.side)+' · '+num(o.remaining)) : '—';
+                };
+                body.append(table(['market','mode_column','state','current','action','main','backup','next'],markets.map(([a,m])=>[
+                    pair(a,m),tag(a.mode),tag(m.warning || (m.stale?'stale_book':m.state),m.warning || m.stale || m.state==='paused'?'amber':''),
+                    num(m.current),signal(m.decision.action),role(m,'main'),role(m,'backup'),timerNode(m.next)
+                ]),waiting?'pending':'empty'));
+            } else if (page==='orders') {
+                body.append(table(['market','mode_column','role','side','limit','filled','remaining','state'],orderRows(markets),incomplete?'incomplete':'no_orders'));
+            } else if (page==='wallets') {
+                if (!accounts.length) body.append(text('p',label('empty'),'op-empty panel'));
+                for (const a of accounts) {
+                    const title=box('op-top');
+                    title.append(tag(a.mode),text('strong',accountName(a)),text('small',a.id+' · '+stateName(a.state)+' · '+date(a.at),'subtle'));
+                    body.append(title,table(['currency','free','used','total'],a.wallet.filter(w=>matches(a,w.currency) || a.markets.some(m=>matches(a,m.symbol)))
+                        .map(w=>[w.currency,num(w.free),num(w.used),num(w.total)]),a.wallet.length?'empty':'wallet_missing'));
+                }
+            } else if (page==='decisions') {
+                body.append(table(['market','mode_column','last','action','confidence','reason','backup_reason'],markets.map(([a,m])=>{
+                    const d=m.decision;
+                    return [pair(a,m),tag(a.mode),date(d.time_ms || d.decision_at_ms),signal(d.action),
+                        d.confidence==null?'—':pct(d.confidence*100),label(d.outcome || d.reason || m.warning),label(d.backup_reason)];
+                })));
+            } else if (page==='warnings') body.append(table(['account','warning'],warnings,'none'));
+        }
+        if (focus) [...body.querySelectorAll('[data-focus]')].find(n=>n.dataset.focus===focus)?.focus({preventScroll:true});
+        tick();
+    }
+    async function refresh() {
+        if (!active || !page || pendingRead || document.hidden) return;
+        const before=generation;
+        pendingRead=true;
+        lastRead=Date.now();
+        try {
+            const result=await rpc('operations.snapshot');
+            if (before!==generation || !active) return;
+            snapshot=result;
+            offset=result.time-Date.now();
+            failed=false;
+            render();
+            const key=selected;
+            const live=result.accounts.find(a=>a.mode==='live' && a.markets.some(m=>marketKey(a,m)===key));
+            if (live && Date.now()-detailRead>10000) {
+                const m=live.markets.find(m=>marketKey(live,m)===key);
+                detailRead=Date.now();
+                const data=await rpc('market.detail',{market:m.id}).catch(()=>null);
+                if (active && generation===before && selected===key) { liveDetail={key,data}; render(); }
+            }
+        } catch {
+            if (generation===before) { failed=true; render(); }
+        } finally { if (generation===before) pendingRead=false; }
+    }
+    function changed() {
+        if (!page || wake) return;
+        wake=setTimeout(()=>{ wake=null; refresh(); },Math.max(250,2000-(Date.now()-lastRead)));
+    }
+    function hide() {
+        generation++;
+        clearInterval(timer);
+        clearTimeout(wake);
+        page=selected=wake=liveDetail=null;
+        pendingRead=false;
+        root.hidden=true;
+        for (const b of pages) b.removeAttribute('aria-current');
+    }
+    function reset() {
+        hide();
+        snapshot=null;
+        failed=false;
+        query.value='';
+        for (const node of [mode,account]) { node.replaceChildren(); delete node.dataset.items; }
+        body.replaceChildren();
+        el('ops-title').textContent=sync.textContent='';
+    }
+    function open(name) {
+        hide();
+        page=name;
+        if (compactNav.matches) setNavigation(false);
+        for (const id of ['stream','instance']) el(id).hidden=true;
+        for (const id of ['activity-tab','instance-tab']) el(id).removeAttribute('aria-current');
+        pages.find(b=>b.dataset.page===name).setAttribute('aria-current','page');
+        root.hidden=false;
+        render();
+        el('ops-title').focus();
+        refresh();
+        timer=setInterval(()=>{ tick(); if (Date.now()-lastRead>=3000) refresh(); },1000);
+    }
+    for (const b of pages) b.onclick=()=>open(b.dataset.page);
+    for (const node of [query,mode,account]) node.oninput=render;
+    document.addEventListener('visibilitychange',refresh);
+    return {open,hide,reset,render,changed};
+})();
 connect();

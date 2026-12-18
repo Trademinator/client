@@ -187,8 +187,12 @@ final class Application
                 $daemon = new Daemon($config, $tick, $status, $reload, [$console, 'write'], $refresh);
                 $daemon->setStopHandler(function () use (&$live): void { $live?->stop(); });
                 $daemon->setShutdownHandler(function () use (&$paper, &$exchange, &$live, &$commercial): void { $live?->close(); $paper?->close(); $commercial?->close($live?->commercialOutstanding() ?? []); $exchange?->close(); });
-                $daemon->setHandler(function (string $command, array $arguments) use (&$runtime, &$db, &$exchange, &$commercial, $daemon): array {
+                $daemon->setHandler(function (string $command, array $arguments) use (&$runtime, &$db, &$exchange, &$commercial, &$paper, &$live, $daemon, $config): array {
                     if ($db === null || $runtime === null) { throw new RuntimeException('Local storage is not ready.'); }
+                    if ($command==='operations.snapshot') {
+                        return \Trademinator\Client\M6\Operations::snapshot($db->pdo(),$config->dataDir,
+                            $daemon->status()['ledger'],$paper?->operations()??[],$live);
+                    }
                     if (in_array($command, ['credits','fallback','priority'], true)) {
                         if ($commercial === null) { throw new RuntimeException('Server commercial integration is disabled.'); }
                         return $commercial->command($command, $arguments);

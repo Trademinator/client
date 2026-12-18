@@ -31,6 +31,8 @@ final class PaperChecks
         $this->schedule->plan($nextMs);
     }
 
+    public function estimate(string $id):?int { return $this->estimates[$id]??null; }
+
     public function update(array $state, int $nowMs): array
     {
         $open = [];

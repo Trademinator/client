@@ -175,6 +175,9 @@ final class Foundation
                 return ['percent'=>\Trademinator\Client\M5\Competition::profile($this->config->dataDir)];
             case 'backup.configure':
                 return ['percent'=>\Trademinator\Client\M5\Competition::profile($this->config->dataDir,$args['percent']??'')];
+            case 'operations.snapshot':
+                if (!$this->commercialCommand) { throw new RuntimeException('unknown_command'); }
+                return ($this->commercialCommand)($command, []);
             case 'market.detail':
                 $market=$args['market']??'';
                 if (!preg_match('/^[a-f0-9-]{36}$/Di',$market)) { throw new RuntimeException('invalid_arguments'); }

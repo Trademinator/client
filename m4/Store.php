@@ -165,6 +165,14 @@ final class Store
         if (!flock($lock, LOCK_EX | LOCK_NB)) { fclose($lock); throw new RuntimeException('Paper run '.$id.' is already running.'); }
         @chmod($path, 0600); return $lock;
     }
+    /** Read the event index without decoding a potentially large paper ledger. */
+    public function latestSequence(string $id): int
+    {
+        $q=$this->db->prepare('SELECT MAX(sequence) FROM events WHERE run_id=?');
+        $q->execute([self::id($id)]);
+        return (int)$q->fetchColumn();
+    }
+
     public function run(string $id): array
     {
         $readAt = Timing::start();

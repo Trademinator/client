@@ -34,7 +34,7 @@ final class OrderObservation
             }
         }
         if (isset($order['role']) && in_array($row['status'],['open','partially_filled'],true)) {
-            $this->visible[]=['role'=>$order['role'],'price'=>$order['price'],'side'=>$order['side'],
+            $this->visible[]=['id'=>$row['id'],'role'=>$order['role'],'price'=>$order['price'],'side'=>$order['side'],
                 'remaining'=>D::sub($order['quantity'],$row['filled']??'0'),'eta'=>$eta];
         }
         $this->accepted[$row['id']] = ['status' => $row['status'], 'eta' => $eta];

@@ -57,7 +57,23 @@ final class Worker
                 $status['events'] = array_slice($status['events'], -64);
                 $publish();
             };
-            $requests = static function () use ($directory,$config): array {
+            $sample=null;
+            $requests = static function (array $next,array $checks) use ($directory,$config,$store,&$status,&$sample): array {
+                // UI sampling never requests an evaluation or a new exchange observation.
+                $flag=$directory.'/sample';
+                if (is_file($flag) && @unlink($flag)) {
+                    try {
+                        $id=$status['run_id'];
+                        $sequence=$store->latestSequence($id);
+                        if (($sample['sequence']??null)!==$sequence) {
+                            $sample=\Trademinator\Client\M6\Operations::paper($store->run($id),$id,$next,$checks);
+                        }
+                        foreach ($sample['markets'] as &$market) { $market['next']=$next[$market['symbol']]??null; }
+                        unset($market);
+                        $sample['sampled']=(int)floor(microtime(true)*1000);
+                        Paths::atomicStatusJson($directory.'/operations.json',$sample);
+                    } catch (\Throwable) { /* UI failures cannot stop trading. */ }
+                }
                 $due = [];
                 foreach (array_keys($config->paperTrading['markets']??[]) as $symbol) {
                     $path=$directory.'/evaluate-'.hash('sha256',$symbol);

@@ -56,7 +56,7 @@ final class Live
             while($clock()<$end && ($keepRunning===null || $keepRunning())) {
                 $loopAt=$clock();
                 if($expectedLoopAt!==null) { Timing::record('worker.scheduler_lag_ms',max(0.0,($loopAt-$expectedLoopAt)*1000)); }
-                foreach ($requests === null ? [] : $requests() as $reason) {
+                foreach ($requests === null ? [] : $requests($next,$checks) as $reason) {
                     if (str_starts_with($reason,'evaluate:')) {
                         $s=substr($reason,9);
                         $requested=(int)floor($loopAt*1000);

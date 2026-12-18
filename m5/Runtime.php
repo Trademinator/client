@@ -563,6 +563,13 @@ final class Runtime
         }
         $this->publish();
     }
+    public function monitor(array $market):array
+    {
+        $phase=$this->journal[self::key($market)]['phase']??null;
+        $ids=$this->journal[self::key($market)]['exchange_ids']??[];
+        return ['pending_ids'=>$ids,'phase'=>$phase,'managed'=>$this->owns($market),'qualified'=>$this->owns($market) && $this->qualified($market)];
+    }
+
     private function publish(): void
     {
         $qualified = 0;

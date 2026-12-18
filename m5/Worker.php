@@ -157,6 +157,8 @@ final class Worker
                 try {
                     $detail=\Trademinator\Client\M6\MarketDetail::live($db,$job['market'],$observation->visible(),
                         $ports['strategy']->midpoint(),$status['backup_due_ms']??$job['next_evaluation_ms']);
+                    $detail['decision']=\Trademinator\Client\M6\Operations::decision([],['reason'=>$reason,
+                        'time_ms'=>$clock(),'backup'=>$result['backup']??[]]);
                     $detailPath=$config->dataDir.'/runtime/detail-'.hash('sha256',$job['market']['id']).'.json';
                     Paths::atomicStatusJson($detailPath,['market'=>$job['market']['id'],'detail'=>$detail]);
                     $status['has_detail']=true;
