@@ -475,7 +475,14 @@ final class Accounting
                 }
             }
             usort($events, static fn ($a, $b) => [$a['at'],$a['priority'],$a['sequence'],$a['key']] <=> [$b['at'],$b['priority'],$b['sequence'],$b['key']]);
-            uasort($pool, [Profit::class,'newest']);
+            // Each currency has its own inventory; unrelated currencies cannot
+            // create an ambiguous same-timestamp key group for one another.
+            $ordered=[];
+            foreach ($byCurrency as $currency=>$marketIds) {
+                $inventory=array_filter($pool,static fn(array $lot):bool=>$lot['currency']===$currency);
+                $ordered+=Profit::ordered($inventory,$account,$currency,$marketMap[$marketIds[0]]['quote_currency']);
+            }
+            $pool=$ordered;
             $allocations = []; $withdrawals = []; $debits = [];
             $groups = [];
             foreach ($events as $event) {

@@ -52,11 +52,16 @@ final class Profit
             'lots'=>array_map(static fn(array $lot):array=>self::lot($lot,$account,$base,$lot['quote_currency']??$quote),array_values($lots))];
     }
 
-    /** Descending original time/key, with fragment ID used only as the final tie. */
-    public static function newest(array $a, array $b): int
+    /** Use the package's whole-inventory ordering; retain Client metadata and array keys. */
+    public static function ordered(array $lots, string $account, string $base, string $quote): array
     {
-        $time=strcmp((new DateTimeImmutable($b['acquired_at']))->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s.u'),
-            (new DateTimeImmutable($a['acquired_at']))->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s.u'));
-        return $time ?: (strcmp($b['lifo_key']??$b['source_key'],$a['lifo_key']??$a['source_key']) ?: strcmp($b['source_key'],$a['source_key']));
+        $keys=[];
+        foreach ($lots as $key=>$lot) { $keys['lot:'.$lot['source_key']]=$key; }
+        $ordered=[];
+        foreach (self::calculator()->orderedLots(self::inventory($lots,$account,$base,$quote)) as $lot) {
+            $key=$keys['lot:'.$lot['lot_id']];
+            $ordered[$key]=$lots[$key];
+        }
+        return $ordered;
     }
 }

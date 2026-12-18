@@ -516,8 +516,8 @@ final class Ledger
             }
         }
         $lots = array_values(array_filter($lots, static fn ($lot) => bccomp($lot['quantity'], '0', self::SCALE) > 0));
-        usort($lots, static fn ($a,$b)=>-\Trademinator\Client\M3\Profit::newest($a,$b));
-        return $lots;
+        return array_reverse(array_values(\Trademinator\Client\M3\Profit::ordered(
+            $lots,$market['account_id'],$market['base_currency'],$market['quote_currency'])));
     }
 
     public function openOrdersCount(string $accountId, ?string $marketId = null): int

@@ -23,7 +23,7 @@ final class ProfitUpgrade
             $history=new History($db,$dataDir);
             $expanded=$history->expand();
             (new Transfers($expanded,$settings))->upgradeLinked();
-            $history->apply($expanded,'profit_strict_lifo_v1');
+            $history->apply($expanded,'profit_'.str_replace('-','_',Profit::identity()['algorithm']));
             if (!$db->integrityCheck()['ok']) { throw new RuntimeException('Profit migration failed ledger integrity verification.'); }
             return true;
         });
