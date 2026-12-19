@@ -16,6 +16,12 @@ final class OrderObservation
     private array $visible=[];
     public function visible():array { return $this->visible; }
 
+    public function closed(string $id):void
+    {
+        unset($this->accepted[$id]);
+        $this->visible=array_values(array_filter($this->visible,static fn($row)=>$row['id']!==$id));
+    }
+
     public function sawPartial(): bool { return $this->partialSeen; }
     public function markWalletReviewed(): void { $this->walletReviewed = true; }
     public function walletReviewed(): bool { return $this->walletReviewed; }

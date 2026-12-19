@@ -27,6 +27,32 @@ final class TwoOrder
         return $budget['ordinary'];
     }
 
+    public static function nearCluster(string $price,array $clusters,string $tick,string $atr):bool
+    {
+        foreach ($clusters as $level) {
+            if (self::relevant($price,$level,$tick,$atr)) { return true; }
+        }
+        return false;
+    }
+
+    public static function compatible(string $side,string $main,string $backup):bool
+    {
+        return $side==='buy'?D::cmp($backup,$main)<0:D::cmp($backup,$main)>0;
+    }
+
+    /** Never expand past hard liquidity, profitable lot, wallet or exchange limits. */
+    public static function mainSize(string $side,string $normal,string $ceiling,string $allocation,
+        string $available,string $minimum,string $step):array
+    {
+        $limit=D::step(D::min($allocation,$available,$ceiling),$step);
+        $quantity=D::step(D::min($normal,$limit),$step);
+        $rest=D::sub(D::step($allocation,$step),$quantity);
+        $dust=D::cmp($rest,'0')>0 && D::cmp($rest,$minimum)<0;
+        $absorb=$dust && D::cmp($quantity,$minimum)>=0 && D::cmp($limit,D::add($quantity,$rest))>=0
+            && ($side==='sell' || D::cmp(D::sub($available,$quantity),$minimum)<0);
+        return [$absorb?$limit:$quantity,$absorb];
+    }
+
     public static function relevant(string $limit,string $target,string $tick,string $atr='0'): bool
     {
         $distance=D::sub(D::max($limit,$target),D::min($limit,$target));

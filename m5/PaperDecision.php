@@ -110,6 +110,7 @@ final class PaperDecision
             $free[$order['reserve_currency']]=D::sub($free[$order['reserve_currency']],$order['reserve_amount']);
             if ($order['reserve_currency']===$base) { $reservedBase=D::add($reservedBase,$order['reserve_amount']); }
             $mainPrice??=$order['price'];
+            if ($order['dedusted']??false) { break; }
         }
         $this->accounting->assertCurrent($m);
         $input=['profit'=>Profit::identity(),'strategy_version'=>Strategy::VERSION,'market'=>$m,

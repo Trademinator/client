@@ -32,6 +32,9 @@ final class Journal
             order_id TEXT NOT NULL, client_id TEXT, role TEXT NOT NULL, parent_id TEXT,
             side TEXT NOT NULL, price TEXT NOT NULL, expires_at_ms INTEGER NOT NULL,
             PRIMARY KEY(account_id,exchange,symbol,order_id));
+            CREATE TABLE IF NOT EXISTS clustered_backups (
+                account_id TEXT NOT NULL, exchange TEXT NOT NULL, symbol TEXT NOT NULL, order_id TEXT NOT NULL,
+                PRIMARY KEY(account_id,exchange,symbol,order_id));
             CREATE TABLE IF NOT EXISTS market_cycles (
             account_id TEXT NOT NULL, exchange TEXT NOT NULL, symbol TEXT NOT NULL,
             slot INTEGER NOT NULL, phase TEXT NOT NULL, exchange_ids TEXT NOT NULL,
@@ -49,6 +52,23 @@ final class Journal
         }
         $q=$this->db->prepare('INSERT INTO managed_orders VALUES (?,?,?,?,?,?,?,?,?,?)');
         $q->execute([...self::key($market),$id,$clientId,$order['role'],$parent,$order['side'],$order['price'],$expiry]);
+    }
+
+    public function cluster(array $market,string $id,bool $record=false):bool
+    {
+        $q=$this->db->prepare($record?'INSERT OR IGNORE INTO clustered_backups VALUES (?,?,?,?)':
+            'SELECT 1 FROM clustered_backups WHERE account_id=? AND exchange=? AND symbol=? AND order_id=?');
+        $q->execute([...self::key($market),$id]);
+        return $record || (bool)$q->fetchColumn();
+    }
+
+    public function reparent(array $market,string $backup,string $main):void
+    {
+        $row=$this->identity($market,$main);
+        if (($row['role']??null)!=='main') { throw new RuntimeException('Missing replacement Main.'); }
+        $q=$this->db->prepare("UPDATE managed_orders SET parent_id=? WHERE account_id=? AND exchange=? AND symbol=? AND order_id=? AND role='backup' AND side=?");
+        $q->execute([$main,...self::key($market),$backup,$row['side']]);
+        if ($q->rowCount()!==1) { throw new RuntimeException('Missing retained Backup.'); }
     }
 
     public function renew(array $market,string $id,int $expiry):void

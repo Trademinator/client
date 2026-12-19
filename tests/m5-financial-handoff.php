@@ -31,6 +31,7 @@ final class HandoffExchange implements ExchangePort
     public array $events=[],$orders=[],$submissions=[];
     public ?Closure $afterRead=null;
     public bool $dynamicMinimum=false;
+    public bool $denyBackup=false;
     public int $walletReads=0,$ruleReads=0;
     public array $wallet=['USD'=>['free'=>'100','used'=>'0','total'=>'100']];
 
@@ -71,6 +72,7 @@ final class HandoffExchange implements ExchangePort
         $this->observed('submission_read');
         if ($beforeWrite===null) { throw new RuntimeException('Missing offline financial handoff guard.'); }
         $beforeWrite();
+        if ($this->denyBackup && $order['role']==='backup') { return ['backup_result'=>'single_order']; }
         $id='offline-order-'.(count($this->submissions)+1);
         $this->submissions[]=$order;$this->events[]='submit';
         $this->orders[$id]=['id'=>$id,'symbol'=>$market['symbol'],'side'=>strtoupper($order['side']),
@@ -237,6 +239,14 @@ try {
     handoffCheck(!$f['ledger']->accountState($f['account'])['reconciled'],
         'own submission invalidation leaves the ledger unverified until the next authoritative snapshot');
     $released=FinancialLease::acquire($f['db']);$released->close();$f['bridge']->close();
+
+    $f=handoffFixture($directory.'/backup-denied');
+    $f['venue']->denyBackup=true;
+    $result=$f['execution']->evaluate($f['market'],$f['now'],$f['now']+60000,$f['consult'],$f['strategy']);
+    handoffCheck($result['backup_result']==='single_order' && $f['journal']->state($f['market'])['phase']==='awaiting_evaluation'
+        && $f['journal']->state($f['market'])['exchange_ids']===['offline-order-1']
+        && $f['venue']->openOrders($f['market'])===['offline-order-1'],'Definitive Backup rejection preserves Main without inventing an exchange ID');
+    $f['bridge']->close();
 
     $f=handoffFixture($directory.'/backup-unknown');
     $f['venue']->afterRead=static function(string $phase)use($f):void {

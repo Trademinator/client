@@ -809,6 +809,7 @@ const operations = (() => {
         }
         for (const [a,m] of markets) {
             const flags = new Set();
+            if (m.backup_warning) flags.add(m.backup_warning);
             if (m.warning && m.warning!=='server_hold') flags.add(m.warning);
             if (m.state==='paused') flags.add('paused');
             if (m.managed && !m.qualified) flags.add('unqualified');

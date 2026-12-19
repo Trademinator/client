@@ -335,7 +335,14 @@ final class CcxtExchange implements ExchangePort
     public function order(array $market,string $exchangeId): array
     {
         $m=$this->scope($market);
-        $row=Normalize::order($this->ccxt->fetch_order($exchangeId,$m['symbol']));
+        $raw=$this->ccxt->fetch_order($exchangeId,$m['symbol']);
+        $row=Normalize::order($raw);
+        if ($row['status']==='rejected') {
+            $info=$raw['info']??[];
+            $reason=$info['rejectReason']??$info['reason']??$info['message']??'';
+            $row+=BackupPolicy::rejection(is_string($reason)?$reason:'');
+            if ($row['backup_result']==='rules') { unset($this->cache[$m['symbol']]); }
+        }
         if ($row['id']!==$exchangeId || $row['symbol']!==$m['symbol']) { throw new RuntimeException('CCXT order identity mismatch.'); }
         unset($row['client_order_id']);
         return $row;
@@ -397,7 +404,20 @@ final class CcxtExchange implements ExchangePort
         $this->writeScope($m,'submit',$order);
         $beforeWrite();
         $this->writeScope($m,'submit',$order,true);
-        $ack=$this->ccxt->create_order($symbol,'limit',$side,$amount,$p,$params);
+        try {
+            $ack=$this->ccxt->create_order($symbol,'limit',$side,$amount,$p,$params);
+        } catch (\ccxt\InsufficientFunds|\ccxt\InvalidOrder|\ccxt\RateLimitExceeded $error) {
+            if (($order['role']??null)!=='backup' || $error instanceof \ccxt\OrderNotFound
+                || $error instanceof \ccxt\DuplicateOrderId || preg_match('/duplicate|timed? out|timeout|unknown status/i',$error->getMessage())) { throw $error; }
+            if ($error instanceof \ccxt\InsufficientFunds) { return ['backup_result'=>'funds']; }
+            if ($error instanceof \ccxt\RateLimitExceeded) {
+                $headers=array_change_key_case($this->ccxt->last_response_headers??[]);
+                return BackupPolicy::rejection('rate limit',$headers['retry-after']??null);
+            }
+            $failure=BackupPolicy::rejection($error->getMessage());
+            if ($failure['backup_result']==='rules') { unset($this->cache[$symbol]); }
+            return $failure;
+        }
         $id=Normalize::id($ack['id']??null);
         // A successful create response may contain only the ID (e.g. Bitso).
         // Persist the real ID immediately via the coordinator, before verification.

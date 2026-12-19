@@ -231,7 +231,7 @@ final class StrategyProvider
     }
 
     /** Current executable price and risk inputs for outstanding commitments, including HOLD. */
-    public function review(array $market,string $side,array $rules):array
+    public function review(array $market,string $side,array $rules,array $signal=[],int $next=0,bool $hasBackup=false):array
     {
         $local=$this->ledger->snapshot($market);
         $risk=ServerApi::validateRisk($this->fetch('risk',$market));
@@ -248,7 +248,27 @@ final class StrategyProvider
         if (D::cmp($bid,'0')<=0 || D::cmp($bid,$ask)>=0) { throw new RuntimeException('Invalid review book.'); }
         $this->ledger->assertCurrent($market,$local);
         $this->midpoint=D::div(D::add($ask,$bid),'2');
-        return ['price'=>Rules::price($rules,$side,$side==='buy'?$ask:$bid),'minimum_profit'=>$this->policy['minimum_profit'],
+        $price=Rules::price($rules,$side,$side==='buy'?$ask:$bid);
+        $input=$signal['evidence']['detail']['market']['signal']??[];
+        $target=null;
+        $clusters=[];
+        if ($next>$now && ($input['backup_context']['supported']??false)) {
+            try {
+                if ($this->history) { $input=$this->history->enrich($input,$market['symbol'],$this->periodMs,$now,$next); }
+                if ($hasBackup && $this->hypothetical) {
+                    if ($this->server) { $input=$this->server->calibration($input,$market['exchange'],$market['symbol'],$next-$now); }
+                    $levels=[];
+                    foreach ($book[$side==='buy'?'bids':'asks'] as $level) {
+                        $levels[]=[Numbers::decimal($level[0]),Numbers::decimal($level[1])];
+                    }
+                    $session=new BackupSession($this->hypothetical,$this->clock);
+                    $target=$session->choose($input,$side,$price,$rules['tick_size'],$levels,$now,$next,static fn()=>true);
+                    $clusters=$session->trace['forecast']['clusters']??[];
+                }
+            } catch (\Throwable) { $target=null; }
+        }
+        $atr=D::value($input['backup_context']['local_atr']??'0');
+        return compact('price','target','atr','clusters')+['minimum_profit'=>$this->policy['minimum_profit'],
             'risk'=>$risk['risk_factor'],'count'=>$local['quote_markets']];
     }
 

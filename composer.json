@@ -41,10 +41,17 @@
         ]
     },
     "scripts": {
+        "test:m61c": [
+            "@php tests/m61c.php",
+            "@php tests/m5.php",
+            "@php tests/m5-financial-handoff.php",
+            "@php tests/m5-strategy-parity.php"
+        ],
         "test:m61a": ["@php tests/m61a.php", "@php tests/m61a-storage.php"],
         "test": [
             "@test:profit",
             "@test:m61a",
+            "@php tests/m61c.php",
             "@php tests/run.php",
             "@php tests/m1.php",
             "@php tests/m2.php",

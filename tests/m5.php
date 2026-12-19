@@ -482,7 +482,12 @@ try {
         public function fetch_order_book($symbol):array{$this->bookRequests[]=$symbol;$this->bookHook?->__invoke();return $this->book;}
         public function amount_to_precision($s,$n):string{return (string)$n;}
         public function price_to_precision($s,$p):string{return (string)$p;}
-        public function create_order(...$args):array{$this->calls[]=$args;return ['id'=>'venue-order'];}
+        public ?Throwable $submissionError=null;
+        public array $last_response_headers=['Retry-After'=>'73'];
+        public function create_order(...$args):array{
+            if ($this->submissionError) { throw $this->submissionError; }
+            $this->calls[]=$args;return ['id'=>'venue-order'];
+        }
         public function cancel_order(...$args):array{$this->calls[]=$args;return [];}
     };
     $adapter=new CcxtExchange($ccxt,$m,$auth,$qual);
@@ -494,6 +499,18 @@ try {
     ok($ccxt->calls[0][1]==='limit'&&$ccxt->calls[0][5]===[],'Bitso CCXT limit GTC, no generated clientOrderId');
     $adapter->cancel($m,'manual-id');
     ok($ccxt->calls[1]===['manual-id','XRP/USD'],'cancel uses actual exchange ID and exact symbol');
+    $backupRequest=['role'=>'backup','side'=>'buy','price'=>'2','quantity'=>'5','time_in_force'=>'GTC'];
+    $ccxt->submissionError=new \ccxt\InvalidOrder('Only one open order per symbol');
+    ok($adapter->submit($m,$backupRequest,$writeGuard)===['backup_result'=>'single_order'],'Confirmed single-order restriction is scoped to Backup');
+    $ccxt->submissionError=new \ccxt\RateLimitExceeded('429');
+    ok($adapter->submit($m,$backupRequest,$writeGuard)===['backup_result'=>'rate_limit','retry_after_ms'=>73000],'CCXT retry time crosses the adapter');
+    $ccxt->submissionError=new \ccxt\InsufficientFunds('private account detail');
+    ok($adapter->submit($m,$backupRequest,$writeGuard)===['backup_result'=>'funds'],'Financial rejection exposes no exchange detail');
+    foreach ([new \ccxt\DuplicateOrderId('duplicate'),new \ccxt\RequestTimeout('timeout')] as $error) {
+        $ccxt->submissionError=$error;
+        refuses(fn()=>$adapter->submit($m,$backupRequest,$writeGuard),'Ambiguous Backup acknowledgement must reach recovery');
+    }
+    $ccxt->submissionError=null;
     $trialCcxt=clone $ccxt;$trialCcxt->calls=[];
     $trialOrder=['side'=>'buy','price'=>'2','quantity'=>'5','time_in_force'=>'GTC'];
     $beforeTrial=[];

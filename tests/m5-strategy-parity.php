@@ -87,6 +87,12 @@ final class ParityVenue implements ExchangePort
     }
     public function cancel(array $market,string $id):void
     {
+        $order=$this->orders[$id];
+        if ($order['side']==='BUY' && D::cmp($this->wallet['USD']['used'],'0')>0) {
+            $released=D::mul($order['price'],D::sub($order['amount'],$order['filled']));
+            $this->wallet['USD']['free']=D::value(D::add($this->wallet['USD']['free'],$released));
+            $this->wallet['USD']['used']=D::value(D::sub($this->wallet['USD']['used'],$released));
+        }
         $this->orders[$id]['status']='cancelled';$this->log[]='cancel';
     }
     public function submit(array $market,array $order,?Closure $beforeWrite=null):array
@@ -116,11 +122,12 @@ function parityFixture(string $directory,array $wallet,array $rules,array $lots=
     $db->pdo()->prepare("UPDATE markets SET state='STOPPING' WHERE id=?")->execute([$other]);
     $market=['account_id'=>$id,'exchange'=>'bitso','symbol'=>'BTC/USD'];
     $settings=['account_id'=>$id,'history_since_ms'=>0,'valuation_quote'=>'USD','currency_markets'=>[]];
+    $venue=new ParityVenue($wallet,$rules);
     $snapshot=static fn():array=>['complete'=>true,'started_at_ms'=>180000,'at_ms'=>180000,
-        'orders'=>$history['orders']??[],'trades'=>$history['trades']??[],
-        'operations'=>[],'markets'=>[],'balances'=>$wallet,'prices'=>[]];
+        'orders'=>$history['orders']??array_values($venue->orders),'trades'=>$history['trades']??[],
+        'operations'=>[],'markets'=>[],'balances'=>$venue->wallet,'prices'=>[]];
     $accounting=new Comptability($db,$settings,$snapshot);
-    $venue=new ParityVenue($wallet,$rules);$journal=new Journal($directory.'/journal-'.$sequence);
+    $journal=new Journal($directory.'/journal-'.$sequence);
     $authorization=new Authorization(['enabled'=>true,'acknowledgement'=>'I_AUTHORIZE_LIVE_ORDERS','scopes'=>[$market]]);
     $qualification=new Qualification([$market+['offline'=>true,'read_only'=>true,'controlled_live'=>true]]);
     $execution=new Execution($journal,$venue,$accounting,$authorization,$qualification,static fn():int=>180000);
@@ -137,7 +144,7 @@ function parityProvider(array $fixture,array $evidence,array $context):StrategyP
         },static fn():int=>$context['now_ms'],[
             'policy'=>$evidence['policy'],'stale_ms'=>$context['stale_ms'],
             'volume_participation'=>$evidence['volume_participation'],'minimum_profit'=>$evidence['minimum_profit'],
-        ],hypothetical:static fn(array $body)=>['comparable'=>true,'action'=>'sell','confidence'=>0.70,
+        ],hypothetical:static fn(array $body)=>['comparable'=>true,'action'=>$evidence['fixture_action']??'sell','confidence'=>0.70,
             'model_id'=>$body['model_id'],'context_id'=>$body['context_id'],'projected_at_ms'=>$body['projected_at_ms'],
             'price'=>$body['candle'][4]]);
 }
@@ -171,6 +178,24 @@ function parityOrders(array $result):array
 $directory=sys_get_temp_dir().'/tm-m5214-parity-'.bin2hex(random_bytes(8));Backup::ensureDirectory($directory);
 try {
     $context=parityContext();$signal=paritySignal();$evidence=parityEvidence();
+    // Exercise the actual live coordinator, journal, M3 lease and profit gates offline.
+    $pair=parityFixture($directory,parityWallet(),parityRules(['highest_fee'=>'0']));
+    $pair['venue']->wallet['USD']=['free'=>'932','used'=>'68','total'=>'1000'];
+    foreach (['main'=>['98','0.5'],'backup'=>['95','0.2']] as $role=>[$price,$amount]) {
+        $pair['venue']->orders[$role]=['id'=>$role,'symbol'=>'BTC/USD','side'=>'BUY','type'=>'LIMIT',
+            'status'=>'open','amount'=>$amount,'filled'=>'0','price'=>$price,'cost'=>'0','timestamp'=>1000,'client_order_id'=>null];
+        $pair['journal']->remember($pair['market'],$role,compact('role','price')+['side'=>'buy'],$role==='backup'?'main':null,null,240000);
+    }
+    $pair['journal']->mark($pair['market'],170000,'awaiting_evaluation',['main','backup'],170000);
+    $review=$signal;
+    $review['evidence']['detail']['market']['signal']['confidence']=0.6;
+    $review['evidence']['detail']['market']['signal']['backup_context']=['supported'=>true,'context_id'=>'fixture','period_ms'=>30000,
+        'server_atr'=>'6','local_atr'=>'6','candles'=>[[150000,'100','101','95','100','1']],
+        'observed'=>[150000,'100','101','95','100','1'],'elapsed_ms'=>30000];
+    $result=parityLive($pair,$review,['fixture_action'=>'buy']+$evidence,$context);
+    parityCheck($pair['venue']->log===['cancel','submit:main'] && ($result['retained']??[])===['backup']
+        && $pair['journal']->identity($pair['market'],'backup')['parent_id']==='fixture-exchange-1'
+        && D::cmp($result['orders'][0]['quantity'],'1.06')===0,'Main replacement preserves Backup and uses reconciled funds once');
     $buy=parityFixture($directory,parityWallet(),parityRules());
     $paper=parityPaper($buy,$signal,$evidence,$context);
     parityCheck($paper['version']==='m5-paper-decisions-v2'&&$paper['strategy_version']==='m5-strategy-v1'

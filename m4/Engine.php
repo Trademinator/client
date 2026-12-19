@@ -79,7 +79,7 @@ class Engine
         }
         foreach($this->state['pending'] as $s=>$signal) {
             if($signal['expires_at_ms']<=$t) { unset($this->state['pending'][$s]);continue; }
-            if(!$this->hasOpen($s) && $this->fresh($s,$t)) { $this->plan($s,$signal,$t);unset($this->state['pending'][$s]); }
+            if($this->canPlan($s,$signal) && $this->fresh($s,$t)) { $this->plan($s,$signal,$t);unset($this->state['pending'][$s]); }
         }
         $this->settle($t);
         if($type==='trade') { $this->trade($symbol,$e,$t); }
@@ -118,6 +118,7 @@ class Engine
             if($o['status']==='pending' && $o['accept_at_ms']<=$t) { $o['status']='open'; }
         } unset($o);
     }
+    protected function canPlan(string $s,array $signal):bool { return !$this->hasOpen($s); }
     private function hasOpen(string $s): bool
     {
         foreach($this->state['orders'] as $o) { if($o['symbol']===$s && self::open($o)) { return true; } }return false;

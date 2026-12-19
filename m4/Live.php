@@ -257,7 +257,7 @@ final class Live
                             $lastEvaluation[$symbol]=$time;
                             unset($manual[$symbol]);
                             // Receiving a book alone cannot recover an unresolved inference failure.
-                            $decision=['type'=>'evaluate','time_ms'=>$time,'symbol'=>$symbol,'action'=>$action,'next_evaluation_ms'=>$next[$symbol],
+                            $decision=['lifecycle'=>'m6.1c','type'=>'evaluate','time_ms'=>$time,'symbol'=>$symbol,'action'=>$action,'next_evaluation_ms'=>$next[$symbol],
                                 'expires_at_ms'=>$response['signal']['expires_at_ms']??$next[$symbol],'intelligence'=>$response];
                             if (($response['signal']['backup_context']['supported']??false)===true && !($gapped[$symbol]??false)) {
                                 if ($source instanceof LiveFeed) {

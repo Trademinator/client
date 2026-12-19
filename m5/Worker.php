@@ -139,6 +139,7 @@ final class Worker
             if (!self::dispatchCurrent($job, $clock())) { $publish('deferred', 'dispatch_window_expired'); return 0; }
             $publish('evaluating', 'evaluating_slot');
             $result = $execution->evaluate($market, $job['slot_ms'], $job['next_evaluation_ms'], $ports['consult'], $ports['strategy']);
+            if (isset($result['retry_after_ms'])) { $status['retry_after_ms']=$result['retry_after_ms']; }
             if (isset($result['backup_result'])) { $status['backup_result']=$result['backup_result']; }
             if (($result['backup_result']??null)==='accepted' && isset($result['backup']['review_ms'])) {
                 $status['backup_due_ms']=$result['backup']['review_ms'];

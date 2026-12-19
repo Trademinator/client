@@ -456,14 +456,17 @@ final class Runtime
             $this->emit('warning','intelligence_unavailable',['symbol'=>$market['symbol'],'exchange'=>$market['exchange']],
                 'Server communication failed. Order monitoring continues.');
         }
-        if (($result['backup_result']??null)==='accepted') { unset($this->backupFailures[$key]); }
-        if (($result['backup_result']??null)==='rejected') {
-            $n=min(10,($this->backupFailures[$key]['count']??0)+1);
-            $delay=$n<3?0:min(3600000,60000*(2**($n-3)));
-            $this->backupFailures[$key]=['count'=>$n,'until'=>$this->now()+$delay];
-            if ($delay) {
-                $this->emit('warning','backup_suspended',['symbol'=>$market['symbol'],'exchange'=>$market['exchange'],
-                    'retry_after_ms'=>$delay],'Repeated Backup rejections. Main remains eligible.');
+        if (isset($result['backup_result'])) {
+            $now=$this->now();
+            $failure=BackupPolicy::update($this->backupFailures[$key]??null,$result,$now);
+            if (!$failure) { unset($this->backupFailures[$key]); }
+            else {
+                $this->backupFailures[$key]=$failure;
+                if ($failure['until']>$now) {
+                    $this->emit('warning','backup_suspended',['symbol'=>$market['symbol'],'exchange'=>$market['exchange'],
+                        'reason'=>$failure['kind'],'retry_after_ms'=>$failure['kind']==='single_order'?null:$failure['until']-$now],
+                        'Backup suspended for this market. Main remains eligible.');
+                }
             }
         }
         if (($result['wallet_reviewed'] ?? null) === true) {
@@ -567,7 +570,10 @@ final class Runtime
     {
         $phase=$this->journal[self::key($market)]['phase']??null;
         $ids=$this->journal[self::key($market)]['exchange_ids']??[];
-        return ['pending_ids'=>$ids,'phase'=>$phase,'managed'=>$this->owns($market),'qualified'=>$this->owns($market) && $this->qualified($market)];
+        $failure=$this->backupFailures[self::key($market)]??null;
+        $paused=($failure['until']??0)>$this->now();
+        return ['backup_warning'=>$paused?($failure['kind']==='single_order'?'backup_disabled':'backup_cooldown'):null,
+            'backup_until_ms'=>$paused && $failure['kind']!=='single_order'?$failure['until']:null,'pending_ids'=>$ids,'phase'=>$phase,'managed'=>$this->owns($market),'qualified'=>$this->owns($market) && $this->qualified($market)];
     }
 
     private function publish(): void
