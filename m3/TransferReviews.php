@@ -20,7 +20,7 @@ final class TransferReviews
     /** Observe before financial validation, which can fail or roll back for missing history. */
     public function observe(string $account, array $batch): void
     {
-        if (($batch['complete'] ?? false) !== true || empty($batch['transfer_labels'])) { return; }
+        if (($batch['complete'] ?? false) !== true || (empty($batch['transfer_labels']) && empty($batch['ndax_cad_tickets']))) { return; }
         $q = $this->db->pdo()->prepare('SELECT exchange FROM exchange_accounts WHERE id=?');
         $q->execute([$account]);
         $exchange = $q->fetchColumn();
@@ -28,11 +28,13 @@ final class TransferReviews
         $this->db->transaction(function () use ($account, $batch, $exchange): void {
             foreach ($batch['operations'] ?? [] as $op) {
                 $proposal = $batch['transfer_labels'][$op['id']] ?? null;
-                if ($proposal === null) { continue; }
                 $kind = $op['kind'] ?? null;
+                $ticket = $exchange === 'ndax' && $kind === 'deposit' && ($op['currency'] ?? null) === 'CAD'
+                    && !isset($op['ndax_transfer']) && ($batch['ndax_cad_tickets'][$op['id']] ?? false) === true;
+                if ($proposal === null && !$ticket) { continue; }
                 if (!in_array($kind, ['deposit','withdrawal'], true)) { throw new RuntimeException('Invalid transfer label evidence.'); }
-                $label = self::safeLabel($proposal, $kind);
-                if ($label['status'] === 'confirmed'
+                $label = $proposal === null ? null : self::safeLabel($proposal, $kind);
+                if ($label !== null && $label['status'] === 'confirmed'
                     && (strtolower($exchange) !== 'bitso' || $label['reason'] !== 'bitso_user_transfer_route'
                         || !$label['evidence']['peer_route'])) {
                     throw new RuntimeException('Invalid transfer label evidence.');
@@ -56,11 +58,21 @@ final class TransferReviews
                 if ($previous !== false && $previous['financial_fingerprint'] !== $fingerprint) {
                     throw new RuntimeException('Conflicting transfer financial evidence.');
                 }
+                if ($label === null) {
+                    // Retire only the old absence-of-routing guess, preserving its audit record.
+                    if ($previous && $previous['status'] === 'pending_confirmation'
+                        && $previous['reason'] === 'supported_exchange_without_external_evidence') {
+                        $this->db->pdo()->prepare("UPDATE transfer_labels SET status='superseded',reason='ndax_cad_deposit_ticket',updated_at=? WHERE id=?")
+                            ->execute([gmdate('c'), $previous['id']]);
+                    }
+                    continue;
+                }
                 $evidence = Numbers::json($label['evidence']);
                 if ($previous !== false) {
                     // Fresh native evidence can confirm an old suggestion. Never downgrade
                     // an established classification or overwrite a human explanation.
-                    if ($previous['status'] === 'pending_confirmation'
+                    if (($previous['status'] === 'pending_confirmation' || ($exchange === 'ndax'
+                        && $previous['status'] === 'superseded' && $previous['reason'] === 'ndax_cad_deposit_ticket'))
                         && ($previous['status'] !== $label['status'] || $previous['reason'] !== $label['reason']
                             || $previous['evidence_json'] !== $evidence)) {
                         $this->db->pdo()->prepare('UPDATE transfer_labels SET status=?,reason=?,evidence_json=?,updated_at=? WHERE id=?')

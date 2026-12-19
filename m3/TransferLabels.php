@@ -23,6 +23,19 @@ final class TransferLabels
         'WithdrawType', 'TemplateFormType', 'TemplateType', 'AccountProviderName',
     ];
 
+    /** A native funding ticket alone provides no evidence of a peer transfer. */
+    public static function cadTicket(array $row, string $kind): bool
+    {
+        $raw = $row['info'] ?? [];
+        return $kind === 'deposit' && ($row['currency'] ?? null) === 'CAD'
+            && ($row['status'] ?? null) === 'ok' && ($row['type'] ?? null) === 'deposit'
+            && is_array($raw) && self::identityPresent($raw['DepositId'] ?? null)
+            && (string)$raw['DepositId'] === ($row['id'] ?? null)
+            && !self::identityPresent($raw['Counterparty'] ?? null)
+            && !isset($row['internal']) && !isset($row['referenceAccount'])
+            && in_array(strtolower((string)($raw['ReferenceType'] ?? '')), ['', 'deposit', '2'], true);
+    }
+
     public static function suggest(string $exchange, array $row, string $kind): ?array
     {
         $exchange = strtolower($exchange);
@@ -37,6 +50,7 @@ final class TransferLabels
             return null;
         }
         $raw = $row['info'] ?? [];
+        if ($exchange === 'ndax' && self::cadTicket($row, $kind)) { return null; }
         $scopes = [$row, $raw];
         if (isset($raw['details'])) {
             if (!is_array($raw['details'])) {

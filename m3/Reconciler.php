@@ -44,6 +44,29 @@ final class Reconciler
         }
         return ['since_ms' => $since,'known_orders' => $orders,'symbols' => array_column($this->accounting->rows('SELECT symbol FROM markets WHERE account_id=?', [$account]), 'symbol')];
     }
+    /** Only reuse a completed NDAX order when the fresh account scan reproduces every fill. */
+    public function matchingFill(string $account, string $id, string $symbol, array $observed): ?array
+    {
+        if (!$observed) { return null; }
+        $row = $this->accounting->rows("SELECT o.* FROM orders o
+            JOIN markets m ON m.id=o.market_id AND m.account_id=o.account_id
+            WHERE o.account_id=? AND o.exchange_order_id=? AND m.symbol=? AND o.status='filled'",
+            [$account, $id, $symbol])[0] ?? null;
+        if (!$row || bccomp($row['quantity'], $row['filled_quantity'], 24) !== 0) { return null; }
+        $meta = Numbers::decode($row['metadata_json'])['m3'] ?? [];
+        $fills = $meta['fills'] ?? [];
+        if (($meta['submission'] ?? null) !== 'confirmed' || count($fills) !== count($observed)) { return null; }
+        foreach ($observed as $trade) {
+            if (($fills[$trade['id']] ?? null) !== $trade || $trade['side'] !== $row['side']
+                || $trade['order'] !== $id || $trade['symbol'] !== $symbol) { return null; }
+            unset($fills[$trade['id']]);
+        }
+        return ['id'=>$id, 'symbol'=>$symbol, 'side'=>$row['side'], 'type'=>$row['order_type'],
+            'status'=>'filled', 'amount'=>$row['quantity'], 'filled'=>$row['filled_quantity'],
+            'price'=>$row['price'], 'cost'=>$row['cost_amount'], 'timestamp'=>Numbers::ms($row['occurred_at']),
+            'client_order_id'=>$meta['client_order_id'] ?? null];
+    }
+
     /** Quantity attribution is independent of prices; reject it before expensive public lookups. */
     public function validateInventory(string $account, array $batch, array $settings): void
     {

@@ -178,6 +178,15 @@ final class CcxtAccount
                 $wanted[$order['id']] = $order['symbol'];
             }
             foreach ($wanted as $id => $symbol) {
+                if ($this->exchange === 'ndax' && isset($context['startup_match'])
+                    && !isset($orders[$id]) && !isset($context['known_orders'][$id])) {
+                    $match = $context['startup_match']((string)$id, $symbol, $observedByOrder[$id] ?? []);
+                    if ($match !== null) {
+                        $orders[$id] = $match;
+                        $this->progress['orders_reused'] = ($this->progress['orders_reused'] ?? 0) + 1;
+                        continue;
+                    }
+                }
                 // Absence from open-orders never means filled or cancelled.
                 if (!isset($orders[$id])) {
                     try {
@@ -356,7 +365,7 @@ final class CcxtAccount
                             throw new RuntimeException('NDAX wallet changed during history verification.');
                         }
                     }
-                    [$operations, $transferLabels] = $this->readTransfers($transferSince);
+                    [$operations, $transferLabels, $tickets] = $this->readTransfers($transferSince);
                     $balance = $this->closingBalance($balanceBefore);
                     // Discard both funding lists on a late foreign invalidation.
                     // Leave the final comparison to Runtime if the retry budget is spent.
@@ -366,7 +375,7 @@ final class CcxtAccount
             } else {
                 // Transfer status may settle long after its creation timestamp.
                 $transferSince = $this->rest instanceof BitsoReadClient || $kraken || $this->exchange==='ndax' ? ($context['transfer_since_ms'] ?? $since) : $since;
-                [$operations, $transferLabels] = $this->readTransfers($transferSince);
+                [$operations, $transferLabels, $tickets] = $this->readTransfers($transferSince);
             }
             if ($kraken) {
                 $this->requestContext=['operation'=>'kraken_ledger_audit','phase'=>'ledger_reconciliation'];
@@ -403,6 +412,7 @@ final class CcxtAccount
             }
             $at = (int)floor(microtime(true) * 1000);
             return ['at_ms' => $at,'started_at_ms' => $started,'since_ms' => $since,'balances' => $balance,'orders' => array_values($orders),'trades' => array_values($trades),
+                'ndax_cad_tickets' => $tickets ?? [],
                 'operations' => array_values($operations),'transfer_labels' => $transferLabels,
                 'unclassified_movements' => array_values($unclassifiedMovements),
                 'movement_scope'=>['account'=>$this->account['account_id']??null,'exchange'=>$this->exchange,
@@ -454,7 +464,7 @@ final class CcxtAccount
 
     private function readTransfers(int $transferSince): array
     {
-        $operations = $transferLabels = [];
+        $tickets = $operations = $transferLabels = [];
         foreach (['fetch_deposits' => 'deposit','fetch_withdrawals' => 'withdrawal'] as $method => $kind) {
             foreach ($this->history($method, null, $transferSince) as $row) {
                 $op = Normalize::operation($row, $kind);
@@ -465,6 +475,9 @@ final class CcxtAccount
                     $label = $this->rest instanceof BitsoReadClient
                         ? ($row['m3_transfer_label'] ?? null)
                         : TransferLabels::suggest($this->exchange, $row, $kind);
+                    if ($this->exchange === 'ndax' && TransferLabels::cadTicket($row, $kind)) {
+                        $tickets[$op['id']] = true;
+                    }
                     if ($label !== null) { $transferLabels[$op['id']] = $label; }
                 }
             }
@@ -474,7 +487,7 @@ final class CcxtAccount
                 ['phase'=>'ndax_account_ledger']);
             NdaxMovements::collect($rows,$transferSince,$operations,$transferLabels);
         }
-        return [$operations, $transferLabels];
+        return [$operations, $transferLabels, $tickets];
     }
 
     private function closingBalance(array $balanceBefore): array

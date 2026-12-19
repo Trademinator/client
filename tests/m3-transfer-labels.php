@@ -237,6 +237,29 @@ try {
     check($captured[$op['id']] === $op && $captured[$op['id']]['fees'] === [['currency'=>'USD','cost'=>'0.25']],
         'snapshot labeling preserves normalized amounts, fees and evidence exactly');
     check(!str_contains(Numbers::json($snapshot),'PRIVATE_'),'snapshot excludes native private transfer metadata');
+    $cadRest = new TransferRest();
+    $cadRest->id = 'ndax';
+    $cadAdapter = new CcxtAccount('ndax',$s,$a,$cadRest);
+    $readCad = fn() => await($cadAdapter->snapshot(['symbols'=>[],'known_orders'=>[],'since_ms'=>0]));
+    foreach (range(1,11) as $n) {
+        $cadRest->deposits[] = rawTransfer((string)$n, ['currency'=>'CAD','fee'=>null,'type'=>'deposit',
+            'info'=>$n===11 ? ['ReferenceType'=>'Transfer','Counterparty'=>42] : []]);
+    }
+    $legacyCad = $readCad();
+    $reviews->observe($otherExchange,$legacyCad);
+    check($reviews->pending($otherExchange)['count']===11,'legacy NDAX guesses reproduced');
+    foreach (range(1,10) as $n) { $cadRest->deposits[$n-1]['info'] = ['DepositId'=>$n]; }
+    $cad = $readCad();
+    check($cad['operations']===$legacyCad['operations'] && count($cad['transfer_labels'])===1,
+        'ten native CAD deposits keep their accounting and leave one peer transfer');
+    $reviews->observe($otherExchange,$cad);
+    $reviews->observe($otherExchange,$cad);
+    check($reviews->pending($otherExchange)['count']===1 && $reviews->confirmed($otherExchange)['count']===0,
+        'replayed tickets retire only the pending fallback suggestions without confirming ownership');
+    $cadRest->deposits[0]['internal'] = true;
+    $reviews->observe($otherExchange,$readCad());
+    check($reviews->pending($otherExchange)['count']===2,'later explicit internal evidence restores review');
+
     $ledgerRest = new TransferRest();
     $ledgerRest->id = 'ndax'; $ledgerRest->has = ['fetchLedger'=>true];
     $ledgerRest->ledger = [array_replace($ndax,['id'=>'ledger-private-id','referenceId'=>'ledger-operation',
