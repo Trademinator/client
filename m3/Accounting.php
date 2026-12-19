@@ -152,6 +152,11 @@ final class Accounting
                 'metadata' => $meta]);
         }
         foreach ($batch['operations'] as $op) {
+            if (isset($op['ndax_dust']) || isset($op['ndax_transfer'])) {
+                if (($this->rows('SELECT exchange FROM exchange_accounts WHERE id=?',[$account])[0]['exchange']??null)!=='ndax') {
+                    throw new RuntimeException('NDAX movement account mismatch.');
+                }
+            }
             $income=$op['income']??null;
             $event=$op['exchange_event']??null;
             if (($event!==null || preg_match('/^(deposit|withdrawal):exchange-event:/D',$op['id']))
@@ -183,6 +188,8 @@ final class Accounting
             if ($existing !== null) {
                 $meta = Numbers::decode($existing['metadata_json']);
                 $previous = $meta['m3']['evidence'] ?? null;
+                if ((isset($op['ndax_dust']) || isset($previous['ndax_dust']) || isset($op['ndax_transfer']) || isset($previous['ndax_transfer']))
+                    && $previous!==$op) { throw new RuntimeException('Conflicting NDAX ledger evidence.'); }
                 if (($previous['exchange_event']??null)!==$event || ($event!==null && $previous!==$op)) {
                     throw new RuntimeException('Movement decision conflicts with ledger evidence.');
                 }
@@ -250,6 +257,7 @@ final class Accounting
     }
     private static function acquisitionBasis(array $batch,array $op,?array $market):?array
     {
+        if (isset($op['ndax_dust'])) { return null; }
         $basis=$batch['prices'][$op['id']]??null;
         if (!isset($op['income']) && !isset($op['exchange_event'])) { return $basis; }
         $debit=$op['exchange_event']['debit']??null;
@@ -425,6 +433,7 @@ final class Accounting
                     $pool[$lot['source_key']] = $lot;
                 }
             }
+            $dust = new NdaxDustBasis();
             $events = [];
             foreach ($this->rows('SELECT * FROM orders WHERE account_id=?', [$account]) as $order) {
                 $market = $marketMap[$order['market_id']];
@@ -459,6 +468,8 @@ final class Accounting
                 }
             }
             foreach ($this->rows('SELECT * FROM operations WHERE account_id=?', [$account]) as $op) {
+                $conversion=Numbers::decode($op['metadata_json'])['m3']['evidence']['ndax_dust']??null;
+                if ($conversion && $op['kind']==='deposit') { $dust->register($op,$conversion,$marketMap); }
                 $event = ['at' => $op['occurred_at'], 'sequence' => [$op['exchange_operation_id']],
                     'priority' => 2, 'table' => 'operations', 'row' => $op];
                 if ($op['kind'] === 'withdrawal') {
@@ -563,6 +574,10 @@ final class Accounting
                                 }
                             }
                             unset($lot);
+                            if ($event['kind']==='withdrawal') {
+                                $conversion=Numbers::decode($event['row']['metadata_json'])['m3']['evidence']['ndax_dust']??null;
+                                if ($conversion) { $dust->consume($this,$pool,$event['row'],$conversion,$result['matches']); }
+                            }
                             if ($event['kind'] === 'withdrawal') { $withdrawals[$event['row']['id']] = $taken; }
                         }
                         $completed[$execution] = true;
@@ -579,6 +594,7 @@ final class Accounting
                     }
                 }
             }
+            $dust->finish();
             foreach ($allocations as $a) {
                 $columns = array_keys($a);
                 $this->execute('INSERT INTO buys_vs_sells('.implode(',', $columns).') VALUES('.implode(',', array_fill(0, count($a), '?')).')', array_values($a));

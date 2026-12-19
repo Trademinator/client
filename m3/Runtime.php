@@ -266,6 +266,23 @@ final class Runtime
                         if ($this->closed) { throw new RuntimeException('Weekly review stopped.'); }
                         $this->financialLeases[$id]=FinancialLease::acquire($this->db);
                     } finally { fclose($guard); }
+                } elseif ($this->accountExchanges[$id] === 'ndax' && $this->clients[$id] instanceof CcxtAccount) {
+                    // Only the account-local order scan may span other wallets' invalidations.
+                    // No transfer evidence, pricing or ledger writes cross this boundary.
+                    $checkpoint = function () use ($id, &$captureState): bool {
+                        if ($this->closed) { throw new RuntimeException('NDAX capture stopped.'); }
+                        $this->financialLeases[$id]->assertHeld($this->db);
+                        $current = FinancialGeneration::snapshot($this->db);
+                        if ($current === $captureState) { return false; }
+                        $conflict = new SnapshotSuperseded($captureState, $current);
+                        if (!isset($current[$id]) || isset($conflict->changes[$id])
+                            || !$conflict->changes || array_diff($conflict->changes, ['invalidation'])) {
+                            throw $conflict;
+                        }
+                        $captureState = $current;
+                        return true;
+                    };
+                    $batch = await($this->clients[$id]->snapshot($context, $checkpoint));
                 } else {
                     $batch=await($this->clients[$id]->snapshot($context));
                 }
@@ -655,6 +672,9 @@ final class Runtime
             }
             if ($command === 'deposit-basis') {
                 return $this->reconciler->basis($args['operation'] ?? '', $args['price'] ?? '', $args['reason'] ?? '');
+            }
+            if ($command === 'ndax-transfer-ack') {
+                return $this->transferReviews->acknowledgeNdax($args['account']??'', $args['approve']??'');
             }
             if ($command === 'transfer-link') {
                 if (($args['approve'] ?? '') !== 'yes') {

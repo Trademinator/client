@@ -214,6 +214,7 @@ final class Reconciler
         return $this->db->transaction(function () use ($operation, $price, $reason): array {
             $row = $this->accounting->rows("SELECT * FROM operations WHERE id=? AND kind='deposit'", [$operation])[0] ?? throw new RuntimeException('Unknown deposit.');
             $meta = Numbers::decode($row['metadata_json']);
+            if (isset($meta['m3']['evidence']['ndax_dust'])) { throw new RuntimeException('Dust basis comes from consumed lots.'); }
             if (isset($meta['m3']['transfer'])) {
                 throw new RuntimeException('Linked transfer basis comes from original BUY lots.');
             }

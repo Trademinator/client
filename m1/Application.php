@@ -59,7 +59,7 @@ final class Application
             if (in_array($command, ['status','stop','reload'], true)) {
                 self::output(Control::request($config, $command)); return 0;
             }
-            if (in_array($command, ['credits','fallback','priority','subscriptions','markets','market-activate','market-stop','market-checks','server-refresh','accounts','account-add','exchange-status','exchange-refresh','exchange-adjust','deposit-basis','transfer-link','hard-h-propose','hard-h-promote'], true)) {
+            if (in_array($command, ['credits','fallback','priority','subscriptions','markets','market-activate','market-stop','market-checks','server-refresh','accounts','account-add','exchange-status','exchange-refresh','exchange-adjust','deposit-basis','ndax-transfer-ack','transfer-link','hard-h-propose','hard-h-promote'], true)) {
                 $arguments = array_intersect_key($options, array_flip(['account','subscription','market','exchange','label','operation','price','reason','withdrawal','deposit','approve','currency']));
                 foreach (['offset'=>1000000, 'limit'=>100] as $field=>$max) {
                     if (!isset($options[$field])) { continue; }
@@ -210,7 +210,7 @@ final class Application
                         catch (Throwable) { $result['warning'] = 'account_created_reporting_failed'; }
                         return $result;
                     }
-                    if (in_array($command, ['exchange-status','exchange-refresh','exchange-adjust','deposit-basis','transfer-link','hard-h-propose','hard-h-promote'], true)) { return $exchange->command($command, $arguments); }
+                    if (in_array($command, ['exchange-status','exchange-refresh','exchange-adjust','deposit-basis','ndax-transfer-ack','transfer-link','hard-h-propose','hard-h-promote'], true)) { return $exchange->command($command, $arguments); }
                     return $runtime->command($command, $arguments);
                 });
                 try { return $daemon->run((int)$seconds); } finally { $live?->close(); $paper?->close(); $exchange?->close(); }
@@ -319,6 +319,7 @@ M3 account commands (daemon running):
   php bin/client.php exchange-status [--config=PATH]
   php bin/client.php exchange-refresh --account=UUID [--config=PATH]
   php bin/client.php deposit-basis --operation=UUID --price=DECIMAL --reason=TEXT [--config=PATH]
+  php bin/client.php ndax-transfer-ack --account=UUID --approve=REVIEW_REF [--config=PATH]
   php bin/client.php transfer-link --withdrawal=UUID --deposit=UUID --approve=yes [--config=PATH]
   php bin/client.php hard-h-propose --account=UUID [--config=PATH]
   php bin/client.php hard-h-promote --account=UUID --approve=TOKEN [--config=PATH]

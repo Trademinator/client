@@ -219,3 +219,19 @@ credentials, existing local test evidence or old locally compiled executables.
 The locked Composer vendor directory and upstream licences are included. Preserve those separately before replacing the checkout.
 Do not copy an M0 SQLite database over the M1 database: M0 quote-history tables
 are not an M1 accounting ledger.
+
+### NDAX dust and transfer review
+
+NDAX reconciliation uses the Trademinator CCXT fork's signed account ledger in addition to trade, deposit and withdrawal history. The Client requests 10,000 account postings. A response that fills this window stops reconciliation because earlier records could be missing. A shorter response cannot prove that the exchange has retained all historical data.
+
+M3 recognizes ManualEntry codes 109, 110 and 111 from observed NDAX dust conversions. Within one account it requires distinct outgoing assets, then one gross credit, then one fee in the received asset, all within one second. This window is a Client safeguard. NDAX gives each leg its own reference. Unexpected sequences, duplicate identities and partial groups at the history boundary block import. The Client uses posted fees at their original precision.
+
+Outgoing inventory is consumed in LIFO order. The combined acquisition cost carries into the net proceeds when all matched costs are known and in the destination quote currency. Otherwise basis remains unknown. The operation records retain conversion evidence and cannot be matched as cross-wallet transfers.
+
+An NDAX Transfer / Other credit appears in exchange-status under transfer_review. The posted amount contributes to reconciliation. Its origin remains unverified. If you recognize the receipt but cannot establish the source, use the exact account and pending review reference after inspecting the amount and date.
+
+```sh
+php bin/client.php ndax-transfer-ack --config=config.local.json --account=ACCOUNT_UUID --approve=REVIEW_REF
+```
+
+This records receipt with unknown origin. It does not create an adjustment, assign a counterparty, authorize an order or change acquisition costs. The financial lease must be available.

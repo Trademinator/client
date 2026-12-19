@@ -54,6 +54,9 @@ final class SyncDiagnostics
     ];
 
     private const LOCAL = [
+        'NDAX ledger evidence is incomplete or ambiguous.',
+        'NDAX trades or open orders changed during history verification.',
+        'NDAX wallet changed during history verification.',
         'Financial evidence changed during snapshot capture.',
         'Financial evidence changed before invalidation.',
         'Financial evidence changed during final reconciliation.',

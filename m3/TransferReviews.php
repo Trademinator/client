@@ -82,6 +82,18 @@ final class TransferReviews
         return $this->projection($account, 'pending_confirmation', $limit);
     }
 
+    /** Acknowledges an observed credit only. Never infer its origin or edit financial records. */
+    public function acknowledgeNdax(string $account, string $ref): array
+    {
+        $q=$this->db->pdo()->prepare("UPDATE transfer_labels SET status='explained',reason='ndax_receipt_origin_unknown',updated_at=?
+            WHERE id=? AND account_id=? AND kind='deposit' AND status='pending_confirmation'
+            AND reason='ndax_transfer_reference' AND exchange_operation_id LIKE 'deposit:ndax-transfer:%'
+            AND EXISTS (SELECT 1 FROM exchange_accounts WHERE id=? AND exchange='ndax')");
+        $q->execute([gmdate('c'),$ref,$account,$account]);
+        if ($q->rowCount()!==1) { throw new RuntimeException('Pending NDAX receipt required.'); }
+        return ['ref'=>$ref,'receipt_acknowledged'=>true,'origin'=>'unknown','financial_records_changed'=>false];
+    }
+
     public function confirmed(string $account, int $limit = 100): array
     {
         return $this->projection($account, 'confirmed', $limit);

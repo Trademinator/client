@@ -13,6 +13,7 @@ use function React\Async\await;
 /** Read-only capability surface. No order submission, cancellation, transfer or withdrawal methods. */
 final class CcxtAccount
 {
+    private const MAX_NDAX_FUNDING_RETRIES = 2;
     private object $rest;
     private ?object $pro = null;
     private array $options;
@@ -65,9 +66,10 @@ final class CcxtAccount
     {
         return $this->rest;
     }
-    public function snapshot(array $context): PromiseInterface
+    /** The daemon supplies a checkpoint only while it owns the financial lease. */
+    public function snapshot(array $context, ?\Closure $ndaxCheckpoint = null): PromiseInterface
     {
-        return async(function () use ($context): array {
+        return async(function () use ($context, $ndaxCheckpoint): array {
             $started = (int)floor(microtime(true) * 1000);
             $this->requestContext = [];
             $this->progress = ['requests_started' => 0, 'requests_finished' => 0];
@@ -157,16 +159,11 @@ final class CcxtAccount
                 }
             } else {
                 $historySymbols = $accountWide ? [null] : $symbols;
-                foreach ($historySymbols as $symbol) {
-                    foreach ($this->history('fetch_my_trades', $symbol, $since) as $row) {
-                        $trade = Normalize::trade($row);
-                        $trades[$trade['symbol'].'|'.$trade['id']] = $trade;
-                    }
-                    foreach ($this->history('fetch_open_orders', $symbol, null) as $row) {
-                        $o = Normalize::order($row);
-                        $orders[$o['id']] = $o;
-                        $open[$o['id']] = true;
-                    }
+                [$trades, $orders] = $this->scanTradesAndOpenOrders($historySymbols, $since);
+                $open = array_fill_keys(array_keys($orders), true);
+                if ($ndaxCheckpoint !== null && $this->exchange === 'ndax') {
+                    // Save only a digest of the two lists before adding per-order details.
+                    $scan = self::scanDigest($trades, $orders);
                 }
             }
             $historicalSymbols = [];
@@ -338,24 +335,38 @@ final class CcxtAccount
                         if ($label !== null) { $transferLabels[$op['id']] = $label; }
                     }
                 }
-            } else {
-                // Transfer status may settle long after its creation timestamp.
-                // Re-read from the configured/Hard H0 boundary, not the trade cursor.
-                $transferSince = $this->rest instanceof BitsoReadClient || $kraken ? ($context['transfer_since_ms'] ?? $since) : $since;
-                foreach (['fetch_deposits' => 'deposit','fetch_withdrawals' => 'withdrawal'] as $method => $kind) {
-                    foreach ($this->history($method, null, $transferSince) as $row) {
-                        $op = Normalize::operation($row, $kind);
-                        if ($op !== null) {
-                            $operations[$op['id']] = $op;
-                            // Bitso has already classified before scrubbing native metadata.
-                            // A null result must not become a guess from the redacted row.
-                            $label = $this->rest instanceof BitsoReadClient
-                                ? ($row['m3_transfer_label'] ?? null)
-                                : TransferLabels::suggest($this->exchange, $row, $kind);
-                            if ($label !== null) { $transferLabels[$op['id']] = $label; }
+            } elseif (isset($scan)) {
+                // No history cache survives this call. Before reusing the verified
+                // orders, repeat both account-wide lists and compare every field.
+                $transferSince = $context['transfer_since_ms'] ?? $since;
+                $changed = $ndaxCheckpoint();
+                for ($attempt = 0; ; ++$attempt) {
+                    if ($changed) {
+                        $this->progress['ndax_history_rechecks'] = ($this->progress['ndax_history_rechecks'] ?? 0) + 1;
+                        $fresh = $this->scanTradesAndOpenOrders($historySymbols, $since);
+                        if (self::scanDigest(...$fresh) !== $scan) {
+                            throw new RuntimeException('NDAX trades or open orders changed during history verification.');
+                        }
+                        unset($fresh);
+                        // Another wallet may have invalidated during the list scan.
+                        // Start the all-account guard BEFORE reading fresh funding.
+                        $ndaxCheckpoint();
+                        $opening = Normalize::balances($this->read('fetch_balance', [], ['phase' => 'funding_balance']));
+                        if ($opening !== $balanceBefore) {
+                            throw new RuntimeException('NDAX wallet changed during history verification.');
                         }
                     }
+                    [$operations, $transferLabels] = $this->readTransfers($transferSince);
+                    $balance = $this->closingBalance($balanceBefore);
+                    // Discard both funding lists on a late foreign invalidation.
+                    // Leave the final comparison to Runtime if the retry budget is spent.
+                    if ($attempt >= self::MAX_NDAX_FUNDING_RETRIES || !$ndaxCheckpoint()) { break; }
+                    $changed = true;
                 }
+            } else {
+                // Transfer status may settle long after its creation timestamp.
+                $transferSince = $this->rest instanceof BitsoReadClient || $kraken || $this->exchange==='ndax' ? ($context['transfer_since_ms'] ?? $since) : $since;
+                [$operations, $transferLabels] = $this->readTransfers($transferSince);
             }
             if ($kraken) {
                 $this->requestContext=['operation'=>'kraken_ledger_audit','phase'=>'ledger_reconciliation'];
@@ -380,10 +391,7 @@ final class CcxtAccount
                 ksort($beforeOpen);ksort($afterOpen);
                 if ($beforeOpen!==$afterOpen) { throw new RuntimeException('Kraken open orders changed during reconciliation.'); }
             }
-            $balance = Normalize::balances($this->read('fetch_balance', [], ['phase' => 'closing_balance']));
-            if ($balanceBefore !== $balance) {
-                throw new RuntimeException('Wallet changed during reconciliation; repeat the account snapshot.');
-            }
+            if (!isset($balance)) { $balance = $this->closingBalance($balanceBefore); }
             $quotes = [];
             foreach ($context['symbols'] as $symbol) {
                 if (isset($loaded[$symbol]) && $this->supports('fetchTicker')) {
@@ -417,6 +425,67 @@ final class CcxtAccount
             throw $error;
         });
     }
+    private function scanTradesAndOpenOrders(array $symbols, int $since): array
+    {
+        $trades = $orders = [];
+        foreach ($symbols as $symbol) {
+            foreach ($this->history('fetch_my_trades', $symbol, $since) as $row) {
+                $trade = Normalize::trade($row);
+                $key = $trade['symbol'].'|'.$trade['id'];
+                if ($this->exchange === 'ndax' && isset($trades[$key]) && $trades[$key] !== $trade) {
+                    throw new RuntimeException('Conflicting exchange trade identity.');
+                }
+                $trades[$key] = $trade;
+            }
+            foreach ($this->history('fetch_open_orders', $symbol, null) as $row) {
+                $order = Normalize::order($row);
+                $orders[$order['id']] = $order;
+            }
+        }
+        return [$trades, $orders];
+    }
+
+    private static function scanDigest(array $trades, array $orders): string
+    {
+        ksort($trades, SORT_STRING);
+        ksort($orders, SORT_STRING);
+        return hash('sha256', serialize([$trades, $orders]));
+    }
+
+    private function readTransfers(int $transferSince): array
+    {
+        $operations = $transferLabels = [];
+        foreach (['fetch_deposits' => 'deposit','fetch_withdrawals' => 'withdrawal'] as $method => $kind) {
+            foreach ($this->history($method, null, $transferSince) as $row) {
+                $op = Normalize::operation($row, $kind);
+                if ($op !== null) {
+                    $operations[$op['id']] = $op;
+                    // Bitso has already classified before scrubbing native metadata.
+                    // A null result must not become a guess from the redacted row.
+                    $label = $this->rest instanceof BitsoReadClient
+                        ? ($row['m3_transfer_label'] ?? null)
+                        : TransferLabels::suggest($this->exchange, $row, $kind);
+                    if ($label !== null) { $transferLabels[$op['id']] = $label; }
+                }
+            }
+        }
+        if ($this->exchange==='ndax') {
+            $rows=$this->read('fetch_ledger',[null,null,null,['Depth'=>10000,'rejectAtDepth'=>true]],
+                ['phase'=>'ndax_account_ledger']);
+            NdaxMovements::collect($rows,$transferSince,$operations,$transferLabels);
+        }
+        return [$operations, $transferLabels];
+    }
+
+    private function closingBalance(array $balanceBefore): array
+    {
+        $balance = Normalize::balances($this->read('fetch_balance', [], ['phase' => 'closing_balance']));
+        if ($balanceBefore !== $balance) {
+            throw new RuntimeException('Wallet changed during reconciliation; repeat the account snapshot.');
+        }
+        return $balance;
+    }
+
     /** Request metadata only; never persist/return credentials, IDs, params or signed URLs. */
     private function read(string $method, array $arguments = [], array $context = []): mixed
     {

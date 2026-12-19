@@ -94,6 +94,8 @@
             "@php tests/m4-timing-live.php",
             "@php tests/m4-operational-status.php",
             "@php tests/m5.php",
+            "@php tests/m3-ndax-dust.php",
+            "@php tests/m3-ndax-reconciliation.php",
             "@php tests/m3-financial-preparation.php",
             "@php tests/m5-financial-handoff.php",
             "@php tests/m5-preparation-copy.php",
@@ -144,6 +146,8 @@
             "@php tests/m3-cryptocom-snapshot.php",
             "@php tests/m3-cryptocom-balance.php",
             "@php tests/m3-kraken-history.php",
+            "@php tests/m3-ndax-dust.php",
+            "@php tests/m3-ndax-reconciliation.php",
             "@php tests/m3-financial-preparation.php"
         ],
         "test:m4": [
@@ -175,6 +179,8 @@
             "@php tests/m3-cryptocom-snapshot.php",
             "@php tests/m3-cryptocom-balance.php",
             "@php tests/m3-kraken-history.php",
+            "@php tests/m3-ndax-dust.php",
+            "@php tests/m3-ndax-reconciliation.php",
             "@php tests/m3-financial-preparation.php",
             "@php tests/m5-financial-handoff.php",
             "@php tests/m5-preparation-copy.php",

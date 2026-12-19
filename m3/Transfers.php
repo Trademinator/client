@@ -30,14 +30,18 @@ final class Transfers
         $rows = $this->operations();
         $pairs = [];
         foreach ($rows as $w) {
-            if ($w['kind'] !== 'withdrawal' || isset(Numbers::decode($w['metadata_json'])['m3']['transfer'])
-                || isset(Numbers::decode($w['metadata_json'])['m3']['evidence']['exchange_event'])) {
+            if ($w['kind'] !== 'withdrawal') { continue; }
+            $wm=Numbers::decode($w['metadata_json'])['m3']??[];
+            if (isset($wm['transfer']) || isset($wm['evidence']['ndax_dust'])
+                || isset($wm['evidence']['ndax_transfer']) || isset($wm['evidence']['exchange_event'])) {
                 continue;
             }
             foreach ($rows as $d) {
                 if ($d['kind'] !== 'deposit' || $d['account_id'] === $w['account_id'] || $d['currency'] !== $w['currency'] || isset(Numbers::decode($d['metadata_json'])['m3']['transfer'])) {
                     continue;
                 }
+                $evidence=Numbers::decode($d['metadata_json'])['m3']['evidence']??[];
+                if (isset($evidence['ndax_dust']) || isset($evidence['ndax_transfer'])) { continue; }
                 if (isset(Numbers::decode($d['metadata_json'])['m3']['evidence']['income'])) { continue; }
                 if (isset(Numbers::decode($d['metadata_json'])['m3']['evidence']['exchange_event'])) { continue; }
                 $score = $this->score($w, $d);
@@ -155,7 +159,8 @@ final class Transfers
             }
             $wm = Numbers::decode($w['metadata_json']);
             $dm = Numbers::decode($d['metadata_json']);
-            if (isset($wm['m3']['evidence']['exchange_event']) || isset($dm['m3']['evidence']['exchange_event'])) {
+            if (isset($wm['m3']['evidence']['ndax_dust']) || isset($dm['m3']['evidence']['ndax_dust'])
+                || isset($wm['m3']['evidence']['exchange_event']) || isset($dm['m3']['evidence']['exchange_event'])) {
                 throw new RuntimeException('Exchange events cannot be linked as wallet transfers.');
             }
             if (isset($dm['m3']['evidence']['income'])) { throw new RuntimeException('Income acquisitions cannot be linked as external transfers.'); }

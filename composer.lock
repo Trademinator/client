@@ -892,12 +892,12 @@
             "source": {
                 "type": "git",
                 "url": "https://github.com/daniel-lucio/ccxt.git",
-                "reference": "9fd9d83e5f78c7114a698c7aebf8475dad2a20a3"
+                "reference": "fd563c7e7beb563aae80965416bac451274d45b7"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/daniel-lucio/ccxt/zipball/9fd9d83e5f78c7114a698c7aebf8475dad2a20a3",
-                "reference": "9fd9d83e5f78c7114a698c7aebf8475dad2a20a3",
+                "url": "https://api.github.com/repos/daniel-lucio/ccxt/zipball/fd563c7e7beb563aae80965416bac451274d45b7",
+                "reference": "fd563c7e7beb563aae80965416bac451274d45b7",
                 "shasum": ""
             },
             "require": {
@@ -1116,7 +1116,7 @@
                     "url": "https://opencollective.com/ccxt"
                 }
             ],
-            "time": "2026-12-18T14:27:08+00:00"
+            "time": "2026-12-19T00:16:43+00:00"
         },
         {
             "name": "clue/http-proxy-react",

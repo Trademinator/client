@@ -70,7 +70,7 @@ final class FinancialPreparation
                     "SELECT * FROM operations WHERE account_id=? AND kind='deposit'",[$id]),null,'exchange_operation_id');
                 $deposits=[];
                 foreach ($batch['operations'] as $op) {
-                    if ($op['kind']==='deposit') { $deposits[$op['id']]=$op; }
+                    if ($op['kind']==='deposit' && !isset($op['ndax_dust'])) { $deposits[$op['id']]=$op; }
                 }
                 // A sender can reveal its cost denomination after the deposit
                 // leaves the REST overlap. Retry only missing transfer rates.
@@ -85,7 +85,7 @@ final class FinancialPreparation
                 foreach ($deposits as $op) {
                     $existing=$storedDeposits[$op['id']]??null;
                     $meta=$existing===null?[]:Numbers::decode($existing['metadata_json'])['m3']??[];
-                    if (isset($meta['transfer'])) { continue; }
+                    if (isset($meta['transfer']) || isset($meta['evidence']['ndax_dust'])) { continue; }
                     $depositMarkets[$op['id']]=($existing['market_id']??null)!==null
                         ?$this->accounting->rows('SELECT * FROM markets WHERE id=? AND account_id=?',[$existing['market_id'],$id])[0]
                         :$this->accounting->currencyMarket($id,$op['currency'],$account);
@@ -101,7 +101,7 @@ final class FinancialPreparation
                     try {
                         $existing=$storedDeposits[$op['id']]??null;
                         $meta=$existing===null?[]:Numbers::decode($existing['metadata_json'])['m3']??[];
-                        if (isset($meta['transfer'])) { continue; }
+                        if (isset($meta['transfer']) || isset($meta['evidence']['ndax_dust'])) { continue; }
                         $market=$depositMarkets[$op['id']]??null;
                         if ($market===null) { continue; }
                         $event=$op['exchange_event']??$meta['evidence']['exchange_event']??null;

@@ -51,6 +51,11 @@ final class Lots
                     + (isset($m['evidence']['exchange_event']) ? ['exchange_event'=>$m['evidence']['exchange_event']] : [])
                     + (isset($m['evidence']['income']) ? ['income'=>$m['evidence']['income']] : [])]];
         }
+        if (isset($m['evidence']['ndax_dust'])) {
+            $parts[0]['origin']['kind']='ndax_dust';
+            $parts[0]['origin']['conversion_id']=$m['evidence']['ndax_dust']['id'];
+            $parts[0]['cost_amount']=$m['basis']['cost_amount']??null;
+        }
         foreach ($parts as $part) {
             if ($isOrder) {
                 $baseFee = '0';
