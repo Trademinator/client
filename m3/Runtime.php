@@ -252,6 +252,11 @@ final class Runtime
                 if (!$weekly && $this->states[$id]['cursor_ms'] !== null && !($this->hard?->verificationPending($id) ?? false)) {
                     $context['since_ms'] = max($context['since_ms'], $this->states[$id]['cursor_ms'] - $this->settings['overlap_ms']);
                 }
+                if (!$weekly && $this->states[$id]['cursor_ms'] === null && $this->accountExchanges[$id] === 'ndax'
+                    && !($this->hard?->verificationPending($id) ?? false) && $this->clients[$id] instanceof CcxtAccount) {
+                    $context['startup_match'] = fn(string $order, string $symbol, array $fills) =>
+                        $this->reconciler->matchingFill($id, $order, $symbol, $fills);
+                }
                 $this->syncs[$id]['stage'] = 'rest_snapshot';
                 // A weekly history download can span many pages. Yield ownership during I/O,
                 // then require the original generation before making any ledger changes.

@@ -113,5 +113,21 @@ foreach (['async','unavailable','clean','foreign','during_scan','late','persiste
         throw new RuntimeException("FAIL $mode ".json_encode([$state['warning'],$state['last_error']??null,$ops,$updates,$reader]));
     }
     $runtime->close();
+    if ($mode === 'clean') {
+        foreach (['clean', 'fee'] as $restart) {
+            $reader->mode = $restart;
+            $client = new CcxtAccount('ndax',$settings,$settings['accounts'][0],$reader);
+            $runtime = new Runtime($db,$settings,fn()=>$client);
+            $runtime->tick();
+            $state = $runtime->status()['accounts'][$id];
+            $expected = $restart === 'clean' ? 1 : 2;
+            if ($reader->details !== $expected || $reader->fills !== $expected
+                || $state['rest_ok'] !== ($restart === 'clean') || $reader->lists < 2) {
+                throw new RuntimeException("FAIL restart $restart ".json_encode([$state['last_error']??null,$reader]));
+            }
+            $runtime->close();
+        }
+        echo "PASS unchanged restart skips both detail calls and changed fees force verification\n";
+    }
     echo "PASS NDAX reconciliation $mode\n";
 }
