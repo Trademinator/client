@@ -29,6 +29,7 @@ final class Runtime
     private array $balanceBaseline = [];
     private array $generation = [];
     private Reconciler $reconciler;
+    private ReviewDesk $reviews;
     private array $weekly=[];
     private array $audits=[];
     private FinancialPreparation $preparation;
@@ -50,6 +51,7 @@ final class Runtime
         $this->accounting = new Accounting($db);
         $this->transferReviews = new TransferReviews($db);
         $this->movementReviews = new MovementReviews($db);
+        $this->reviews=new ReviewDesk($db);
         $this->factory = $factory === null ? static fn ($exchange, $settings, $account) => new CcxtAccount($exchange, $settings, $account) : \Closure::fromCallable($factory);
         foreach ($settings['accounts'] as $account) {
             $id = $account['account_id'];
@@ -345,10 +347,10 @@ final class Runtime
             $promise = async(function () use ($id, $account, $captureState): array {
                 $context = $this->reconciler->context($id, $account);
                 $context['transfer_since_ms'] = $context['since_ms'];
-                if ($this->states[$id]['cursor_ms'] !== null && !($this->hard?->verificationPending($id) ?? false)) {
+                if (!$this->reviews->waiting($id) && $this->states[$id]['cursor_ms'] !== null && !($this->hard?->verificationPending($id) ?? false)) {
                     $context['since_ms'] = max($context['since_ms'], $this->states[$id]['cursor_ms'] - $this->settings['overlap_ms']);
                 }
-                if ($this->states[$id]['cursor_ms'] === null && $this->accountExchanges[$id] === 'ndax'
+                if (!$this->reviews->waiting($id) && $this->states[$id]['cursor_ms'] === null && $this->accountExchanges[$id] === 'ndax'
                     && !($this->hard?->verificationPending($id) ?? false) && $this->clients[$id] instanceof CcxtAccount) {
                     $context['startup_match'] = fn(string $order, string $symbol, array $fills) =>
                         $this->reconciler->matchingFill($id, $order, $symbol, $fills);
@@ -377,6 +379,10 @@ final class Runtime
                 $current = FinancialGeneration::snapshot($this->db);
                 if ($captureState !== $current) {
                     throw new SnapshotSuperseded($captureState, $current);
+                }
+                if ($this->reviews->waiting($id) || !empty($batch['unclassified_movements'])
+                    || $context['since_ms']===$context['transfer_since_ms']) {
+                    $this->reviews->capture($id,$this->accountExchanges[$id],$account,$batch);
                 }
                 $batch = (new MovementDecisions($this->db))->prepare($id,$batch);
                 foreach ($this->movementReviews->observeLedgerMovements($id, $batch) as $review) {
@@ -508,6 +514,7 @@ final class Runtime
                     unset($this->tasks[$id], $this->syncs[$id]);
                 }
             }, function (Throwable $error) use ($id, $generation, $lease): void {
+                $this->reviews->failed($id);
                 try {
                     if ($this->closed || $generation !== $this->generation[$id]) { return; }
                     if ($error instanceof SnapshotSuperseded) {
@@ -523,6 +530,7 @@ final class Runtime
             });
         } catch (Throwable $error) {
             try {
+                $this->reviews->failed($id);
                 $stage = $this->syncs[$id]['stage'] ?? 'prepare_reconciliation';
                 $this->failed($id, $error, $stage);
             } finally {
@@ -736,6 +744,30 @@ final class Runtime
     public function configuredAccountIds(): array { return array_column($this->settings['accounts'], 'account_id'); }
     /** Existing bindings only; share with the private worker snapshot, never telemetry. */
     public function resolvedSettings(): array { return $this->settings; }
+    public function reviews(string $command,array $args):array
+    {
+        $id=$args['account']??'';
+        if ($this->closed || !isset($this->states[$id])) { throw new RuntimeException('review_unavailable'); }
+        if ($command==='reviews.account') {
+            $state=$this->states[$id];
+            $state['sync']=$this->progressFor($id);
+            if (isset($this->weekly[$id])) {
+                $state['weekly_review']=$this->weekly[$id]->status()+['in_progress'=>isset($this->audits[$id])];
+            }
+            return $this->reviews->view($id,$state,$args['page']??0);
+        }
+        if ($command!=='reviews.action' || ($args['confirm']??null)!==true) { throw new RuntimeException('confirmation_required'); }
+        if (isset($this->tasks[$id])) { throw new RuntimeException('review_busy'); }
+        if ($this->states[$id]['state']==='AUTH_BLOCKED') { throw new RuntimeException('review_unavailable'); }
+        try { $lease=FinancialLease::acquire($this->db); }
+        catch (FinancialPreparationBusy) { throw new RuntimeException('review_busy'); }
+        try {
+            $result=$this->reviews->request($id,$args['action']??'',$args['ticket']??'',$args['reason']??'');
+            $this->states[$id]['due']=0;
+            return $result;
+        } finally { $lease->close(); }
+    }
+
     public function command(string $command, array $args): array
     {
         if ($command === 'exchange-status') {

@@ -59,7 +59,7 @@ final class Daemon
         $this->state = 'starting';
         $signals = [];
         try {
-            $this->foundation = new Foundation($this->config, $this->status(...), $this->marketRefresh, fn(string $command, array $args): array => $this->dispatch($command, $args));
+            $this->foundation = new Foundation($this->config, $this->status(...), $this->marketRefresh, fn(string $command, array $args): array => $this->dispatch($command, $args, true));
             if (!$this->config->legacyRotation) {
                 $this->archive = new LogArchive($this->paths->logDir, $this->config->logging);
             }
@@ -171,8 +171,13 @@ final class Daemon
         }
     }
 
-    private function dispatch(string $command, array $arguments): array
+    private function dispatch(string $command, array $arguments,bool $web=false): array
     {
+        if (in_array($command,['reviews.account','reviews.action'],true)) {
+            if (!$web || !$this->commandHandler || $this->stopping) { throw new RuntimeException('review_unavailable'); }
+            // Never relay private review payloads or exception details to activity logs.
+            return ($this->commandHandler)($command,$arguments);
+        }
         if ($command === 'status') { return $this->status(); }
         if ($command === 'ui' && $this->foundation !== null) {
             return $this->foundation->read($arguments['name'] ?? '', $arguments['args'] ?? []);

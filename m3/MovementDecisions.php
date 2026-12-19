@@ -45,7 +45,7 @@ final class MovementDecisions
                 && (!isset($records[$id]) || $records[$id]===$record));
             $last=null;
             foreach ($record['audit'] as $entry) {
-                self::requireValid(($entry['actor']??null)==='local_cli' && is_string($entry['at']??null)
+                self::requireValid(in_array($entry['actor']??null,['local_cli','local_web'],true) && is_string($entry['at']??null)
                     && is_string($entry['reason']??null) && trim($entry['reason'])!==''
                     && ($last===null || ($last['status']==='rejected' && $entry['status']==='confirmed')));
                 $last=$entry;
@@ -125,14 +125,14 @@ final class MovementDecisions
         return array_map(static fn($record)=>self::project($record,$private,false),array_values($records));
     }
 
-    public function decide(string $account,array $batch,string $action,string $token,string $reason): array
+    public function decide(string $account,array $batch,string $action,string $token,string $reason,string $actor='local_cli'): array
     {
         $reason=trim($reason);
-        if (!in_array($action,['confirm','reject'],true) || !preg_match('/^[a-f0-9]{64}$/D',$token)
+        if (!in_array($actor,['local_cli','local_web'],true) || !in_array($action,['confirm','reject'],true) || !preg_match('/^[a-f0-9]{64}$/D',$token)
             || $reason==='' || strlen($reason)>512 || preg_match('/[[:cntrl:]]/u',$reason)!==0) {
             throw new RuntimeException('Supply the exact movement action token and a short audit reason.');
         }
-        return $this->db->transaction(function () use ($account,$batch,$action,$token,$reason): array {
+        return $this->db->transaction(function () use ($account,$batch,$action,$token,$reason,$actor): array {
             foreach ($this->proposals($account,$batch) as $record) {
                 if (!hash_equals(self::token($record,$action),$token)) { continue; }
                 $before=self::status($record);
@@ -143,7 +143,7 @@ final class MovementDecisions
                     'complete'=>true,'unclassified_movements'=>$legs]);
                 $state=$action==='confirm'?'confirmed':'rejected';
                 $now=gmdate('c');
-                $record['audit'][]=['status'=>$state,'at'=>$now,'actor'=>'local_cli','reason'=>$reason];
+                $record['audit'][]=['status'=>$state,'at'=>$now,'actor'=>$actor,'reason'=>$reason];
                 foreach ($legs as $leg) {
                     $prior=$this->sql->rows("SELECT * FROM movement_reviews WHERE account_id=? AND source_kind='ledger_movement'
                         AND source_ref=?",[$account,$leg['source_ref']]);

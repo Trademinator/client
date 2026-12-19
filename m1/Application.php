@@ -189,6 +189,10 @@ final class Application
                 $daemon->setShutdownHandler(function () use (&$paper, &$exchange, &$live, &$commercial): void { $live?->close(); $paper?->close(); $commercial?->close($live?->commercialOutstanding() ?? []); $exchange?->close(); });
                 $daemon->setHandler(function (string $command, array $arguments) use (&$runtime, &$db, &$exchange, &$commercial, &$paper, &$live, $daemon, $config): array {
                     if ($db === null || $runtime === null) { throw new RuntimeException('Local storage is not ready.'); }
+                    if (in_array($command,['reviews.account','reviews.action'],true)) {
+                        if (!$exchange) { throw new RuntimeException('review_unavailable'); }
+                        return $exchange->reviews($command,$arguments);
+                    }
                     if ($command==='operations.snapshot') {
                         return \Trademinator\Client\M6\Operations::snapshot($db->pdo(),$config->dataDir,
                             $daemon->status()['ledger'],$paper?->operations()??[],$live);

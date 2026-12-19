@@ -136,7 +136,7 @@ final class Foundation
             $code = $error instanceof \InvalidArgumentException ? 'invalid_arguments' : $error->getMessage();
             if (!in_array($code, ['invalid_request','invalid_arguments','unknown_command','missing_argument',
                 'authentication_failed','authentication_required','authentication_unavailable','forbidden',
-                'rate_limited','reauthentication_required','confirmation_required'], true)) { $code = 'request_failed'; }
+                'rate_limited','reauthentication_required','confirmation_required','review_busy','review_stale','review_unavailable'], true)) { $code = 'request_failed'; }
             return $reply + ['ok'=>false,'error'=>$code];
         }
     }
@@ -175,6 +175,20 @@ final class Foundation
                 return ['percent'=>\Trademinator\Client\M5\Competition::profile($this->config->dataDir)];
             case 'backup.configure':
                 return ['percent'=>\Trademinator\Client\M5\Competition::profile($this->config->dataDir,$args['percent']??'')];
+            case 'reviews.account':
+            case 'reviews.action':
+                if (!$this->commercialCommand || !preg_match('/^[a-zA-Z0-9_-]{1,128}$/D',$args['account']??'')) {
+                    throw new RuntimeException('invalid_arguments');
+                }
+                if ($command==='reviews.action') {
+                    $action=$args['action']??'';
+                    if (!in_array($action,['refresh','confirm','reject','acknowledge'],true)
+                        || ($action==='refresh'?isset($args['ticket']):!preg_match('/^[a-f0-9]{64}$/D',$args['ticket']??''))
+                        || (in_array($action,['confirm','reject'],true)?trim($args['reason']??'')==='':isset($args['reason']))) {
+                        throw new RuntimeException('invalid_arguments');
+                    }
+                }
+                return ($this->commercialCommand)($command,$args);
             case 'operations.snapshot':
                 if (!$this->commercialCommand) { throw new RuntimeException('unknown_command'); }
                 return ($this->commercialCommand)($command, []);

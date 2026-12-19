@@ -27,6 +27,8 @@ final class Registry
         'status'               => ['read', [], 'status'],
         'backup.cpu'           => ['read', [], 'status'],
         'backup.configure'     => ['reauth', ['percent'], 'ack'],
+        'reviews.account'      => ['read', ['account','page'], 'status'],
+        'reviews.action'       => ['critical', ['account','action','ticket','reason','confirm'], 'ack'],
         'operations.snapshot'  => ['read', [], 'status'],
         'market.detail'        => ['read', ['market'], 'status'],
         'market.evaluate'      => ['reauth', ['exchange','symbol','mode','account','confirm'], 'ack'],
@@ -62,6 +64,8 @@ final class Registry
         if (array_diff(array_keys($args), $allowed)) { throw new InvalidArgumentException('invalid_arguments'); }
         foreach ($args as $key => $value) {
             $valid = match ($key) {
+                'page' => is_int($value) && $value>=0 && $value<=10000,
+                'reason' => is_string($value) && strlen($value)<=512 && preg_match('/[[:cntrl:]]/u',$value)===0,
                 'limit' => is_int($value),
                 'remember', 'confirm' => is_bool($value),
                 default => is_string($value) && strlen($value) <= ($key === 'markets' ? 8192 : ($key === 'password' ? 1024 : 128)),

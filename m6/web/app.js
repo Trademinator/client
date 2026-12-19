@@ -385,7 +385,14 @@ async function refresh() {
     }
 }
 el('cancel').onclick = () => el('reauth').close();
-el('reauth').onclose = () => { el('verify').reset(); pendingCommercial = null; targetSession = null; };
+el('reauth').onclose = () => {
+    el('verify').reset();
+    el('review-proof').hidden=true;
+    el('review-summary').textContent='';
+    for (const id of ['review-reason','review-consent','admin-code']) el(id).required=false;
+    pendingCommercial = null;
+    targetSession = null;
+};
 el('verify').onsubmit = async event => {
     event.preventDefault();
     const id = targetSession;
@@ -393,9 +400,23 @@ el('verify').onsubmit = async event => {
     const button = el('verify').querySelector('button');
     button.disabled = true;
     try {
+        if (action?.command==='reviews.action' && el('review-reason').required) {
+            const reason=el('review-reason').value.trim();
+            if (!reason || new TextEncoder().encode(reason).length>512) throw new Error('review_reason_required');
+            action.args.reason=reason;
+        }
         await rpc('auth.reauthenticate', proof('admin-'));
         if (!el('reauth').open || id !== targetSession || action !== pendingCommercial) return;
         if (action) {
+            if (action.command==='reviews.action') {
+                await rpc(action.command,action.args);
+                if (active && el('reauth').open && pendingCommercial===action) {
+                    el('reauth').close();
+                    action.done();
+                    operations.changed();
+                }
+                return;
+            }
             if (action.command === 'market.evaluate') {
                 await rpc(action.command, action.args);
                 el('reauth').close();
@@ -794,6 +815,131 @@ const operations = (() => {
         return markets.flatMap(([a,m]) => [...m.orders,...(m.pending || [])].map(o => [pair(a,m),tag(a.mode),stack(label(o.role),o.id),
             signal(o.side),num(o.price),num(o.filled),num(o.remaining),stateName(orderStatus(o))]));
     }
+    const desk=el('review-desk'), content=el('review-body');
+    let reviewEpoch=0, reviewTimer;
+    function clearReview() {
+        ++reviewEpoch;
+        clearTimeout(reviewTimer);
+        content.replaceChildren();
+        el('review-title').textContent='';
+    }
+    desk.onclose=clearReview;
+    el('review-close').onclick=()=>desk.close();
+
+    function legs(item) {
+        return item.postings.map(p=>[label(p.direction==='in'?'credit':'debit'),num(p.amount),p.currency,
+            p.at ? new Date(p.at).toLocaleString() : p.date].join(' · '));
+    }
+    function reviewAction(a,action,item,summary) {
+        const args={account:a.id,action,confirm:true};
+        if (item) args.ticket=item[action];
+        const decision=action==='confirm' || action==='reject';
+        targetSession=null;
+        pendingCommercial={command:'reviews.action',args,done:()=>loadReview(a)};
+        el('review-proof').hidden=false;
+        el('review-summary').textContent=[accountName(a),a.id,label('do_'+action),...summary].join('\n');
+        el('reason-label').hidden=!decision;
+        el('review-reason').required=decision;
+        el('review-consent').required=true;
+        el('review-otp').hidden=!hello.totp;
+        el('admin-code').required=!!hello.totp;
+        displayError('reauth-error');
+        el('reauth').showModal();
+    }
+    function reviewItem(a,item,disabled) {
+        const card=box('review-item'), header=box('op-top');
+        const title=item.type==='gap'?label('funding_gap'):item.type==='proposal'||item.type==='history'
+            ?label(item.kind):label('review_'+item.type);
+        header.append(text('strong',title));
+        if (item.status) header.append(tag(item.status==='pending'?'state_pending':item.status,item.status==='confirmed'?'buy':'amber'));
+        if (item.ref) header.append(text('small',item.ref,'subtle'));
+        card.append(header);
+        let summary=[];
+        if (item.postings) {
+            summary=legs(item);
+            card.append(text('p',label(item.rule),'subtle'));
+            for (const line of summary) card.append(text('div',line,'review-leg'));
+            if (item.type==='history') {
+                for (const log of item.audit) card.append(text('p',
+                    [label(log.status),label(log.actor),new Date(log.at).toLocaleString()].join(' · '),'subtle'));
+                return card;
+            }
+            const facts=item.facts;
+            const note=label(facts.requires_confirmation);
+            summary=[title,note,...summary];
+            const evidence=[];
+            if (facts.ledger_subtype) evidence.push(label(facts.ledger_subtype));
+            if (facts.parent_balance_verified) evidence.push(facts.parent+' · '+label('parent_verified'));
+            if (facts.matches_truncation_at_posted_scale) evidence.push(label('rounded_credit'));
+            if (facts.shared_reference===false) evidence.push(label('no_shared_ref'));
+            if (facts.debit_clears_balance) evidence.push(label('clears_balance'));
+            if (facts.gap_seconds!=null) evidence.push(label('posting_gap')+' '+facts.gap_seconds+' s');
+            if (evidence.length) card.append(text('p',evidence.join(' · '),'subtle'));
+            card.append(text('p',note,'op-amber'));
+        } else if (item.type==='balance') {
+            card.append(text('p',item.currency+' · '+label('expected')+' '+num(item.expected)+' · '+label('actual')+' '+num(item.actual)));
+        } else {
+            summary=[[item.type==='gap'?label('at_least'):label(item.direction || item.kind),num(item.amount),item.currency,
+                new Date(item.at || item.occurred_at).toLocaleString()].join(' · ')];
+            card.append(text('div',summary[0],'review-leg'));
+            const note=label(item.type==='gap'?'gap_explanation':item.acknowledge?'origin_unknown':item.reason);
+            summary.push(note);
+            card.append(text('p',note,'subtle'));
+        }
+        const controls=box('op-top');
+        for (const action of ['confirm','reject','acknowledge']) {
+            if (!item[action]) continue;
+            const b=button(label('do_'+action),()=>reviewAction(a,action,item,summary),
+                action==='reject'?'btn btn-outline-secondary':'btn btn-primary');
+            b.disabled=disabled;
+            controls.append(b);
+        }
+        if (controls.childNodes.length) card.append(controls);
+        return card;
+    }
+    async function loadReview(a,index=0,poll=false) {
+        if (!active) return;
+        clearTimeout(reviewTimer);
+        const epoch=++reviewEpoch;
+        el('review-title').textContent=accountName(a);
+        if (!poll) content.replaceChildren(text('p',label('pending')));
+        if (!desk.open) desk.showModal();
+        try {
+            const data=await rpc('reviews.account',{account:a.id,page:index});
+            if (epoch!==reviewEpoch || !active || !desk.open || data.account!==a.id) return;
+            const busy=data.sync.in_progress || data.outcome==='review_queued';
+            const disabled=busy || data.state==='AUTH_BLOCKED';
+            const header=box('op-top');
+            const reload=button(label('do_refresh'),()=>reviewAction(a,'refresh',null,[label('refresh_hint')]),'btn btn-secondary');
+            reload.disabled=disabled;
+            header.append(tag(data.state,data.state==='READY'?'buy':'amber'),text('span',label('pending_reviews')+' · '+data.pending),reload);
+            const nodes=[header,text('small',a.id,'subtle')];
+            if (data.outcome) nodes.push(text('div',label(data.outcome),'review-note'));
+            if (busy) nodes.push(text('p',[label(data.sync.stage || 'review_queued'),data.sync.requests_finished,
+                data.sync.elapsed_ms!=null?Math.floor(data.sync.elapsed_ms/1000)+' s':null].filter(x=>x!=null).join(' · '),'subtle'));
+            if (data.warning || data.error.reason) nodes.push(text('p',[data.warning,data.error.stage,data.error.reason]
+                .filter(Boolean).map(label).join(' · '),'op-amber'));
+            if (data.weekly.due_ms) nodes.push(facts('weekly_review',[
+                ['last_success',date(data.weekly.last_success_ms)],['next',date(data.weekly.due_ms)],
+                ['blocked_markets',data.weekly.blocked_symbols.join(', ')||'—']]));
+            let history=false;
+            for (const item of data.items) {
+                if (item.type==='history' && !history) { history=true;nodes.push(text('h3',label('decision_history'))); }
+                nodes.push(reviewItem(a,item,disabled));
+            }
+            if (!data.total) nodes.push(text('p',label('no_reviews'),'subtle'));
+            if (data.truncated) nodes.push(text('p',label('incomplete'),'op-amber'));
+            const footer=box('op-top');
+            if (index>0) footer.append(button(label('previous_reviews'),()=>loadReview(a,index-1)));
+            if (data.total>(index+1)*20) footer.append(button(label('more_reviews'),()=>loadReview(a,index+1)));
+            content.replaceChildren(...nodes,footer);
+            if (!poll) desk.scrollTop=0;
+            if (busy) reviewTimer=setTimeout(()=>loadReview(a,index,true),3000);
+        } catch(error) {
+            if (epoch===reviewEpoch && desk.open) content.replaceChildren(text('p',t(error.message),'error'),
+                button(label('reload_view'),()=>loadReview(a)));
+        }
+    }
     function issues(accounts, markets) {
         const out = snapshot.warnings.map(key => ['—',label(key)]);
         if (snapshot.paper === 'failed') out.push([label('paper'), label('failed')]);
@@ -803,8 +949,9 @@ const operations = (() => {
             if (a.mode === 'paper' && a.sampled && now()-a.sampled>15000) out.push([name,label('stale')]);
             if (a.state === 'offline' || a.state === 'failed') out.push([name,stateName(a.state)]);
             if (a.discrepancies) out.push([name,label('discrepancies')+' · '+a.discrepancies]);
-            if (a.movement_reviews) out.push([name,label('movement_reviews')+' · '+a.movement_reviews]);
-            if (a.transfer_reviews) out.push([name,label('transfer_reviews')+' · '+a.transfer_reviews]);
+            const link=()=>page==='warnings' && a.mode==='live'?button(name,()=>loadReview(a)):name;
+            if (a.movement_reviews) out.push([link(),label('movement_reviews')+' · '+a.movement_reviews]);
+            if (a.transfer_reviews) out.push([link(),label('transfer_reviews')+' · '+a.transfer_reviews]);
             if (a.reviews && !a.movement_reviews && !a.transfer_reviews) out.push([name,label('reviews')+' · '+a.reviews]);
         }
         for (const [a,m] of markets) {
@@ -962,6 +1109,12 @@ const operations = (() => {
                     return [pair(a,m),tag(a.mode),date(d.time_ms || d.decision_at_ms),signal(d.action),
                         d.confidence==null?'—':pct(d.confidence*100),label(d.outcome || d.reason || m.warning),label(d.backup_reason)];
                 })));
+            } else if (page==='reviews') {
+                const live=accounts.filter(a=>a.mode==='live');
+                body.append(text('p',label('review_intro'),'subtle'),table(['account','state','review_items','last_check','action'],
+                    live.map(a=>[stack(accountName(a),a.id.slice(-8)),tag(a.state,a.state==='READY'?'buy':'amber'),
+                        tag(String(a.reviews+a.discrepancies),a.reviews+a.discrepancies?'amber':''),date(a.at),
+                        button(label('open_reviews')+' →',()=>loadReview(a))]),'no_review_accounts'));
             } else if (page==='warnings') body.append(table(['account','warning'],warnings,'none'));
         }
         if (focus) [...body.querySelectorAll('[data-focus]')].find(n=>n.dataset.focus===focus)?.focus({preventScroll:true});
@@ -1006,6 +1159,8 @@ const operations = (() => {
     }
     function reset() {
         hide();
+        desk.close();
+        clearReview();
         snapshot=null;
         failed=false;
         query.value='';

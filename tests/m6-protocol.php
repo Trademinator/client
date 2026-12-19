@@ -81,7 +81,7 @@ try {
     protocolError($call('guest', 'health'), 'authentication_required', 'health');
     foreach (Registry::describe() as $command => $entry) {
         if ($entry['permission'] === 'public') { continue; }
-        protocolError($call('unauthenticated', $command), 'authentication_required', $command);
+        protocolError($call('unauthenticated-'.$command, $command), 'authentication_required', $command);
     }
     protocolCheck($reads === 0, 'unauthenticated requests do not touch daemon status');
 
@@ -171,6 +171,17 @@ try {
     protocolData($call('commercial', 'auth.reauthenticate', ['password'=>$password]), 'auth.reauthenticate');
     protocolData($call('commercial', 'priority', ['markets'=>'']), 'priority');
     protocolCheck(end($commercialCalls) === ['priority', ['markets'=>'']], 'Reauthenticated priority can restore default ordering');
+    $review=['account'=>'fixture','action'=>'confirm','ticket'=>str_repeat('b',64),'reason'=>'verified','confirm'=>true];
+    $before=count($commercialCalls);
+    protocolError($call('commercial','reviews.action',$review),'reauthentication_required','reviews.action');
+    protocolError($call('commercial','reviews.action',['confirm'=>false]+$review),'confirmation_required','reviews.action');
+    protocolCheck(count($commercialCalls)===$before,'No movement decision before confirmation and fresh authentication');
+    protocolData($call('commercial','auth.reauthenticate',['password'=>$password]),'auth.reauthenticate');
+    protocolData($call('commercial','reviews.action',$review),'reviews.action');
+    protocolCheck(end($commercialCalls)===['reviews.action',$review],'Only the exact reviewed action reaches the daemon');
+    protocolError($call('commercial','reviews.action',$review),'reauthentication_required','reviews.action');
+    protocolError($call('commercial','reviews.account',['account'=>'fixture','page'=>-1]),'invalid_arguments','reviews.account');
+    protocolError($call('commercial','reviews.action',['price'=>'185']+$review),'invalid_arguments','reviews.action');
     echo "M6 protocol passed $checks checks.\n";
 } finally {
     $web?->close();

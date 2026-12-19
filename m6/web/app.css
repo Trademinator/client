@@ -317,3 +317,18 @@ pre { padding: 1.1rem; max-height: 64vh; margin: 0; white-space: pre-wrap; overf
     #operations .headline { flex-wrap: wrap; }
     #nav { max-height: 70vh; overflow-y: auto; }
 }
+
+#review-desk { width: min(94vw, 46rem); max-height: 88vh; overflow: auto; }
+#review-desk .headline { align-items: center; gap: .8rem; }
+#review-desk h2, #review-desk h3 { font-size: 1.15rem; margin: 0; }
+#review-body, .review-item { display: grid; gap: .75rem; overflow-wrap: anywhere; }
+#review-body p { margin: 0; font-size: .9rem; }
+#review-body .op-top .btn { margin-inline-start: auto; }
+.review-item { padding: 1rem; border: 1px solid var(--tr-border); background: #111924; border-radius: .65rem; }
+.review-item small { margin-inline-start: auto; }
+.review-leg { font-variant-numeric: tabular-nums; font-weight: 500; }
+.review-note, #review-summary { background: #162941; color: #c1defe; padding: .8rem; border-radius: .5rem; }
+#review-summary { white-space: pre-line; overflow-wrap: anywhere; }
+#review-proof label { width: 100%; margin-block-end: .8rem; }
+.review-check { display: flex; align-items: baseline; gap: .6rem; }
+#review-desk .op-amber { color: #fed787; }
