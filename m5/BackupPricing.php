@@ -28,7 +28,20 @@ final class BackupPricing
     }
 
     /** Best to worst book order. Windows span ticks, not array positions. */
-    private static function clusters(array $levels,string $tick,string $atr,string $projection,string $radius,bool $buy):array
+    /** Presets are bounded locally. Cache values cannot supply arbitrary thresholds. */
+    public static function liquidity(array $levels,string $tick,string $atr,string $scaled,string $main,string $projection,bool $buy,int $preset):array
+    {
+        [$mad,$floor,$width,$k1,$k2]=match ($preset) {
+            1=>['2','0.25','0.5','0.35','0.35'],
+            2=>['4','0.75','1','0.75','0.65'],
+            default=>['3','0.5','1','0.5','0.5'],
+        };
+        $radius=D::min(D::mul($scaled,$k1),D::mul(self::distance($main,$projection),$k2));
+        return self::clusters($levels,$tick,D::mul($atr,$width),$projection,$radius,$buy,$mad,$floor);
+    }
+
+    private static function clusters(array $levels,string $tick,string $atr,string $projection,string $radius,bool $buy,
+        string $multiplier='3',string $floor='0.5'):array
     {
         $prices=[];$sum=['0'];
         foreach ($levels as [$price,$quantity]) {
@@ -49,7 +62,7 @@ final class BackupPricing
             }
             $median=self::median($q);
             $mad=self::median(array_map(fn($v)=>self::distance($v,$median),$q));
-            $threshold=D::add($median,D::max(D::mul($mad,'3'),D::mul($median,'0.5')));
+            $threshold=D::add($median,D::max(D::mul($mad,$multiplier),D::mul($median,$floor)));
             foreach ($q as $i=>$size) {
                 if (D::cmp($size,$threshold)>0 && D::cmp(self::distance($prices[$i],$projection),$radius)<=0) {
                     $hits[$i]=max($hits[$i]??$i,$ends[$i]);
@@ -75,6 +88,9 @@ final class BackupPricing
         $width=$selected==='windows'?(int)ceil($horizon/$period):($horizon%$period===0?intdiv($horizon,$period):1);
         if ($selected==='extreme') { $width=1; }
         if ($width>count($rows)) { $width=1; }
+        if (isset($winner['r2'])) {
+            $rows=array_slice($rows,-max(6,5*(int)ceil($horizon/$period)));
+        }
         $distances=[];
         for ($i=count($rows)-$width;$i>=0;$i-=$width) {
             $extremes=array_column(array_slice($rows,$i,$width),$buy?3:2);
@@ -88,10 +104,10 @@ final class BackupPricing
         $speed=D::div($movement,$duration);
         $method=$width*$period===$horizon?'equivalent_windows':'open_extreme';
         $ahead=$horizon/$period;
-        $length=$winner['length']??(int)ceil(3*$ahead);
+        $length=$winner['length']??(isset($winner['r2'])?max(6,(int)ceil(3*$ahead)):(int)ceil(3*$ahead));
         $percentile=$winner['percentile']??($buy?15:85);
         $fit=$selected==='linear_regression'?ExcursionFit::fit($rows,$buy?3:2,$length,$ahead):null;
-        if ($fit) {
+        if ($fit && $fit['r2']*100>=($winner['r2']??10)) {
             $estimate=ExcursionFit::price($fit,$percentile);
             if ($estimate!==null) {
                 $distance=$buy?D::sub($main,$estimate):D::sub($estimate,$main);
@@ -108,14 +124,17 @@ final class BackupPricing
         $multiple=$winner['atr_multiple']??'1';
         $cap=D::min($serverAtr,D::mul($scaled,$multiple));
         $confidence=$direction?D::div((string)array_sum($direction),(string)count($direction)):'0';
-        $factor=D::add('1',D::mul($confidence,$buy?'-0.10':'0.10'));
+        $weight=$winner['direction_weight']??'0.10';
+        $factor=D::add('1',D::mul($confidence,$buy?D::sub('0',$weight):$weight));
         $gap=D::min($cap,D::mul($projectedGap,$factor));
         if (D::cmp($gap,$tick)<0) { return null; }
         $price=$buy?D::sub($main,$gap):D::add($main,$gap);
         if (D::cmp($price,'0')<=0) { return null; }
         $projection=D::step($price,$tick,$buy);
         $radius=D::min(D::mul($scaled,'0.5'),D::mul($gap,'0.5'));
-        $clusters=self::clusters($levels,$tick,$localAtr,$projection,$radius,$buy);
+        $clusters=isset($winner['liquidity'])
+            ?self::liquidity($levels,$tick,$localAtr,$scaled,$main,$projection,$buy,$winner['liquidity'])
+            :self::clusters($levels,$tick,$localAtr,$projection,$radius,$buy);
         return compact('method','length','percentile','projection','clusters','cap','horizon','confidence','direction')+['speed_per_second'=>D::mul($speed,'1000')];
     }
 

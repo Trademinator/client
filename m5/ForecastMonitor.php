@@ -9,18 +9,21 @@ final class ForecastMonitor
 {
     public static function update(string $path,array $rows,string $side,int $steps,array $cached,array $prediction):bool
     {
-        if (!$prediction || !$rows || empty($cached['winner']['reference'])) { return false; }
+        if (count($rows)<2 || empty($cached['winner']['reference'])) { return false; }
         $file=$path.'.errors';
         $history=is_file($file)?json_decode((string)file_get_contents($file),true):[];
-        if (($history['epoch']??null)!==$cached['at']) {
-            $history=['epoch'=>$cached['at'],'pending'=>[],'errors'=>[],'times'=>[]];
+        $epoch=$cached['epoch']??$cached['at'];
+        if (($history['epoch']??null)!==$epoch || !is_array($history['pending']??null)
+            || !is_array($history['errors']??null) || !is_array($history['times']??null)) {
+            $history=['epoch'=>$epoch,'pending'=>[],'errors'=>[],'times'=>[]];
         }
         $interval=$rows[1][0]-$rows[0][0];
         $map=array_column($rows,null,0);
         $now=end($rows)[0]+$interval;
+        $countResolved=0;
         foreach ($history['pending'] as $start=>$sample) {
             if ($start+$steps*$interval>$now) { continue; }
-            unset($history['pending'][$start]);
+            unset($history['pending'][$start]);++$countResolved;
             $prices=[];
             for ($i=0;$i<$steps;$i++) {
                 $bar=$map[$start+$i*$interval]??null;
@@ -29,15 +32,17 @@ final class ForecastMonitor
             }
             $actual=$side==='buy'?min($prices):max($prices);
             if ($sample['scale']>0) {
-                $miss=$side==='buy'?$sample['price']<$actual:$sample['price']>$actual;
-                $history['errors'][]=abs($actual-$sample['price'])/$sample['scale']*($miss?2:1);
+                $history['errors'][]=abs($actual-$sample['price'])/$sample['scale'];
                 $history['times'][]=$start;
             }
         }
-        $history['pending'][$now]??=$prediction;
+        if (isset($prediction['price'],$prediction['scale']) && $prediction['price']>0 && $prediction['scale']>0
+            && is_finite($prediction['price']) && is_finite($prediction['scale'])) {
+            $history['pending'][$now]??=$prediction;
+        }
         $times=$history['times']=array_slice($history['times'],-64);
         $errors=$history['errors']=array_slice($history['errors'],-64);
-        Paths::atomicStatusJson($file,$history);
+        if ($prediction || $countResolved || !is_file($file)) { Paths::atomicStatusJson($file,$history); }
         $reference=$cached['winner']['reference'];
         $count=count($errors);
         if ($count<4 || count($reference)<8) { return false; }

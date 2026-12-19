@@ -95,7 +95,7 @@ final class TwoOrderEngine extends Engine
                         $session=$this->session??new BackupSession();
                         $target=$session->choose($signal,$side,$main,$m['tick_size'],$book[$side==='buy'?'bids':'asks'],
                             $t,min($e['expires_at_ms'],$e['next_evaluation_ms']??PHP_INT_MAX),static fn()=>true);
-                        $valid=$target!==null && TwoOrder::relevant($o['price'],$target,$m['tick_size'],$atr)
+                        $valid=$target!==null && TwoOrder::relevant($o['price'],$target,$m['tick_size'],$atr,$signal['backup_context']['winner']['retention']??'0.25')
                             && (empty($o['clustered']) || TwoOrder::nearCluster($o['price'],$session->trace['forecast']['clusters']??[],$m['tick_size'],$atr));
                     }
                 }

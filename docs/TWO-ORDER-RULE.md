@@ -640,6 +640,28 @@ While continuously operational, schedule the next run within seven days of the l
 
 Start with documented provisional defaults. Use existing background historical validation to replace eligible financial and mathematical coefficients when evidence supports the change. Use operational defaults with administrator controls where appropriate. Enforce safety boundaries independently of optimization. No additional learning model is required.
 
+### M6.1E — Local calibration and evidence quality
+
+The Client keys a Backup estimator by source exchange, symbol, completed candle interval, side and horizon in bars. Fractional horizons use the next whole bar for historical validation and monitoring. The actual price request keeps its midpoint timestamp. The worker can combine overlapping local history pages, never crossing a gap. Insufficient observations leave the existing estimator available. The Main sizing rules, exchange limits, fee checks, Server ATR boundary and sequential confidence gate remain independent of calibration.
+
+Provisional settings for this release are listed below. They are engineering defaults pending longer trials.
+
+| Setting | Initial policy |
+| --- | --- |
+| Evidence | 8 or more common opportunities, up to 96 recent non-overlapping windows |
+| Selection | Rank on the older 75%, require over 2% lower mean loss on the remaining windows to replace the incumbent |
+| Lookbacks | 0.5, 1, 2, 3 and 5 horizons, minimum six observations |
+| Regression reliability | R² thresholds of 0.10, 0.25 and 0.50, with historical fallback on unreliable fits |
+| Projection | ATR multiples 0.5, 1, 1.5 and 2, direction weights 0, 0.1 and 0.2 |
+| Liquidity presets | MAD multiplier, median floor, width in ATR, K₁ and K₂ respectively. Default (3, 0.5, 1, 0.5, 0.5), alternatives (2, 0.25, 0.5, 0.35, 0.35) and (4, 0.75, 1, 0.75, 0.65) |
+| Backup retention | 0.125, 0.25 and 0.375 times local ATR with one tick as the floor |
+| Reach adjustment | Scale ATR in the review-time denominator by 0.5, 1 or 1.5 |
+| Deterioration | Absolute error divided by horizon ATR, 4–32 observations depending on frequency and reference depth, 95th percentile, minimum one hour between competitions |
+
+Execution replay reads recent same-venue book and public trade observations from the paper database in read-only mode. It uses a common reference quantity, visible depth, queue estimates, fees and a penalty for unfilled quantity. Only displayed crossing volume receives immediate price improvement. This simulation cannot establish actual exchange fills. Sparse or interrupted observations, insufficient depth or fewer than eight common execution windows select the asymmetric fallback. It doubles the training penalty for an unreachable price. Monitoring always uses unweighted error. Liquidity, retention and reach tuning require their own sufficient evidence.
+
+The instance worker runs at reduced priority when supported. It yields between trials, honors the existing WebUI CPU ceiling and defers during trading and weekly financial review. A new winner takes effect on a subsequent evaluation. No calibration request contacts the Server. Run `composer test:m61e` for offline checks.
+
 ## Open calibration and verification work
 
 Calibrate the rolling window length, historical trigger percentile and CPU accounting interval. Benchmark CPU usage on representative Client hardware.

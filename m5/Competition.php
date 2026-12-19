@@ -9,10 +9,9 @@ final class Competition
 {
     private ?\Generator $job=null;
     private string $file='';
-    private array $totals=[];
-    private int $samples=0;
+    private ?Calibration $validation=null;
     private float $cost=0;
-    private array $history=[],$moves=[];
+    private int $validationEnd=0;
     private float $next=0;
     public function __construct(private readonly string $directory) {}
 
@@ -29,19 +28,90 @@ final class Competition
 
     public static function enqueue(string $dir,string $scope,array $rows,string $side,int $steps,array $prediction=[]):?array
     {
-        if ($steps<1 || count($rows)<max(6,5*$steps)+$steps) { return null; }
+        if ($steps<1 || $steps>1000 || !in_array($side,['buy','sell'],true) || !Calibration::contiguous($rows)) { return null; }
         $path=$dir.'/backup-'.hash('sha256',$scope.'|'.$side.'|'.$steps);
-        $cached=is_file($path.'.winner')?json_decode((string)file_get_contents($path.'.winner'),true):null;
-        $early=ForecastMonitor::update($path,$rows,$side,$steps,$cached??[],$prediction);
-        $age=time()-($cached['at']??0);
-        // Prefer a quiet window during the final day. Never postpone an overdue fit.
-        $weekly=$age>=604800 || ($age>=518400 && self::quiet($rows));
-        if (($early || $weekly) && !is_file($path.'.job')) {
-            Paths::atomicStatusJson($path.'.job',compact('rows','side','steps'));
+        $lock=fopen($path.'.lock','c+b');
+        if (!$lock) { return null; }
+        try {
+            $cached=self::cache($path,$side);
+            $winner=$cached['winner']??null;
+            if ($winner) {
+                unset($winner['reference']);
+                $winner['epoch']=$cached['epoch'];
+            }
+            if (!$winner) { $winner=self::legacy($path,$side); }
+            if (!flock($lock,LOCK_EX|LOCK_NB)) { return $winner; }
+            $width=max(6,5*$steps);
+            $need=max(15,$width)+8*$steps;
+            // A long projection may need more than a single CCXT page. Store only
+            // completed local bars and never bridge missing periods.
+            if (count($rows)<$need) {
+                $file=$path.'.bars';
+                $old=is_file($file)?json_decode((string)file_get_contents($file),true):[];
+                $period=$rows[1][0]-$rows[0][0];
+                $end=end($rows)[0];
+                if (is_array($old) && $old && end($old)[0]<=$end) {
+                    $map=array_column($rows,null,0)+array_column($old,null,0);
+                    $rows=[];
+                    for ($at=$end;isset($map[$at]) && count($rows)<min(16000,2*$need);$at-=$period) { $rows[]=$map[$at]; }
+                    $rows=array_reverse($rows);
+                }
+                if (!is_array($old) || !$old || end($old)[0]<$end) { Paths::atomicStatusJson($file,$rows); }
+            }
+            if (isset($prediction['epoch']) && $prediction['epoch']!==($cached['epoch']??null)) { $prediction=[]; }
+            $early=ForecastMonitor::update($path,$rows,$side,$steps,$cached,$prediction);
+            $age=time()-($cached['at']??0);
+            $weekly=$age>=604800 || ($age>=518400 && self::quiet($rows));
+            if (count($rows)>=$need && ($early || $weekly) && !is_file($path.'.job')) {
+                $attempt=is_file($path.'.attempt')?json_decode((string)file_get_contents($path.'.attempt'),true):null;
+                if (($attempt['end']??null)===end($rows)[0] && ($attempt['until']??0)>time()) { return $winner; }
+                Paths::atomicStatusJson($path.'.job',compact('rows','side','steps','scope'));
+            }
+            return $winner;
+        } finally { fclose($lock); }
+    }
+
+    /** Keep the original estimator usable while rebuilding the old weighted error reference. */
+    private static function legacy(string $path,string $side):?array
+    {
+        if (!is_file($path.'.winner')) { return null; }
+        $data=json_decode((string)file_get_contents($path.'.winner'),true);
+        $w=$data['winner']??null;
+        if (isset($data['version']) || !is_array($w) || !in_array($w['method']??null,['windows','extreme','linear_regression'],true)
+            || !is_numeric($w['atr_multiple']??null) || (float)$w['atr_multiple']<=0 || (float)$w['atr_multiple']>2) { return null; }
+        if ($w['method']==='linear_regression' && (!is_int($w['length']??null) || $w['length']<6 || $w['length']>500
+            || !in_array($w['percentile']??null,$side==='buy'?[5,10,15,20,25]:[75,80,85,90,95],true))) { return null; }
+        return array_intersect_key($w,array_flip(['method','length','percentile','atr_multiple']));
+    }
+
+    private static function cache(string $path,string $side):array
+    {
+        if (!is_file($path.'.winner')) { return []; }
+        $data=json_decode((string)file_get_contents($path.'.winner'),true);
+        if (!is_string($data['epoch']??null) || ($data['version']??null)!==Calibration::VERSION || !is_int($data['at']??null)
+            || !Calibration::valid($data['winner']??null) || !is_array($data['winner']['reference']??null)) { return []; }
+        $p=$data['winner']['percentile']??null;
+        if ($p!==null && ($p<50)!==($side==='buy')) { return []; }
+        foreach ($data['winner']['reference'] as $error) {
+            if (!is_numeric($error) || !is_finite((float)$error) || $error<0) { return []; }
         }
-        $winner=$cached['winner']??null;
-        if ($winner) { unset($winner['reference']); }
-        return $winner;
+        return $data;
+    }
+
+    /** Reuse validated completed history for lookbacks longer than one public page. */
+    public static function trainingRows(string $dir,string $scope,string $side,int $steps,array $rows):array
+    {
+        if (!$rows || count($rows)>=5*$steps) { return $rows; }
+        $path=$dir.'/backup-'.hash('sha256',$scope.'|'.$side.'|'.$steps).'.bars';
+        if (!is_file($path)) { return $rows; }
+        $bars=json_decode((string)file_get_contents($path),true);
+        if (!is_array($bars) || !self::sameTail($bars,$rows)) { return $rows; }
+        return array_slice($bars,-5*$steps);
+    }
+
+    private static function sameTail(array $bars,array $rows):bool
+    {
+        return count($bars)>count($rows) && array_slice($bars,-count($rows))===$rows && Calibration::contiguous($bars);
     }
 
     public static function quiet(array $rows):bool
@@ -80,48 +150,66 @@ final class Competition
             $path=$this->directory.'/weekly-review.lock';
             if (is_link($path) || !($guard=fopen($path,'c+b')) || !flock($guard,LOCK_EX|LOCK_NB)) { return; }
             $start=self::cpu();
-            if (!$this->job) {
-                $files=glob($this->directory.'/backup-*.job')?:[];
-                if (!$files) { return; }
-                $this->file=$files[0];
-                $input=json_decode((string)file_get_contents($this->file),true,512,JSON_THROW_ON_ERROR);
-                $this->job=ExcursionFit::validate($input['rows'],$input['side'],$input['steps']);
-                $this->samples=0;$this->totals=[];$this->history=$this->moves=[];$this->cost=0;
-            } else { $this->job->next(); }
-            if ($this->job->valid()) {
-                $scores=$this->job->current();
-                if ($scores) {
-                    $this->moves[]=$scores['excursion'];
-                    unset($scores['excursion']);
-                    foreach ($scores as $name=>$error) { $this->history[$name][]=$error; }
-                    if (!$this->samples++) { $this->totals=$scores; }
-                    else {
-                        $this->totals=array_intersect_key($this->totals,$scores);
-                        foreach ($this->totals as $k=>$sum) { $this->totals[$k]+=$scores[$k]; }
-                    }
-                }
-            } else {
-                $path=substr($this->file,0,-4).'.winner';
-                $winner=is_file($path)?(json_decode((string)file_get_contents($path),true)['winner']??null):null;
-                if ($this->samples>=8 && $this->totals) {
-                    asort($this->totals);
-                    $key=array_key_first($this->totals);
-                    $winner=['method'=>$key];
-                    if (str_contains($key,'-')) {
-                        [$length,$percentile]=array_map('intval',explode('-',$key));
-                        $winner=['method'=>'linear_regression','length'=>$length,'percentile'=>$percentile];
-                    }
-                    sort($this->moves,SORT_NUMERIC);
-                    $winner['atr_multiple']=sprintf('%.8F',max(0.1,$this->moves[(int)floor(0.95*(count($this->moves)-1))]));
-                    $winner['reference']=$this->history[$key];
-                }
-                Paths::atomicStatusJson($path,['at'=>time(),'winner'=>$winner,'samples'=>$this->samples,'cpu'=>$this->cost]);
-                unlink($this->file);
-                $this->job=null;
+            $budgetFile=$this->directory.'/backup-budget.json';
+            if (!$this->job && is_file($budgetFile)) {
+                $until=json_decode((string)file_get_contents($budgetFile),true)['until']??0;
+                if ($until>microtime(true) && $until<microtime(true)+3600) { $this->next=$until;return; }
             }
-            $used=max(0.0001,self::cpu()-$start);
-            $this->cost+=$used;
-            $this->next=microtime(true)+$used*100/self::profile($this->directory);
+            $complete=false;
+            try {
+                if (!$this->job) {
+                    $files=glob($this->directory.'/backup-*.job')?:[];
+                    if (!$files) { return; }
+                    usort($files,static fn($a,$b)=>filemtime($a)<=>filemtime($b));
+                    $this->file=$files[0];
+                    $this->cost=0;
+                    $input=json_decode((string)file_get_contents($this->file),true,512,JSON_THROW_ON_ERROR);
+                    $path=substr($this->file,0,-4);
+                    $side=$input['side'];
+                    $steps=$input['steps'];
+                    if (!isset($input['scope']) || $path!==$this->directory.'/backup-'.hash('sha256',$input['scope'].'|'.$side.'|'.$steps)
+                        || !Calibration::contiguous($input['rows'])) { throw new \RuntimeException('Invalid local calibration job.'); }
+                    $cached=self::cache($path,$side);
+                    $incumbent=$cached['winner']??null;
+                    unset($incumbent['reference']);
+                    $this->validationEnd=end($input['rows'])[0];
+                    $this->validation=new Calibration($incumbent);
+                    $tape=ReplayTape::load($this->directory,$input['scope'],$input['rows'][0][0]);
+                    $this->job=$this->validation->walk($input['rows'],$side,$steps,$tape);
+                } else { $this->job->next(); }
+                if (!$this->job->valid()) {
+                    $result=$this->validation->result();
+                    if ($result) {
+                        $result+=['version'=>Calibration::VERSION,'at'=>time(),'epoch'=>bin2hex(random_bytes(12)),
+                            'cpu'=>$this->cost+max(0,self::cpu()-$start)];
+                        Paths::atomicStatusJson(substr($this->file,0,-4).'.winner',$result);
+                    } else {
+                        $end=$this->validationEnd;
+                        Paths::atomicStatusJson(substr($this->file,0,-4).'.attempt',['end'=>$end,'until'=>time()+3600]);
+                    }
+                    $complete=true;
+                }
+            } catch (\Throwable) {
+                // A corrupt or obsolete job must never displace a verified winner or starve other markets.
+                $complete=true;
+            } finally {
+                if ($complete) {
+                    if ($this->file!=='') { @unlink($this->file); }
+                    $this->file='';$this->job=null;$this->validation=null;
+                }
+                $used=max(0.0001,self::cpu()-$start);
+                $this->cost+=$used;
+                $delay=$used*100/self::profile($this->directory);
+                // Under sustained host contention, work below the configured ceiling.
+                if (function_exists('sys_getloadavg') && is_readable('/proc/stat')) {
+                    static $cores=null;
+                    $cores??=max(1,preg_match_all('/^cpu[0-9]+ /m',(string)file_get_contents('/proc/stat')));
+                    $load=sys_getloadavg()[0]??0;
+                    $delay*=max(1,min(4,$load/$cores));
+                }
+                $this->next=microtime(true)+$delay;
+                if ($complete) { Paths::atomicStatusJson($budgetFile,['until'=>$this->next]); }
+            }
         } finally { if (is_resource($guard??null)) { fclose($guard); } fclose($h); }
     }
 }

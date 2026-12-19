@@ -183,7 +183,7 @@ final class Execution
                     && $identity['parent_id']===$open[0];
                 $valid=$valid && ($i===0 || $keep || $replace)
                     && TwoOrder::compatible($side,$review['price'],$price)
-                    && ($hold || ($review['target']!==null && TwoOrder::relevant($price,$review['target'],$rules['tick_size'],$review['atr'])
+                    && ($hold || ($review['target']!==null && TwoOrder::relevant($price,$review['target'],$rules['tick_size'],$review['atr'],$review['retention'])
                         && (!$this->journal->cluster($m,$id) || TwoOrder::nearCluster($price,$review['clusters'],$rules['tick_size'],$review['atr']))));
             }
             if ($side==='sell' && $valid) {

@@ -53,10 +53,10 @@ final class TwoOrder
         return [$absorb?$limit:$quantity,$absorb];
     }
 
-    public static function relevant(string $limit,string $target,string $tick,string $atr='0'): bool
+    public static function relevant(string $limit,string $target,string $tick,string $atr='0',string $coefficient='0.25'): bool
     {
         $distance=D::sub(D::max($limit,$target),D::min($limit,$target));
-        return D::cmp($distance,D::max($tick,D::mul($atr,'0.25')))<=0;
+        return D::cmp($distance,D::max($tick,D::mul($atr,$coefficient)))<=0;
     }
 
     public static function nextMain(int $now,int $interval):int
@@ -75,18 +75,18 @@ final class TwoOrder
         foreach ($state['orders'] as $order) {
             if ($order['symbol']!==$symbol || $order['role']!=='backup' || !in_array($order['status'],['open','pending'],true)) { continue; }
             $current=$state['books'][$symbol][$order['side']==='buy'?'asks':'bids'][0][0];
-            return self::nextReview($now,$next,$current,$order['price'],$speed,$context['local_atr']);
+            return self::nextReview($now,$next,$current,$order['price'],$speed,$context['local_atr'],$context['winner']['reach']??'1');
         }
         return $next;
     }
 
-    public static function nextReview(int $now,int $mainDue,string $current,string $limit,string $speed,string $atr): int
+    public static function nextReview(int $now,int $mainDue,string $current,string $limit,string $speed,string $atr,string $reach='1'): int
     {
         $gap=D::sub($limit,$current);
         if (D::cmp(D::mul($gap,$speed),'0')<=0) { return $mainDue; }
         $seconds=D::div($gap,$speed);
         $distance=D::max($gap,D::sub('0',$gap));
-        $adjusted=D::mul($seconds,D::div($distance,D::add($distance,$atr)));
+        $adjusted=D::mul($seconds,D::div($distance,D::add($distance,D::mul($atr,$reach))));
         return min($mainDue,$now+max(1000,(int)D::min('2592000000',D::mul($adjusted,'1000'))));
     }
 }

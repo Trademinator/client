@@ -224,7 +224,7 @@ final class StrategyProvider
             if ($c[0]>$a[0] && D::cmp($c[4],$b[4])===D::cmp($b[4],$a[4])) {
                 $speed=D::div(D::mul(D::sub($c[4],$a[4]),'1000'),(string)($c[0]-$a[0]));
                 $session->trace['review_ms']=TwoOrder::nextReview(($this->clock)(),$input['context']['next_evaluation_ms'],
-                    $main['price'],$price,$speed,$signal['backup_context']['local_atr']);
+                    $main['price'],$price,$speed,$signal['backup_context']['local_atr'],$signal['backup_context']['winner']['reach']??'1');
             }
         }
         return [$price,$session->trace];
@@ -268,7 +268,7 @@ final class StrategyProvider
             } catch (\Throwable) { $target=null; }
         }
         $atr=D::value($input['backup_context']['local_atr']??'0');
-        return compact('price','target','atr','clusters')+['minimum_profit'=>$this->policy['minimum_profit'],
+        return compact('price','target','atr','clusters')+['retention'=>$input['backup_context']['winner']['retention']??'0.25']+['minimum_profit'=>$this->policy['minimum_profit'],
             'risk'=>$risk['risk_factor'],'count'=>$local['quote_markets']];
     }
 

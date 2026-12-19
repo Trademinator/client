@@ -32,7 +32,7 @@ final class ExcursionFit
         foreach ($values as $i=>$value) { $residuals[]=(float)$value-($mean+($i-$center)*$slope); }
         sort($residuals,SORT_NUMERIC);
         $estimate=$mean+($center+$ahead)*$slope;
-        return compact('estimate','residuals','slope');
+        return compact('estimate','residuals','slope')+['r2'=>min(1.0,$xy*$xy/($xx*$yy))];
     }
 
     public static function price(array $fit,int $percentile):?string

@@ -87,6 +87,7 @@
             "@php tests/m3-cryptocom-snapshot.php",
             "@php tests/m3-cryptocom-balance.php",
             "@php tests/m3-kraken-history.php",
+            "@php tests/m61e.php",
             "@php tests/m4.php",
             "@php tests/m4-market-checks.php",
             "@php tests/m4-fill-estimate.php",
@@ -223,6 +224,7 @@
             "@php tests/m5-strategy-parity.php"
         ],
         "test:m5-qualification": "@php tests/m5-qualification.php",
+        "test:m61e": ["@php tests/m61e.php", "@php tests/m61a.php"],
         "test:m61b": ["@php tests/m61b.php"],
         "test:m6": [
             "@test:m61b",
