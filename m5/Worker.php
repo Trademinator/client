@@ -79,7 +79,7 @@ final class Worker
                 throw new RuntimeException('Worker requires an existing registered financial ledger.');
             }
             $db = new Database($config->dataDir.'/client.sqlite', readOnly: $job['operation'] === 'observe');
-            $guard = static function (array $intent) use ($lease, $checkFiles, $job, $db, $clock, $market, &$stoppedReason): void {
+            $guard = static function (array $intent) use ($lease, $checkFiles, $job, $db, $clock, $market, $config, &$stoppedReason): void {
                 if ($stoppedReason !== null) { throw new RuntimeException('M5 worker scope was revoked.'); }
                 $lease->assertActive();
                 $checkFiles();
@@ -92,6 +92,11 @@ final class Worker
                 } catch (Throwable) {
                     $stoppedReason = 'market_scope_changed';
                     throw new RuntimeException('M5 registered market scope changed.');
+                }
+                if ($job['operation']==='evaluate' && \Trademinator\Client\M3\WeeklyReview::blocked(
+                    $config->dataDir,$market['account_id'],$market['symbol'])) {
+                    $stoppedReason='weekly_reconciliation_required';
+                    throw new RuntimeException('Weekly financial discrepancy requires reconciliation.');
                 }
                 if ($job['operation'] === 'observe' && !self::dispatchCurrent($job, $clock())) {
                     $stoppedReason = 'dispatch_window_expired';

@@ -81,6 +81,18 @@ final class WorkerFixture {
 }
 $root=sys_get_temp_dir().'/tm-m5-worker-'.bin2hex(random_bytes(8));Backup::ensureDirectory($root);
 try {
+ $f=new WorkerFixture($root);
+ $block=\Trademinator\Client\M3\WeeklyReview::path($f->data,$f->market['account_id']).'.blocks';
+ Paths::atomicJson($block,['XRP/USD']);
+ $result=$f->run();
+ workerCheck($result['reason']==='weekly_reconciliation_required' && $f->factoryCalls===0,'Weekly block prevents evaluation before venue access');
+ $f=new WorkerFixture($root);
+ $block=\Trademinator\Client\M3\WeeklyReview::path($f->data,$f->market['account_id']).'.blocks';
+ Paths::atomicJson($block,['BTC/USD']);
+ $f->revokeOn('submit_read:backup',static fn()=>Paths::atomicJson($block,['XRP/USD']));
+ $result=$f->run();
+ workerCheck($result['reason']==='weekly_reconciliation_required' && array_column($f->venue->submissions,'role')===['main'],
+    'Unrelated weekly block permits Main, then a new discrepancy stops Backup at final write guard');
  $f=new WorkerFixture($root,false);$result=$f->run();
  workerCheck($result['state']==='blocked'&&$result['reason']==='authorization_required'&&$f->factoryCalls===0,'disabled worker never constructs venue or accounting');
  $f=new WorkerFixture($root);$result=$f->run(false);

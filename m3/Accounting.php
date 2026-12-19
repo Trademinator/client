@@ -381,9 +381,13 @@ final class Accounting
     }
 
     /** Recompute currency outflows from real evidence; never fabricate wallet entries. */
-    public function rebuild(string $account): void
+    public function rebuild(string $account, ?callable $cooperate=null): void
     {
-        $this->db->transaction(function () use ($account): void {
+        // Only an isolated replay may yield while holding a write transaction.
+        if ($cooperate!==null && $this->db->path()!==':memory:') {
+            throw new RuntimeException('Cannot yield while rebuilding a persistent ledger.');
+        }
+        $this->db->transaction(function () use ($account,$cooperate): void {
             $this->bindCashOperations($account);
             $this->bindQuoteMarkets($account);
             $markets = $this->rows('SELECT * FROM markets WHERE account_id=? ORDER BY symbol', [$account]);
@@ -436,6 +440,7 @@ final class Accounting
             $dust = new NdaxDustBasis();
             $events = [];
             foreach ($this->rows('SELECT * FROM orders WHERE account_id=?', [$account]) as $order) {
+                if ($cooperate) { $cooperate(); }
                 $market = $marketMap[$order['market_id']];
                 $meta = Numbers::decode($order['metadata_json']);
                 $fills = $meta['m3']['fills'] ?? [['id' => 'legacy:'.$order['exchange_order_id'],
@@ -505,6 +510,7 @@ final class Accounting
                 ($lot['available_at'] ?? $lot['acquired_at']) <= $at
                 && (!isset($lot['execution']) || isset($done[$lot['execution']]));
             foreach ($groups as $at => $pending) {
+                if ($cooperate) { $cooperate(); }
                 // Trade IDs do not establish chronology across markets. At one
                 // timestamp, release an execution's credits only after all its
                 // debits are funded. Deferred executions may then become funded;
@@ -596,6 +602,7 @@ final class Accounting
             }
             $dust->finish();
             foreach ($allocations as $a) {
+                if ($cooperate) { $cooperate(); }
                 $columns = array_keys($a);
                 $this->execute('INSERT INTO buys_vs_sells('.implode(',', $columns).') VALUES('.implode(',', array_fill(0, count($a), '?')).')', array_values($a));
             }
@@ -610,6 +617,7 @@ final class Accounting
                 $this->execute('UPDATE '.$entry['table'].' SET metadata_json=? WHERE id=?', [Numbers::json($meta),$entry['row']['id']]);
             }
             foreach ($profitEvents as $key=>$receipts) {
+                if ($cooperate) { $cooperate(); }
                 [$table,$id]=explode(':',$key,2);
                 $meta=Numbers::decode($this->rows('SELECT metadata_json FROM '.$table.' WHERE id=?',[$id])[0]['metadata_json']);
                 $meta['m3']['profit_accounting']=$receipts;

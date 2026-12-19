@@ -344,6 +344,14 @@ Choose a weekly window independently for each exchange account. Use that account
 
 Default to Saturday at 23:00 in the Client’s configured local time zone. Follow time zone and daylight-saving changes automatically so the default stays at 23:00 local time. Once the conditions in 6.1A11.6.3 are met, each account may move to its own quieter window.
 
+#### M6.1D implementation and diagnostics
+
+The weekly task runs only for accounts in enabled live execution scopes. An overdue task waits for a successful ordinary M3 reconciliation. That reconciliation supplies the inclusive cutoff, verified balances and a frozen ledger copy. A separate reader collects historical events while ordinary synchronization continues. Some venues need earlier evidence to classify linked movements. The comparison still starts immediately after the applicable verified H1, or at the Hard H0 or configured boundary. The audit rebuilds inventory and profit receipts in memory. It never promotes a checkpoint or updates the trading wallet.
+
+Inspect `accounts[ACCOUNT_ID].weekly_review` in `exchange-status`. The fields `due_ms`, `retry_ms`, `last_success_ms` and `cutoff_ms` are Unix milliseconds. The active cutoff moves to `last_run.cutoff_ms` after completion. The last run includes elapsed time and either discrepancy counts or an incomplete review reason. A failed attempt leaves the deadline overdue and retries after 1, 2, 4, 8 and then 15 minutes, subject to a fresh successful M3 reconciliation.
+
+A confirmed discrepancy persists across restarts. The WebUI lists affected markets under Warnings. Order observation and recovery continue. A successful weekly comparison clears the suspension. Keep the weekly state files with their Client instance. Run `composer test:m61d` for offline coverage without live credentials.
+
 ## 6.1A12 — Paper trading simulation (approved)
 
 ### 6.1A12.1 — Shared execution logic

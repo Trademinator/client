@@ -60,6 +60,13 @@ try {
     check($first['eligible'], 'cash-only balance permits a frozen H candidate');
     $original['at_ms'] = $first['cutoff_ms']+1;
     check($points->verifyPending($account,$original)['verification'] === 'verified', 'fresh H1 verifies the original cash-only history');
+    $frozen=$ledger->accountSnapshot($account,true);
+    check($points->reviewFloor($account,$frozen,0,$original['at_ms'])===$first['cutoff_ms']+1,
+        'Weekly comparison reuses an applicable verified H1 without promotion');
+    $edited=$frozen;
+    $edited['orders'][0]['cost_amount']='51';
+    check($points->reviewFloor($account,$edited,0,$original['at_ms'])===0,
+        'A corrected prefix falls back to the original financial boundary');
     $points->promote($account,$first['token']);
     $firstArchive = $root.'/hard-points/'.$account.'/'.$first['id'].'/hard.json';
     $firstHash = hash_file('sha256',$firstArchive);

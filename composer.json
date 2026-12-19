@@ -41,6 +41,11 @@
         ]
     },
     "scripts": {
+        "test:m61d": [
+            "@php tests/m61d.php",
+            "@php tests/m3-currency-role-archives.php",
+            "@php tests/m5-worker.php"
+        ],
         "test:m61c": [
             "@php tests/m61c.php",
             "@php tests/m5.php",
@@ -51,6 +56,7 @@
         "test": [
             "@test:profit",
             "@test:m61a",
+            "@php tests/m61d.php",
             "@php tests/m61c.php",
             "@php tests/run.php",
             "@php tests/m1.php",

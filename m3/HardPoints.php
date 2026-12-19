@@ -42,6 +42,39 @@ final class HardPoints
             fclose($fh);
         }
     }
+    /** Reuse only a verified, unchanged H1 prefix. This never activates a checkpoint. */
+    public function reviewFloor(string $account,array $current,int $since,int $cutoff):int
+    {
+        $root=$this->root($account);
+        if (!is_file($root.'/h-candidate.json')) { return $since; }
+        $c=Backup::readJson($root.'/h-candidate.json');
+        if (($c['verification']??null)!=='verified' || $c['cutoff_ms']<$since || $c['cutoff_ms']>=$cutoff
+            || !preg_match('/^[0-9]+$/D',$c['id'])) { return $since; }
+        $hard=(new \Trademinator\Client\M1\HardPoints($this->db,$this->dataDir))->verify($account,$c['id']);
+        if ($hard['cutoff_ms']!==$c['cutoff_ms'] || Backup::readJson($root.'/'.$c['id'].'/verification.json')!==$c) {
+            return $since;
+        }
+        $prefix=$hard['snapshot'];
+        foreach (['opening_balances_json','hard_t0_json'] as $field) {
+            if ($prefix['account'][$field]!==$current['account'][$field]) { return $since; }
+        }
+        foreach (['orders','operations'] as $table) {
+            $rows=array_column($current[$table],null,'id');
+            foreach ($prefix[$table] as $row) {
+                if (($rows[$row['id']]??null)!==$row) { return $since; }
+                unset($rows[$row['id']]);
+            }
+            foreach ($rows as $row) {
+                $meta=Numbers::decode($row['metadata_json'])['m3']??[];
+                $events=$table==='orders'?($meta['fills']??[]):[$meta['evidence']??[]];
+                foreach ($events as $event) {
+                    if (($event['timestamp']??0)<=$c['cutoff_ms']) { return $since; }
+                }
+            }
+        }
+        return $c['cutoff_ms']+1;
+    }
+
     public function verificationPending(string $account): bool
     {
         $path = $this->root($account).'/h-candidate.json';

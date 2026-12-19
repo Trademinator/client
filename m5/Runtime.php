@@ -395,6 +395,11 @@ final class Runtime
     private function start(string $operation, array $market, ?array $subscription, ?string $period, int $slot, int $deadline, int $next,
         array $extra = []): void
     {
+        if ($operation==='evaluate' && \Trademinator\Client\M3\WeeklyReview::blocked(
+            $this->config->dataDir,$market['account_id'],$market['symbol'])) {
+            $this->result('blocked','weekly_reconciliation_required');
+            return;
+        }
         $child = $operation === 'observe' ? $this->observer : $this->execution;
         if ($this->config->sourceFile !== null && ($this->sourceConfigHash === null || $this->configHash($this->config) !== $this->sourceConfigHash)) {
             $child->result('blocked', 'configuration_changed'); return;
@@ -572,7 +577,8 @@ final class Runtime
         $ids=$this->journal[self::key($market)]['exchange_ids']??[];
         $failure=$this->backupFailures[self::key($market)]??null;
         $paused=($failure['until']??0)>$this->now();
-        return ['backup_warning'=>$paused?($failure['kind']==='single_order'?'backup_disabled':'backup_cooldown'):null,
+        return ['weekly_blocked'=>\Trademinator\Client\M3\WeeklyReview::blocked($this->config->dataDir,$market['account_id'],$market['symbol']),
+            'backup_warning'=>$paused?($failure['kind']==='single_order'?'backup_disabled':'backup_cooldown'):null,
             'backup_until_ms'=>$paused && $failure['kind']!=='single_order'?$failure['until']:null,'pending_ids'=>$ids,'phase'=>$phase,'managed'=>$this->owns($market),'qualified'=>$this->owns($market) && $this->qualified($market)];
     }
 

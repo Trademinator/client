@@ -285,65 +285,7 @@ final class CcxtAccount
                 $cryptoReport['cryptocom_history_coverage'] = $cryptoHistory->report($cryptoSince, $cryptoUntil);
             } elseif ($ledgerFallback) {
                 $ledgerSince=$context['transfer_since_ms']??$since;
-                $ledgerRows=$this->history('fetch_ledger', null, $ledgerSince);
-                $referenceCounts=[];
-                foreach ($ledgerRows as $row) {
-                    if (is_string($row['referenceId']??null) && $row['referenceId']!=='') {
-                        $ref=hash('sha256',$row['referenceId']);
-                        $referenceCounts[$ref]=($referenceCounts[$ref]??0)+1;
-                    }
-                }
-                foreach ($ledgerRows as $row) {
-                    $kind = MovementClassifier::safeKind($row['type'] ?? null);
-                    if (!in_array($kind, ['transaction','deposit','withdrawal'], true)) {
-                        if (($row['status'] ?? null) === 'ok'
-                            && MovementClassifier::classify($this->exchange, $kind)['decision'] !== 'recognized') {
-                            $amount = $row['amount'] ?? null;
-                            if (is_float($amount) || is_int($amount)) { $amount = abs($amount); }
-                            elseif (is_string($amount) && str_starts_with($amount, '-')) { $amount = substr($amount, 1); }
-                            $amount = Numbers::decimal($amount);
-                            if (bccomp($amount, '0', 24) <= 0) { throw new RuntimeException('Unclassified movement amount must be positive.'); }
-                            $ref = hash('sha256', Normalize::id($row['id'] ?? null));
-                            $movement = ['source_ref' => $ref, 'kind' => $kind,
-                                'currency' => Normalize::currency($row['currency'] ?? null), 'amount' => $amount,
-                                'timestamp' => Normalize::timestamp($row),
-                                'direction' => in_array($row['direction'] ?? null, ['in','out'], true) ? $row['direction'] : null];
-                            // A missing fee is unknown. Only an explicitly fee-free
-                            // pair with one authoritative reference can be proposed.
-                            if ($kind==='transfer' && is_string($row['referenceId']??null) && $row['referenceId']!==''
-                                && isset($row['fee']['cost']) && Numbers::decimal($row['fee']['cost'])==='0'
-                                && Normalize::fees($row)===[]) {
-                                $group=hash('sha256',$row['referenceId']);
-                                $movement+=['reference_hash'=>$group,'reference_group_size'=>$referenceCounts[$group],
-                                    'fee_present'=>false];
-                            }
-                            if (isset($unclassifiedMovements[$ref]) && $unclassifiedMovements[$ref] !== $movement) {
-                                throw new RuntimeException('Conflicting unclassified movement financial evidence.');
-                            }
-                            $unclassifiedMovements[$ref] = $movement;
-                        }
-                        continue;
-                    }
-                    $direction = $row['direction'] ?? null;
-                    if (in_array($kind, ['deposit','withdrawal'], true)) {
-                        $expectedDirection = $kind === 'deposit' ? 'in' : 'out';
-                        if ($direction !== null && $direction !== $expectedDirection) {
-                            throw new RuntimeException('Ledger transfer direction conflicts with its type.');
-                        }
-                        $direction = $expectedDirection;
-                    }
-                    if (!in_array($direction, ['in','out'], true)) {
-                        throw new RuntimeException('Ledger transfer direction is unknown.');
-                    }
-                    $row['id'] = $row['referenceId'] ?? $row['id'];
-                    $row['amount'] = ltrim((string)$row['amount'], '-');
-                    $op = Normalize::operation($row, $direction === 'in' ? 'deposit' : 'withdrawal');
-                    if ($op !== null) {
-                        $operations[$op['id']] = $op;
-                        $label = TransferLabels::suggest($this->exchange, $row, $op['kind']);
-                        if ($label !== null) { $transferLabels[$op['id']] = $label; }
-                    }
-                }
+                [$operations,$transferLabels,$unclassifiedMovements]=$this->ledgerTransfers($ledgerSince);
             } elseif (isset($scan)) {
                 // No history cache survives this call. Before reusing the verified
                 // orders, repeat both account-wide lists and compare every field.
@@ -435,6 +377,140 @@ final class CcxtAccount
             throw $error;
         });
     }
+    private function ledgerTransfers(int $ledgerSince):array
+    {
+        $operations=$transferLabels=$unclassifiedMovements=[];
+        $ledgerRows=$this->history('fetch_ledger', null, $ledgerSince);
+        $referenceCounts=[];
+        foreach ($ledgerRows as $row) {
+            if (is_string($row['referenceId']??null) && $row['referenceId']!=='') {
+                $ref=hash('sha256',$row['referenceId']);
+                $referenceCounts[$ref]=($referenceCounts[$ref]??0)+1;
+            }
+        }
+        foreach ($ledgerRows as $row) {
+            $kind = MovementClassifier::safeKind($row['type'] ?? null);
+            if (!in_array($kind, ['transaction','deposit','withdrawal'], true)) {
+                if (($row['status'] ?? null) === 'ok'
+                    && MovementClassifier::classify($this->exchange, $kind)['decision'] !== 'recognized') {
+                    $amount = $row['amount'] ?? null;
+                    if (is_float($amount) || is_int($amount)) { $amount = abs($amount); }
+                    elseif (is_string($amount) && str_starts_with($amount, '-')) { $amount = substr($amount, 1); }
+                    $amount = Numbers::decimal($amount);
+                    if (bccomp($amount, '0', 24) <= 0) { throw new RuntimeException('Unclassified movement amount must be positive.'); }
+                    $ref = hash('sha256', Normalize::id($row['id'] ?? null));
+                    $movement = ['source_ref' => $ref, 'kind' => $kind,
+                        'currency' => Normalize::currency($row['currency'] ?? null), 'amount' => $amount,
+                        'timestamp' => Normalize::timestamp($row),
+                        'direction' => in_array($row['direction'] ?? null, ['in','out'], true) ? $row['direction'] : null];
+                    // A missing fee is unknown. Only an explicitly fee-free
+                    // pair with one authoritative reference can be proposed.
+                    if ($kind==='transfer' && is_string($row['referenceId']??null) && $row['referenceId']!==''
+                        && isset($row['fee']['cost']) && Numbers::decimal($row['fee']['cost'])==='0'
+                        && Normalize::fees($row)===[]) {
+                        $group=hash('sha256',$row['referenceId']);
+                        $movement+=['reference_hash'=>$group,'reference_group_size'=>$referenceCounts[$group],
+                            'fee_present'=>false];
+                    }
+                    if (isset($unclassifiedMovements[$ref]) && $unclassifiedMovements[$ref] !== $movement) {
+                        throw new RuntimeException('Conflicting unclassified movement financial evidence.');
+                    }
+                    $unclassifiedMovements[$ref] = $movement;
+                }
+                continue;
+            }
+            $direction = $row['direction'] ?? null;
+            if (in_array($kind, ['deposit','withdrawal'], true)) {
+                $expectedDirection = $kind === 'deposit' ? 'in' : 'out';
+                if ($direction !== null && $direction !== $expectedDirection) {
+                    throw new RuntimeException('Ledger transfer direction conflicts with its type.');
+                }
+                $direction = $expectedDirection;
+            }
+            if (!in_array($direction, ['in','out'], true)) {
+                throw new RuntimeException('Ledger transfer direction is unknown.');
+            }
+            $row['id'] = $row['referenceId'] ?? $row['id'];
+            $row['amount'] = ltrim((string)$row['amount'], '-');
+            $op = Normalize::operation($row, $direction === 'in' ? 'deposit' : 'withdrawal');
+            if ($op !== null) {
+                $operations[$op['id']] = $op;
+                $label = TransferLabels::suggest($this->exchange, $row, $op['kind']);
+                if ($label !== null) { $transferLabels[$op['id']] = $label; }
+            }
+        }
+        return [$operations,$transferLabels,$unclassifiedMovements];
+    }
+
+    /** Immutable-event evidence only. Never supply this result to live wallet reconciliation. */
+    public function weeklyHistory(array $context):PromiseInterface
+    {
+        return async(function () use ($context):array {
+            $this->progress=['requests_started'=>0,'requests_finished'=>0];
+            $since=$context['since_ms'];
+            $until=$context['cutoff_ms']+1;
+            $loaded=$this->read('load_markets');
+            $trades=$operations=$reviews=$extra=[];
+            if ($this->rest instanceof CryptocomReadClient) {
+                CryptocomHistory::requireCoverage($since,$until);
+                $this->rest->cryptocom_begin_capture();
+                $history=new CryptocomHistory(fn($method,$args,$meta)=>$this->read($method,$args,$meta),
+                    $this->settings['history_limit'],$this->settings['history_max_pages']);
+                $trades=array_column($history->collect('trades',$since,$until),'data');
+                foreach (['deposits'=>'deposit','withdrawals'=>'withdrawal'] as $kind=>$type) {
+                    foreach ($history->collect($kind,$since,$until) as $entry) {
+                        $op=Normalize::operation($entry['data'],$type);
+                        if ($op!==null) { $operations[]=$op; }
+                    }
+                }
+                $journal=array_column($history->collect('ledger',$since,$until),'data');
+                CryptocomLedgerEvidence::audit($journal,$trades,$operations);
+            } else {
+                $kraken=$this->rest instanceof KrakenReadClient;
+                if ($kraken) {
+                    $wallet=$context['cutoff_balances'];
+                    $raw=$this->krakenHistory('trades',$since,$until);
+                    $ledger=$this->krakenHistory('ledger',$since,$until);
+                    $fees=array_values(array_filter($ledger,static fn($row)=>$row['type']==='trade'));
+                    $trades=KrakenReadClient::actualFees($raw,$fees);
+                } else {
+                    $symbols=[];
+                    foreach ($loaded as $market) {
+                        if (($market['spot']??false) && !empty($market['symbol'])) { $symbols[]=$market['symbol']; }
+                    }
+                    if ($this->rest instanceof BitsoReadClient) { $symbols=[null]; }
+                    elseif (!$symbols || array_diff($context['symbols'],$symbols)) {
+                        throw new RuntimeException('Incomplete weekly market coverage.');
+                    }
+                    foreach (array_unique($symbols) as $symbol) {
+                        foreach ($this->history('fetch_my_trades',$symbol,$since) as $row) {
+                            $trades[]=Normalize::trade($row);
+                        }
+                    }
+                }
+                if ($this->supports('fetchDeposits') && $this->supports('fetchWithdrawals')) {
+                    [$operations]=$this->readTransfers($since);
+                } elseif ($this->supports('fetchLedger')) {
+                    [$operations,,$reviews]=$this->ledgerTransfers($since);
+                } else { throw new RuntimeException('Incomplete weekly funding history.'); }
+                if ($kraken) {
+                    $operations=array_filter($operations,fn($op)=>$op['timestamp']<$until);
+                    $audit=KrakenMovements::audit($ledger,$operations,$wallet,$since);
+                    if (!$audit['funding_verified']) { throw new RuntimeException('Unverified weekly funding.'); }
+                    $operations+=$audit['credits'];
+                    $reviews=$audit['reviews'];
+                    $extra=$audit['report']+['kraken_funding_ledger_verified'=>true,'kraken_trade_ledger_verified'=>true,
+                        'kraken_fork_fingerprints'=>$audit['fork_fingerprints'],'kraken_ledger_review_count'=>count($reviews)];
+                }
+            }
+            $within=static fn($row)=>$row['timestamp']>=$since && $row['timestamp']<$until;
+            return ['history_complete'=>true,'since_ms'=>$since,'at_ms'=>(int)floor(microtime(true)*1000),
+                'trades'=>array_values(array_filter($trades,$within)),'operations'=>array_values(array_filter($operations,$within)),
+                'unclassified_movements'=>array_values(array_filter($reviews,$within)),
+                'movement_scope'=>['account'=>$this->account['account_id'],'exchange'=>$this->exchange,'since_ms'=>$since]]+$extra;
+        })();
+    }
+
     private function scanTradesAndOpenOrders(array $symbols, int $since): array
     {
         $trades = $orders = [];

@@ -30,6 +30,7 @@ final class Runtime
     private array $generation = [];
     private Reconciler $reconciler;
     private array $weekly=[];
+    private array $audits=[];
     private FinancialPreparation $preparation;
     private Accounting $accounting;
     private TransferReviews $transferReviews;
@@ -57,7 +58,7 @@ final class Runtime
             $this->states[$id] = ['state' => 'RECONCILING','rest_ok' => false,'ws' => [],'due' => 0,'failures' => 0,'at_ms' => null,'warning' => 'startup_reconciliation','balances' => [],'quotes' => [],'discrepancies' => [],'last_event_ms' => null,'event_sequence' => 0,'cursor_ms' => null];
             if ($dataDir!==null && ($liveExecution['enabled']??false)
                 && in_array($id,array_column($liveExecution['scopes']??[],'account_id'),true)) {
-                $this->weekly[$id]=new WeeklyReview($dataDir.'/weekly-'.hash('sha256',$id).'.json',(int)floor(microtime(true)*1000));
+                $this->weekly[$id]=new WeeklyReview(WeeklyReview::path($dataDir,$id),(int)floor(microtime(true)*1000));
             }
             $this->generation[$id] = 0;
             try {
@@ -87,7 +88,7 @@ final class Runtime
             $id = $account['account_id'];
             if (isset($this->weekly[$id])) {
                 $this->weekly[$id]->observe($now,[]);
-                if ($this->weekly[$id]->deadline()<=$now && !$this->states[$id]['failures'] && empty($this->states[$id]['snapshot_retries'])) {
+                if (!isset($this->audits[$id]) && $this->weekly[$id]->due($now) && !$this->states[$id]['failures'] && empty($this->states[$id]['snapshot_retries'])) {
                     $this->states[$id]['due']=min($this->states[$id]['due'],$now);
                 }
             }
@@ -164,7 +165,7 @@ final class Runtime
         try {
             $promise = $this->clients[$id]->watch($channel, $symbol);
             $this->watchers[$id][$key] = $promise;
-            $promise->then(function ($payload) use ($id, $key, $channel, $generation): void {
+            $promise->then(function ($payload) use ($id, $key, $channel, $generation, $symbol): void {
                 if ($this->closed || $generation !== $this->generation[$id]) {
                     return;
                 }unset($this->watchers[$id][$key]);
@@ -175,7 +176,12 @@ final class Runtime
                     $last=$this->states[$id]['quotes'][$payload['symbol']??'']['last']??0;
                     $change=$last>0 && is_numeric($payload['last']??null)?abs((float)$payload['last']/$last-1):0;
                     $volume=$channel==='trades' && is_array($payload)?array_sum(array_column($payload,'amount')):0;
-                    $this->weekly[$id]->observe($now,[$change,$volume,(int)($channel==='orders'),(int)($channel==='trades'),0,1]);
+                    if ($channel==='ticker' && $symbol!==null) {
+                        $volume=$this->weekly[$id]->tickerVolume($symbol,$payload['baseVolume']??$payload['quoteVolume']??null);
+                    }
+                    $count=is_array($payload)?count($payload):1;
+                    $this->weekly[$id]->observe($now,[$change,$volume,$channel==='orders'?$count:0,
+                        $channel==='trades'?$count:0,0,1],$symbol);
                 }
                 if ($channel === 'balance' && $this->accountExchanges[$id] === 'cryptocom'
                     && $this->repeatedBalance($id, $payload)) { return; }
@@ -223,11 +229,103 @@ final class Runtime
             }
         }
     }
+    /** Freeze under the existing M3 lease. Network I/O and reconstruction begin on a later turn. */
+    private function queueAudit(string $id,array $account,int $cutoff,array $balances):void
+    {
+        $start=(int)floor(microtime(true)*1000);
+        if (isset($this->audits[$id]) || !$this->weekly[$id]->due($start)) { return; }
+        $guard=null;
+        try {
+            $path=$this->dataDir.'/weekly-review.lock';
+            if (is_link($path) || !($guard=fopen($path,'c+b')) || !flock($guard,LOCK_SH|LOCK_NB)) {
+                throw new RuntimeException('Weekly review unavailable.');
+            }
+            $context=$this->reconciler->context($id,$account);
+            $context['cutoff_balances']=$balances;
+            $snapshot=(new Ledger($this->db))->accountSnapshot($id,true);
+            $this->audits[$id]=compact('start','cutoff','guard')+['cpu'=>self::cpuMs(),'wait_ms'=>0,'interruptions'=>0];
+            Loop::futureTick(function()use($id,$account,$snapshot,$context,$start,$cutoff):void {
+                if ($this->closed) { return; }
+                $promise=async(function()use($id,$account,$snapshot,$context,$start,$cutoff):array {
+                    $since=$this->hard?->reviewFloor($id,$snapshot,$context['since_ms'],$cutoff)??$context['since_ms'];
+                    $audit=new WeeklyAudit($snapshot,$since,$cutoff);
+                    // Movement decisions can link postings across a candidate boundary.
+                    // Fetch their full evidence even if comparison begins at H1.
+                    $context['cutoff_ms']=$cutoff;
+                    // For a verified prefix, use the shorter history where the venue
+                    // does not need earlier postings for cross-boundary classification.
+                    if (!in_array($this->accountExchanges[$id],['kraken','cryptocom'],true)
+                        && empty($snapshot['movement_reviews'])) {
+                        $context['since_ms']=$since;
+                    }
+                    $this->emit('info','weekly_review_started',['account_id'=>$id,'since_ms'=>$since,
+                        'cutoff_ms'=>$cutoff],'Verifying frozen account history.');
+                    $reader=($this->factory)($this->accountExchanges[$id],$this->settings,$account);
+                    $this->audits[$id]['reader']=$reader;
+                    $batch=await($reader->weeklyHistory($context));
+                    if ($this->closed) { throw new RuntimeException('Review stopped.'); }
+                    if (method_exists($reader,'snapshotProgress')) {
+                        $this->weekly[$id]->observe((int)floor(microtime(true)*1000),[5=>$reader->snapshotProgress()['requests_started']??0]);
+                    }
+                    return $audit->compare($batch,function():void {
+                        $deferred=new \React\Promise\Deferred();
+                        Loop::futureTick(static fn()=>$deferred->resolve(null));
+                        await($deferred->promise());
+                        if ($this->closed) { throw new RuntimeException('Review stopped.'); }
+                    });
+                })();
+                $promise->then(fn(array $result)=>$this->finishAudit($id,$result),
+                    fn(Throwable $error)=>$this->finishAudit($id,['reconciled'=>false,'reason'=>'incomplete_review',
+                        'error_type'=>$error::class,'cutoff_ms'=>$cutoff]));
+            });
+        } catch (Throwable $error) {
+            $this->audits[$id]=compact('start','cutoff','guard');
+            $this->finishAudit($id,['reconciled'=>false,'reason'=>'capture_failed','cutoff_ms'=>$cutoff]);
+        }
+    }
+
+    private static function cpuMs():int
+    {
+        $usage=function_exists('getrusage')?getrusage():[];
+        return 1000*(($usage['ru_utime.tv_sec']??0)+($usage['ru_stime.tv_sec']??0))
+            +intdiv(($usage['ru_utime.tv_usec']??0)+($usage['ru_stime.tv_usec']??0),1000);
+    }
+
+    private function finishAudit(string $id,array $result):void
+    {
+        if ($this->closed || !isset($this->audits[$id])) { return; }
+        $end=(int)floor(microtime(true)*1000);
+        $start=$this->audits[$id]['start'];
+        try {
+            $duration=max(1,$end-$start);
+            $run=$this->audits[$id];
+            $result['cpu_fraction']=min(1,max(0,self::cpuMs()-($run['cpu']??self::cpuMs()))/$duration);
+            $result['interruptions']=$run['interruptions']??0;
+            $result['lease_wait_ms']=$run['wait_ms']??0;
+            $this->weekly[$id]->finish($start,$end,$result);
+            $this->emit($result['reconciled']?'info':'warning','weekly_review_completed',
+                ['account_id'=>$id,'duration_ms'=>max(1,$end-$start)]+$result,'Weekly financial review completed.');
+        } catch (Throwable) {
+            $this->emit('error','weekly_review_storage_failed',['account_id'=>$id],'Unable to persist weekly review.');
+        } finally { $this->releaseAudit($id); }
+    }
+
+    private function releaseAudit(string $id):void
+    {
+        $audit=$this->audits[$id];
+        unset($this->audits[$id]);
+        if (is_resource($audit['guard'])) { fclose($audit['guard']); }
+        if (isset($audit['reader']) && $audit['reader']!==$this->clients[$id]) {
+            try { $audit['reader']->close(); } catch (Throwable) {}
+        }
+    }
+
     private function start(string $id, array $account, int $now): void
     {
         try {
             $lease = FinancialLease::acquire($this->db);
         } catch (FinancialPreparationBusy) {
+            if (isset($this->audits[$id])) { $this->audits[$id]['wait_ms']+=250; }
             // Another account's transfer preparation or an M5 evaluation owns
             // the financial state. Defer without invalidating that owner.
             $this->states[$id]['due'] = $now + 250;
@@ -244,34 +342,19 @@ final class Runtime
             $this->syncs[$id] = ['started_at_ms' => $now, 'stage' => 'prepare_reconciliation', 'next_log_at_ms' => $now + self::PROGRESS_INTERVAL_MS];
             $this->states[$id]['due'] = $now + $this->settings['sync_interval_ms'];
             $this->emit('info', 'exchange_sync_started', ['account_id' => $id], 'Synchronizing exchange account; collecting authoritative REST history.');
-            $weekly=isset($this->weekly[$id]) && $now>=$this->weekly[$id]->deadline();
-            if ($weekly) { $this->emit('info','weekly_review_started',['account_id'=>$id],'Reviewing full financial history.'); }
-            $promise = async(function () use ($id, $account, $captureState, $weekly): array {
+            $promise = async(function () use ($id, $account, $captureState): array {
                 $context = $this->reconciler->context($id, $account);
                 $context['transfer_since_ms'] = $context['since_ms'];
-                if (!$weekly && $this->states[$id]['cursor_ms'] !== null && !($this->hard?->verificationPending($id) ?? false)) {
+                if ($this->states[$id]['cursor_ms'] !== null && !($this->hard?->verificationPending($id) ?? false)) {
                     $context['since_ms'] = max($context['since_ms'], $this->states[$id]['cursor_ms'] - $this->settings['overlap_ms']);
                 }
-                if (!$weekly && $this->states[$id]['cursor_ms'] === null && $this->accountExchanges[$id] === 'ndax'
+                if ($this->states[$id]['cursor_ms'] === null && $this->accountExchanges[$id] === 'ndax'
                     && !($this->hard?->verificationPending($id) ?? false) && $this->clients[$id] instanceof CcxtAccount) {
                     $context['startup_match'] = fn(string $order, string $symbol, array $fills) =>
                         $this->reconciler->matchingFill($id, $order, $symbol, $fills);
                 }
                 $this->syncs[$id]['stage'] = 'rest_snapshot';
-                // A weekly history download can span many pages. Yield ownership during I/O,
-                // then require the original generation before making any ledger changes.
-                if ($weekly) {
-                    // Keep calibration out while the financial lease is available to trading.
-                    $path=$this->dataDir.'/weekly-review.lock';
-                    if (is_link($path) || !($guard=fopen($path,'c+b'))) { throw new RuntimeException('Weekly review lock unavailable.'); }
-                    try {
-                        if (!flock($guard,LOCK_SH|LOCK_NB)) { throw new RuntimeException('Weekly review busy.'); }
-                        $this->financialLeases[$id]->close();
-                        $batch=await($this->clients[$id]->snapshot($context));
-                        if ($this->closed) { throw new RuntimeException('Weekly review stopped.'); }
-                        $this->financialLeases[$id]=FinancialLease::acquire($this->db);
-                    } finally { fclose($guard); }
-                } elseif ($this->accountExchanges[$id] === 'ndax' && $this->clients[$id] instanceof CcxtAccount) {
+                if ($this->accountExchanges[$id] === 'ndax' && $this->clients[$id] instanceof CcxtAccount) {
                     // Only the account-local order scan may span other wallets' invalidations.
                     // No transfer evidence, pricing or ledger writes cross this boundary.
                     $checkpoint = function () use ($id, &$captureState): bool {
@@ -336,7 +419,7 @@ final class Runtime
                     }));
             })();
             $this->tasks[$id] = $promise;
-            $promise->then(function (array $batch) use ($id, $account, $generation, $eventSequence, $invalidation, $lease, $weekly, $now): void {
+            $promise->then(function (array $batch) use ($id, $account, $generation, $eventSequence, $invalidation, $lease): void {
                 if ($this->closed || $generation !== $this->generation[$id]) {
                     $lease->close();
                     unset($this->financialLeases[$id]);
@@ -403,12 +486,12 @@ final class Runtime
                         $this->syncs[$id]['stage'] = 'hardpoint_capture';
                         $this->hard->capture($id);
                     }
-                    if ($weekly) {
-                        $at=(int)floor(microtime(true)*1000);
-                        if ($result['reconciled']) { $this->weekly[$id]->success($at,$at-$now); }
-                        $this->emit($result['reconciled']?'info':'warning','weekly_review_completed',
-                            ['account_id'=>$id,'duration_ms'=>$at-$now,'reconciled'=>$result['reconciled'],
-                            'discrepancies'=>$result['discrepancies']],'Weekly financial review completed.');
+                    if (isset($this->weekly[$id]) && $this->clients[$id] instanceof CcxtAccount) {
+                        $this->weekly[$id]->observe((int)floor(microtime(true)*1000),
+                            [5=>$this->clients[$id]->snapshotProgress()['requests_started']??0]);
+                    }
+                    if ($result['reconciled'] && isset($this->weekly[$id])) {
+                        $this->queueAudit($id,$account,$batch['at_ms'],$result['balances']);
                     }
                     if (($batch['history_only_orders'] ?? 0) > 0) {
                         $this->emit('info', 'exchange_historical_orders_imported',
@@ -451,6 +534,7 @@ final class Runtime
     /** Discard the entire capture before any movement, review or wallet handoff. */
     private function retrySnapshot(string $id, SnapshotSuperseded $error): void
     {
+        if (isset($this->audits[$id])) { ++$this->audits[$id]['interruptions']; }
         $state = &$this->states[$id];
         $state['rest_ok'] = false;
         $this->reconciler->invalidate($id);
@@ -566,6 +650,9 @@ final class Runtime
         $m = $this->accounting->rows('SELECT * FROM markets WHERE id=?', [$marketId])[0] ?? throw new RuntimeException('Unknown market.');
         $s = $this->states[$m['account_id']] ?? null;
         $reasons = [];
+        if (isset($this->weekly[$m['account_id']]) && WeeklyReview::blocked($this->dataDir,$m['account_id'],$m['symbol'])) {
+            $reasons[]='weekly_reconciliation_required';
+        }
         if (isset($this->transferBlocks[$marketId])) {
             $reasons[] = $this->transferBlocks[$marketId];
         }
@@ -623,6 +710,10 @@ final class Runtime
         $accounts = $this->states;
         foreach ($accounts as $id => &$state) {
             unset($state['due']);
+            if (isset($this->weekly[$id])) {
+                $state['weekly_review']=$this->weekly[$id]->status()+['in_progress'=>isset($this->audits[$id]),
+                    'cutoff_ms'=>$this->audits[$id]['cutoff']??null];
+            }
             $state['sync'] = $this->progressFor($id);
             if (($preview = $this->reconciler->inventoryPreview($id)) !== null) { $state['inventory_preview'] = $preview; }
             $state['transfer_review'] = $this->transferReviews->pending($id);
@@ -716,6 +807,7 @@ final class Runtime
             return;
         }$this->closed = true;
         try {
+            foreach (array_keys($this->audits) as $id) { $this->releaseAudit($id); }
             $this->preparation->close();
             $this->mappings?->close();
             foreach ($this->clients as $id => $client) {

@@ -1,4 +1,5 @@
 {
+    "ops.weekly_reconciliation_required": "Weekly review found a discrepancy. Trading suspended on this market.",
     "ops.backup_disabled": "Exchange allows one order on this market. Backup disabled.",
     "ops.backup_cooldown": "Backup temporarily paused after exchange rejection",
     "command.operations_snapshot": "View markets, orders, wallets and warnings",
