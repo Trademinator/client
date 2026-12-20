@@ -57,8 +57,18 @@ final class Worker
                 $status['events'] = array_slice($status['events'], -64);
                 $publish();
             };
-            $sample=null;
-            $requests = static function (array $next,array $checks) use ($directory,$config,$store,&$status,&$sample): array {
+            $sample=null;$simulation=null;
+            $requests = static function (array $next,array $checks) use ($directory,$config,$store,&$status,&$sample,&$simulation): array {
+                try {
+                    $origins=[];
+                    foreach ($checks as $check) { $origins+=$check->takeQueueOrigins(); }
+                    if ($origins) {
+                        $simulation??=$store->run($status['run_id'])['simulation_uuid'];
+                        if ($simulation) {
+                            \Trademinator\Client\M6\OrderHistory::recordOrigins($config->dataDir,$simulation,$origins);
+                        }
+                    }
+                } catch (\Throwable) { /* Keep exchange observation independent of queue telemetry. */ }
                 // UI sampling never requests an evaluation or a new exchange observation.
                 $flag=$directory.'/sample';
                 if (is_file($flag) && @unlink($flag)) {

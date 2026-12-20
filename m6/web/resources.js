@@ -1,0 +1,59 @@
+'use strict';
+
+// Presentation rules only. Trade validity is decided independently by the daemon.
+window.ResourceView = (() => {
+    const translated = (key, fallback) => typeof messages !== 'undefined' && messages['ops.'+key] || fallback;
+    function interval(m) {
+        let period = Number(m.period_ms);
+        if (!(period > 0)) {
+            const match = /^(\d+)([smhdw])$/.exec(m.period || '');
+            if (!match) return null;
+            period = Number(match[1])*({s:1000,m:60000,h:3600000,d:86400000,w:604800000})[match[2]];
+        }
+        return period>0 && Number.isFinite(period) ? Math.max(1000,period/120) : null;
+    }
+    function freshness(m,now=Date.now()) {
+        if (m.disconnected || m.connected===false || ['offline','disconnected'].includes(m.state)) return 'Disconnected';
+        const at = Number(m.observed_at_ms ?? m.at);
+        if (!Number.isFinite(at) || at<=0 || at>now+30000 || m.current===null) return 'Unavailable';
+        const every = interval(m);
+        if (!every) return 'Unavailable';
+        if (now-at > 5*every) return 'Stale';
+        if (now-at > 2*every) return 'Delayed';
+        return '';
+    }
+    function render(container,snapshot) {
+        const state = snapshot?.resources;
+        if (!state) return;
+        const paused = state.level==='suspended';
+        const warning = paused || state.level==='reduced';
+        const panel = document.createElement('div');
+        panel.className = paused ? 'alert alert-danger mb-0' : warning ? 'op-alert' : 'op-top';
+        if (warning) {
+            panel.setAttribute('role','status');
+            const heading = document.createElement('strong');
+            const summary = document.createElement('div');
+            const cause = state.pressure>=2 ? translated('cpu_critical','Very high system CPU usage') :
+                state.pressure ? translated('cpu_high','High system CPU usage') :
+                state.memory ? translated('memory_low','Low available memory') :
+                translated('scheduler_lag','Daemon scheduling delay');
+            heading.textContent = cause+' · '+(paused ? translated('tasks_suspended','Background tasks suspended') :
+                translated('tasks_reduced','Background tasks reduced'));
+            summary.textContent = translated('resource_impact',
+                'Calibration, history downloads, reports and exports may take longer. Trading and order monitoring have priority. Background tasks resume automatically.');
+            if (state.recover!=null) summary.textContent += ' '+translated('cpu_recovering','Checking for sustained recovery.');
+            panel.append(heading,summary);
+        }
+        const percent = n => Number.isFinite(n) ? n.toFixed(1)+'%' : '—';
+        const details = document.createElement('small');
+        details.textContent = [
+            translated('system_cpu','System CPU')+' '+percent(state.cpu),
+            translated('client_cpu','Client CPU')+' '+percent(state.client_cpu),
+            translated('memory_available','Available memory')+' '+percent(state.available),
+            translated('background_budget','Background CPU budget')+' '+percent(state.budget),
+        ].join(' · ');
+        panel.append(details);
+        container.append(panel);
+    }
+    return {render,freshness,interval};
+})();

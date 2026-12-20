@@ -70,7 +70,7 @@ final class Server
         } elseif ($subscription === '' && in_array($resource, ['markets', 'risk-factor', 'exchanges'], true) && $body === null) {
             $path = '/api/v1/client/'.$resource;
         } elseif (preg_match('/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/Di',$subscription)
-            && in_array($resource,['market','replay/history','replay/models','replay/infer','replay/hypothetical'],true)) {
+            && in_array($resource,['market','chart','replay/history','replay/models','replay/infer','replay/hypothetical'],true)) {
             $path = '/api/v1/client/markets/'.$subscription.($resource === 'market' ? '' : '/'.$resource);
         } else { throw new RuntimeException('Invalid paper Server endpoint.'); }
         if($this->transport!==null) { return ($this->transport)($subscription,$resource,$body,$query); }

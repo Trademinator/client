@@ -27,6 +27,13 @@ final class Registry
         'status'               => ['read', [], 'status'],
         'backup.cpu'           => ['read', [], 'status'],
         'backup.configure'     => ['reauth', ['percent'], 'ack'],
+        'chart.read'           => ['read',['mode','account','symbol','before','count'],'status'],
+        'chart.preferences'    => ['read',['key','value'],'status'],
+        'orders.scopes'        => ['read',[],'status'],
+        'orders.estimate'      => ['read',['mode','account','simulation','symbol','quantity','order'],'status'],
+        'orders.history'       => ['read',['mode','account','simulation','symbol','page','order'],'status'],
+        'performance.read'     => ['read',['mode','account','simulation','exchange','symbol','asset','base','quote','role','model',
+            'currency','from','to','compareFrom','compareTo','timezone','resolution'],'status'],
         'reviews.account'      => ['read', ['account','page'], 'status'],
         'reviews.action'       => ['critical', ['account','action','ticket','reason','confirm'], 'ack'],
         'operations.snapshot'  => ['read', [], 'status'],
@@ -64,6 +71,11 @@ final class Registry
         if (array_diff(array_keys($args), $allowed)) { throw new InvalidArgumentException('invalid_arguments'); }
         foreach ($args as $key => $value) {
             $valid = match ($key) {
+                'before' => is_int($value) && $value>=0 && $value<=(int)(microtime(true)*1000)+1,
+                'count' => is_int($value) && $value>=1 && $value<=300,
+                'value' => is_string($value) && strlen($value)<=2048,
+                'quantity' => is_string($value) && preg_match('/^[0-9]{1,35}(?:\.[0-9]{1,24})?$/D',$value),
+                'order' => is_string($value) && strlen($value)<=512,
                 'page' => is_int($value) && $value>=0 && $value<=10000,
                 'reason' => is_string($value) && strlen($value)<=512 && preg_match('/[[:cntrl:]]/u',$value)===0,
                 'limit' => is_int($value),

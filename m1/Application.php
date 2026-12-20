@@ -4,6 +4,7 @@ namespace Trademinator\Client\M1;
 
 use RuntimeException;
 use Throwable;
+use Trademinator\Client\M6\{ChartStore,Operations,VisualJobs};
 
 final class Application
 {
@@ -94,7 +95,10 @@ final class Application
                     $live?->requestCheck('refresh');
                 };
                 $commercial = null;
-                $tick = function (Daemon $daemon, Config $config) use (&$db, &$backup, &$hard, &$runtime, &$exchange, &$paper, &$live, &$nextMaintenance, &$hardCandidates, &$commercial, $wallet): void {
+                $valuationAt=0;
+                $valuationSequence=null;
+                $valuationDirty=false;
+                $tick = function (Daemon $daemon, Config $config) use (&$db, &$backup, &$hard, &$runtime, &$exchange, &$paper, &$live, &$nextMaintenance, &$hardCandidates, &$commercial, $wallet, &$valuationAt, &$valuationSequence, &$valuationDirty): void {
                     if ($db === null) {
                         $db = new Database($config->dataDir.'/client.sqlite');
                         $backup = new Backup($db, $config->dataDir);
@@ -123,7 +127,15 @@ final class Application
                         $runtime = new \Trademinator\Client\M2\Runtime($db, $settings, null, null,
                             fn(string $level, string $event, array $context, string $message) => $daemon->log($level, $event, $context, $message), $live);
                         $paper = new \Trademinator\Client\M4\Runtime($config,
-                            fn(string $level, string $event, array $context, string $message) => $daemon->log($level, $event, $context, $message));
+                            static function(string $level,string $event,array $context,string $message)use($daemon,&$valuationDirty):void {
+                                static $counts=[];
+                                $key=$context['paper_run_id']??'';
+                                if (isset($context['fills'],$context['orders'])) {
+                                    $value=[$context['fills'],$context['orders']];
+                                    if (($counts[$key]??null)!==$value) { $valuationDirty=true;$counts[$key]=$value; }
+                                }
+                                $daemon->log($level,$event,$context,$message);
+                            });
                         $daemon->log('info', 'storage_ready', ['schema_version'=>Database::SCHEMA_VERSION,
                             'live_order_execution'=>($live->status()['writes_enabled'] ?? false) === true], 'Local storage verified; execution status is available.');
                         if (!$settings['enabled']) { $daemon->log('info', 'server_disabled', [], 'Server integration is disabled; local core is running.'); }
@@ -143,6 +155,22 @@ final class Application
                     $commercial?->tick($runtime->commercialTargets());
                     if ($commercial !== null) { $paper->commercialChanged($commercial->status()['markets']); }
                     $paper->tick();
+                    // Record valuations independently of any browser. Reuse financial events and paper state.
+                    try {
+                        $sequence=$db->pdo()->query('SELECT total_changes()')->fetchColumn();
+                        if ($valuationDirty || $sequence!==$valuationSequence) {
+                            $valuationDirty=false;
+                            $valuationSequence=$sequence;
+                            $paper->operations(); // Ask existing paper workers to publish updated balances.
+                            $valuationAt=min($valuationAt,time()+1);
+                        }
+                        if (time()>=$valuationAt) {
+                            $valuationAt=time()+60;
+                            $valuationSequence=$sequence;
+                            $ops=Operations::snapshot($db->pdo(),$config->dataDir,$daemon->status()['ledger'],$paper->operations(),$live);
+                            if ($ops['accounts']) { VisualJobs::request($config,'valuations.record',$ops,false); }
+                        }
+                    } catch (Throwable) { /* A missing valuation cannot interrupt execution. */ }
                     $now = hrtime(true) / 1e9;
                     if ($now < $nextMaintenance) { return; }
                     foreach ($backup->tick() as $reason => $snapshot) {
@@ -166,6 +194,7 @@ final class Application
                         'commercial'=>$commercial?->status(), 'server'=>$runtime?->status(), 'paper_trading'=>$paper?->status(), 'live_execution'=>$executionStatus];
                 };
                 $reload = function (Config $candidate) use (&$runtime, &$exchange, &$live, &$db, &$daemon, &$commercial, $wallet): void {
+                    VisualJobs::close();
                     $settings = $candidate->serverSettings();
                     if ($settings['enabled']) {
                         $settings['instance_id'] = \Trademinator\Client\M2\CommercialState::instance($candidate->dataDir);
@@ -185,6 +214,7 @@ final class Application
                     $exchange?->close(); $exchange = $nextExchange;
                 };
                 $daemon = new Daemon($config, $tick, $status, $reload, [$console, 'write'], $refresh);
+                $daemon->setOwnerCheck(static function()use(&$commercial):bool { return $commercial?->owner()??false; });
                 $daemon->setStopHandler(function () use (&$live): void { $live?->stop(); });
                 $daemon->setShutdownHandler(function () use (&$paper, &$exchange, &$live, &$commercial): void { $live?->close(); $paper?->close(); $commercial?->close($live?->commercialOutstanding() ?? []); $exchange?->close(); });
                 $daemon->setHandler(function (string $command, array $arguments) use (&$runtime, &$db, &$exchange, &$commercial, &$paper, &$live, $daemon, $config): array {
@@ -192,6 +222,18 @@ final class Application
                     if (in_array($command,['reviews.account','reviews.action'],true)) {
                         if (!$exchange) { throw new RuntimeException('review_unavailable'); }
                         return $exchange->reviews($command,$arguments);
+                    }
+                    if (in_array($command,['chart.read','orders.scopes','orders.estimate','orders.history','performance.read'],true)) {
+                        $owner=$commercial?->owner()??false;
+                        if ($command==='performance.read') {
+                            $arguments['timezone']=$daemon->config()->webUi['reporting_timezone']??date_default_timezone_get();
+                        }
+                        if ($command==='chart.read') {
+                            $view=Operations::snapshot($db->pdo(),$config->dataDir,$daemon->status()['ledger'],$paper->operations(),$live);
+                            $arguments=ChartStore::resolve($arguments,$runtime->commercialTargets(),$view['accounts']);
+                            if (!$arguments['period']) { return ['waiting'=>true,'candles'=>[]]; }
+                        }
+                        return VisualJobs::request($daemon->config(),$command,$arguments,$owner);
                     }
                     if ($command==='operations.snapshot') {
                         return \Trademinator\Client\M6\Operations::snapshot($db->pdo(),$config->dataDir,

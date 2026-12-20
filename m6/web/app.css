@@ -332,3 +332,11 @@ pre { padding: 1.1rem; max-height: 64vh; margin: 0; white-space: pre-wrap; overf
 #review-proof label { width: 100%; margin-block-end: .8rem; }
 .review-check { display: flex; align-items: baseline; gap: .6rem; }
 #review-desk .op-amber { color: #fed787; }
+
+.market-nav { flex:1 1 17rem;max-width:32rem;margin-inline-start:auto;flex-wrap:nowrap; }
+.market-nav input { min-width:0;flex:1; }
+.market-nav button { font-size:1.25rem;min-width:2rem; }
+.market-tabs { flex-wrap:wrap;gap:.5rem; }
+.op-table td.inline-chart {display:table-cell;width:100%;max-width:0;padding:.5rem;}
+.op-table td.inline-chart:before {display:none;}
+@media(max-width: 768px){.op-table td.inline-chart{display:block;max-width:none}}

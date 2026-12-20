@@ -1,0 +1,82 @@
+.oi-history, .oi-drawer {
+    --oi-line: 1px solid var(--tr-border);
+    display: grid; align-content: start; gap: 1rem; min-width: 0;
+    font-size: .92rem; font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+}
+.oi-history { padding: clamp(.85rem,1.6vw,1.35rem); }
+.oi-history > *, .oi-drawer > * { min-width: 0; }
+.oi-row { display: flex; gap: .6rem; flex-wrap: wrap; align-items: center; }
+.oi-row > * { min-width: 0; }
+.oi-row .form-select { flex: 1 1 15rem; max-width: 32rem; }
+.oi-row label { display: flex; gap: .5rem; align-items: center; }
+.oi-row label input { margin: 0; }
+.oi-row .btn { padding: .35rem .8rem; min-height: 2.4rem; }
+.oi-filters { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,10.5rem),1fr)); gap: .7rem; }
+.oi-filters label { color: var(--tr-muted); min-width: 0; }
+.oi-filters input, .oi-filters select { min-width: 0; max-width: 100%; font-size: .9rem; }
+.oi-order, .oi-event {
+    display: grid; width: 100%; gap: .55rem; text-align: start;
+    font-weight: 400; border-top: var(--oi-line); padding: .75rem .35rem;
+}
+.oi-order { grid-template-columns: 1.5fr 1fr 1.3fr 1fr 1fr; justify-items: start; }
+.oi-order span { min-width: 0; }
+.oi-order b, .oi-order small { display: block; }
+.oi-order b, .oi-accent { color: #a9d3ff; }
+.oi-order:hover, .oi-event:hover { background: var(--tr-surface-soft); }
+.oi-order:last-child { border-bottom: var(--oi-line); }
+.oi-drawer {
+    position: fixed; z-index: 1090; inset: var(--bar) 0 0 auto;
+    width: min(26rem,100%); max-height: 100dvh; padding: 0 1.2rem 2rem;
+    overflow: auto; overscroll-behavior: contain;
+    border-radius: 0; box-shadow: -1rem 0 3rem #0006;
+}
+.oi-heading {
+    z-index: 2; position: sticky; top: 0; background: var(--tr-surface);
+    padding-block: .8rem; border-bottom: var(--oi-line); justify-content: space-between;
+}
+.oi-title h2 { margin: .35rem 0; font-size: 1.25rem; }
+.oi-sections { display: grid; min-width: 0; gap: .6rem; }
+.oi-sections > * { min-width: 0; }
+.oi-overview { display: grid; gap: .2rem; margin-bottom: .5rem; }
+.oi-overview strong { font-size: 1.45rem; font-weight: 600; }
+.oi-overview progress { accent-color: #4ce0cb; width: 100%; height: .75rem; }
+.oi-drawer details { border-top: var(--oi-line); padding-top: .6rem; }
+.oi-drawer summary { font-weight: 600; cursor: pointer; padding-block: .35rem; }
+.oi-drawer dl {
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); gap: .55rem;
+    margin: .6rem 0 1rem; font-size: .87rem;
+}
+.oi-drawer dt { color: var(--tr-muted); font-weight: 400; }
+.oi-drawer dd { text-align: end; margin: 0; }
+.oi-drawer .oi-row { margin-block: .4rem; }
+.oi-event { grid-template-columns: minmax(0,1fr); gap: .12rem; }
+.oi-event[aria-current] { background: #433621; }
+.oi-replay { display: none; }
+.oi-historical .oi-replay {
+    display: grid; gap: .35rem; border-radius: .45rem;
+    padding: .8rem; color: #fed787; background: #342a19;
+}
+.oi-replay small { color: inherit; }
+.oi-historical .oi-sections > :not(.oi-lifecycle) { display: none; }
+.oi-print { display: none; }
+@media (max-width: 860px) {
+    .oi-order { grid-template-columns: minmax(0,1.25fr) minmax(0,1fr); }
+    .oi-order > small { grid-column: 1/-1; }
+    .oi-drawer { top: 0; width: 100%; }
+    .oi-drawer.oi-historical { top: 53dvh; }
+}
+@media print {
+    body.oi-printing > :not(.oi-print) { display: none !important; }
+    body.oi-printing, body.oi-printing .oi-print {
+        display: block; min-height: 0; min-width: 0; padding: 0;
+        background: white !important; color: black !important; font: 10pt/1.4 sans-serif;
+    }
+    body.oi-printing .oi-print article { break-inside: avoid; padding-block: 1rem; border-bottom: 1px solid #aaa; }
+    body.oi-printing .oi-print p { margin: .25rem 0; overflow-wrap: anywhere; }
+    body.oi-printing .oi-print h2, body.oi-printing .oi-print h3 { color: black; font-size: 13pt; }
+}
+@media (min-width: 1280px) {
+    body:has(.oi-drawer) #workspace { padding-inline-end: calc(26rem + var(--gutter)); }
+    body:has(.oi-drawer) .tm-chart.tm-full { right: 26rem; }
+}

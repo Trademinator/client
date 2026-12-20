@@ -63,11 +63,14 @@ try {
     assert.equal(await find('#ops-content').getByText('ETH/USD').count(),0);
     await find('#ops-query').fill('eth');
     await find('#ops-content').getByText('ETH/USD').click();
-    await contains('#ops-content','fixture-regression');
+    await find('.tm-chart canvas').first().waitFor();
+    await contains('.tm-level','Main');
+    assert.equal((await find('#ops-content').innerText()).includes('fixture-regression'),false);
+    await page.getByRole('button',{name:'Recent matched sales'}).click();
     await click('.op-sale summary');
     await contains('.op-sale','lot-03');
     await check('Mode and symbol filters, market evidence and matched sale lot');
-    await click('#ops-content .op-top button');
+    await find('#ops-content .op-top button').first().click();
     await find('#ops-query').fill('');
     await find('#ops-mode').selectOption('');
     await navigate('orders');

@@ -19,6 +19,44 @@ final class StrategyProvider
     private readonly int $periodMs;
     private ?array $captured=null;
     private ?string $midpoint=null;
+    private array $reviewBook=[];
+
+    /** Optional UI evidence only. Never return the underlying book, strategy or balances. */
+    public function orderPosition(array $order,bool $placed):array
+    {
+        $input=$this->captured['inputs']??[];
+        $evidence=$input['evidence']??[];
+        $book=$evidence['book']??$this->reviewBook;
+        $position=\Trademinator\Client\M6\OrderHistory::queue($order,$book,$evidence['candles']??[]);
+        if (!$placed || !$input) { return $position; }
+        $signal=$input['signal']['evidence']['detail']['market']['signal']??[];
+        $position['decision']=['period'=>$this->period,'action'=>$input['signal']['action']??null]
+            +array_intersect_key($signal,array_flip(['decision_at_ms','confidence','model_id']));
+        if (isset($position['better_volume'])) {
+            // Only the pre-placement book can provide an estimate of earlier same-price volume.
+            $ahead='0';
+            foreach ($book[$order['side']==='buy'?'bids':'asks']??[] as [$price,$quantity]) {
+                if (D::cmp($price,$order['price'])===0) { $ahead=D::add($ahead,$quantity); }
+            }
+            $position['same_volume']=$ahead;
+            $position['ahead']=D::add($position['better_volume'],$ahead);
+            $position['original_ahead']=$position['ahead'];
+        }
+        return $position;
+    }
+
+    /** Reuse bounded, validated market evidence after execution for read-only reporting. */
+    public function valuation():array
+    {
+        $input=$this->captured['inputs']??[];
+        $book=$input['evidence']['book']??[];
+        return ['market'=>$this->scope,'at'=>$book['observed_at_ms']??null,
+            'bids'=>array_slice($book['bids']??[],0,32),'valid_until'=>$this->captured['valid_until_ms']??null,
+            'rules'=>array_intersect_key($input['rules']??[],
+                array_flip(['highest_fee','tick_size','amount_step','fee_asset','live_fee_policy_ready']))
+                +['minimum_profit'=>$this->policy['minimum_profit']]];
+    }
+
     public function midpoint():?string { return $this->midpoint; }
 
     /** $read receives book/candles/risk, exact market identity, and fixed candle period. */
@@ -247,6 +285,7 @@ final class StrategyProvider
         $ask=Numbers::decimal($book['asks'][0][0]??null);
         if (D::cmp($bid,'0')<=0 || D::cmp($bid,$ask)>=0) { throw new RuntimeException('Invalid review book.'); }
         $this->ledger->assertCurrent($market,$local);
+        $this->reviewBook=['observed_at_ms'=>$observed,'bids'=>$book['bids'],'asks'=>$book['asks']];
         $this->midpoint=D::div(D::add($ask,$bid),'2');
         $price=Rules::price($rules,$side,$side==='buy'?$ask:$bid);
         $input=$signal['evidence']['detail']['market']['signal']??[];

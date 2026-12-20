@@ -3,6 +3,7 @@ declare(strict_types=1);
 namespace Trademinator\Client\M5;
 
 use Trademinator\Client\M1\Paths;
+use Trademinator\Client\M6\Resources;
 
 /** Single cooperative worker per daemon. Each step scores one historical opportunity. */
 final class Competition
@@ -143,6 +144,9 @@ final class Competition
     {
         if (microtime(true)<$this->next || !function_exists('getrusage')) { return; }
         $this->next=microtime(true)+5;
+        // Yield before either financial lock. A paused generator keeps its validation state.
+        $budget=Resources::budget($this->directory);
+        if ($budget===0) { return; }
         $lock=$this->directory.'/client.sqlite.financial.lock';
         if (is_link($lock) || !($h=fopen($lock,'c+b'))) { return; }
         try {
@@ -199,7 +203,7 @@ final class Competition
                 }
                 $used=max(0.0001,self::cpu()-$start);
                 $this->cost+=$used;
-                $delay=$used*100/self::profile($this->directory);
+                $delay=$used*100/$budget;
                 // Under sustained host contention, work below the configured ceiling.
                 if (function_exists('sys_getloadavg') && is_readable('/proc/stat')) {
                     static $cores=null;

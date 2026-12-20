@@ -12,15 +12,20 @@ final class Settings
     {
         $defaults = [
             'enabled' => true, 'name' => '', 'bind' => '127.0.0.1', 'port' => 0, 'tls' => [],
-            'advertise' => false, 'locale' => 'en', 'socket_budget' => 64,
+            'advertise' => false, 'locale' => 'en', 'socket_budget' => 64, 'chart_cache_mb'=>512, 'reporting_timezone'=>null,
         ];
         if (!is_array($values) || array_diff_key($values, $defaults)) {
             throw new InvalidArgumentException('Invalid web_ui option.');
         }
         $s = $values + $defaults;
+        if ($s['reporting_timezone']!==null && (!is_string($s['reporting_timezone'])
+            || !in_array($s['reporting_timezone'],\DateTimeZone::listIdentifiers(),true))) {
+            throw new InvalidArgumentException('Invalid web_ui.reporting_timezone.');
+        }
         if ($s['bind'] === 'localhost') { $s['bind'] = '127.0.0.1'; }
         if ($s['port'] === 'auto') { $s['port'] = 0; }
-        if (!is_bool($s['enabled']) || !is_bool($s['advertise'])
+        if (!is_int($s['chart_cache_mb']) || $s['chart_cache_mb']<4 || $s['chart_cache_mb']>16384
+            || !is_bool($s['enabled']) || !is_bool($s['advertise'])
             || ($s['name'] !== '' && !Instances::validName($s['name']))
             || !is_int($s['port']) || $s['port'] < 0 || $s['port'] > 65535
             || !is_string($s['bind']) || !filter_var($s['bind'], FILTER_VALIDATE_IP)

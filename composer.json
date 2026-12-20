@@ -225,6 +225,19 @@
             "@php tests/m5-strategy-parity.php"
         ],
         "test:m5-qualification": "@php tests/m5-qualification.php",
+        "test:m61g-plus": [
+            "@php tests/gplus-visibility.php",
+            "@php tests/gplus-charts.php",
+            "@php tests/gplus-history.php",
+            "@php tests/gplus-profit.php",
+            "@php tests/gplus-performance.php",
+            "@php tests/gplus-resources.php",
+            "@php tests/gplus-jobs.php",
+            "@test:m61g",
+            "node tests/webui/charts.mjs",
+            "node tests/webui/inspector.mjs",
+            "node tests/webui/performance.mjs"
+        ],
         "test:m61g": "@php tests/m61g.php",
         "test:m61f": ["@php tests/m61f.php", "@php tests/m3-exchange-events.php", "@php tests/m6-protocol.php"],
         "test:m61e": ["@php tests/m61e.php", "@php tests/m61a.php"],

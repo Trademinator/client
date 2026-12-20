@@ -8,6 +8,7 @@ use Trademinator\Client\M1\ConsoleEvents;
 
 final class Application
 {
+    private static bool $owner=false;
     private static function json(string $path): array
     {
         if(!is_file($path) || filesize($path)>134217728) { throw new RuntimeException('Input missing or larger than 128 MiB.'); }
@@ -15,6 +16,7 @@ final class Application
     }
     private static function output(mixed $value,?string $path=null): void
     {
+        if (!self::$owner && is_array($value)) { $value=\Trademinator\Client\M6\Visibility::publicView($value); }
         $json=json_encode($value,JSON_PRETTY_PRINT|JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR).PHP_EOL;
         if($path===null) { echo $json;return; }
         $h=fopen($path,'xb');if(!$h) { throw new RuntimeException('Output already exists or cannot be created.'); }
@@ -35,6 +37,14 @@ final class Application
                 return 0;
             }
             $config=Config::load($options['config']??null,$options['data-dir']??null);
+            self::$owner=false;
+            if (in_array($command,['paper-models','paper-export','paper-history'],true) && $config->serverUrl!=='') {
+                try { self::$owner=((new Server($config))->commercial()['owner']??false)===true; }
+                catch (\Throwable) { /* A failed check never grants private access. */ }
+            }
+            if (in_array($command,['paper-models','paper-export'],true) && !self::$owner) {
+                throw new RuntimeException('Private model and raw replay evidence requires a verified owner key. Use Orders for financial exports.');
+            }
             if(in_array($command,['paper-models','paper-history'],true)) {
                 $server=new Server($config);$sub=$options['subscription']??'';$period=$options['period']??'15m';
                 if($command==='paper-models') { self::output($server->request($sub,'replay/models',query:['model_exchange'=>$options['model-exchange']??'','period'=>$period]),$options['output']??null);return 0; }

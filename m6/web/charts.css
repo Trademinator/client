@@ -1,0 +1,55 @@
+.tm-chart {
+    background:#141c29; border:1px solid #303a4b; border-radius:.85rem; overflow:hidden;
+    text-align:left; font-size:.875rem; min-width:0; max-width:100%; width:100%;
+    --tm-edge:#364459; --tm-text:#a7b7ca;
+}
+.tm-chart .tm-tools,.tm-chart .tm-options,.tm-chart .tm-legend,.tm-chart .tm-note,.tm-chart .tm-credits {
+    display:flex; flex-wrap:wrap; align-items:center; gap:.4rem .65rem;
+    padding:.75rem 1rem; overflow-wrap:anywhere; color:var(--tm-text);
+}
+.tm-chart .tm-tools { background:#1a2332; border-bottom:1px solid var(--tm-edge); }
+.tm-tools strong { color:#f1f5fa; font-size:1rem; }
+.tm-tools small { margin-inline-end:auto; }
+.tm-chart button { font-size:.78rem; padding:.32rem .65rem; line-height:1.4; border:1px solid var(--tm-edge); color:#cedbed; background:#212d40; border-radius:.45rem; }
+.tm-chart button:hover,.tm-chart button:focus-visible { background:#2b405b; }
+.tm-chart .tm-options { background:#111a28; border-bottom:1px solid var(--tm-edge); gap:.7rem 1rem; }
+.tm-options label { display:inline-flex; gap:.38rem; align-items:center; color:#dce6f2; cursor:pointer; }
+.tm-options input { accent-color:#80b9ed; }
+.tm-options input[type=number] { color:#e6ebf1; width:5em; background:#1e283a; border:1px solid var(--tm-edge); border-radius:.35rem; padding:.22rem .3rem; }
+.tm-chart .tm-legend,.tm-chart .tm-note { font-size:.78rem; line-height:1.5; font-variant-numeric:tabular-nums; }
+.tm-chart .tm-legend { min-height:3rem; }
+.tm-chart .tm-legend:empty,.tm-chart .tm-note:empty { display:none; }
+.tm-chart .tm-credits { font-size:.7rem; padding:.15rem 1rem .5rem; justify-content:flex-end; }
+.tm-stage { height:clamp(310px,50vh,800px); position:relative; min-width:0; }
+.tm-inline .tm-stage { height:370px; }
+.tm-large .tm-stage { height:75vh!important; }
+.tm-chart.tm-full { position:fixed; inset:0; z-index:1080; border-radius:0; display:flex; flex-direction:column; overflow:auto; }
+body:has(.tm-chart.tm-full) { overflow:hidden; }
+.tm-chart.tm-full .tm-stage { flex:1; height:auto!important; min-height:235px; }
+.tm-chart.tm-full .tm-grip { display:none; }
+.tm-grip { height:14px; cursor:ns-resize; touch-action:none; display:grid; place-items:center; }
+.tm-grip::after { content:''; width:4rem; height:4px; border-radius:2px; background:#45576f; }
+.tm-grip:hover::after { background:#7cb4df; }
+.tm-host,.tm-layers { position:absolute; inset:0; overflow:hidden; }
+.tm-layers { z-index:3; pointer-events:none; }
+.tm-path,.tm-profit,.tm-layers button { position:absolute; }
+.tm-path { height:0; border-top-width:1px; transform-origin:left; }
+.tm-profit { background:#35cc9714; inset:0; }
+.tm-chart .tm-level,.tm-chart .tm-point,.tm-chart .tm-closed { pointer-events:auto; font-size:.75rem; font-variant-numeric:tabular-nums; }
+.tm-chart .tm-level { left:.65rem; z-index:1; border-color:currentColor; background:#111d2be8; transform:translateY(-50%); white-space:nowrap; padding:.22rem .55rem; max-width:calc(100% - 1.3rem); overflow:hidden; text-overflow:ellipsis; }
+.tm-chart button.tm-point { padding:0 .15rem; line-height:1.3; border:0; background:#0b1320d9; font-size:.94rem; transform:translate(-50%,-50%); }
+.tm-chart .tm-closed { transform:translateY(-50%); font-size:.68rem; padding:.08rem .42rem; }
+.tm-chart .tm-tray { position:absolute; display:grid; gap:.35rem; bottom:4rem; right:6rem; z-index:4; }
+.tm-chart [hidden] { display:none!important; }
+@media(max-width:700px) {
+    .tm-chart .tm-tools,.tm-chart .tm-options,.tm-chart .tm-legend { padding:.6rem; gap:.35rem .55rem; }
+    .tm-chart .tm-tools small { flex:1 0 56%; }
+    .tm-chart .tm-tray { inset:auto .55rem 4rem .55rem; }
+    .tm-chart .tm-level { font-size:.68rem; left:.2rem; }
+    .tm-chart .tm-options { max-height:34vh; overflow:auto; }
+}
+.tm-band { position:absolute; left:0; right:0; background:#719fff18; }
+.tm-chart .tm-stale { color:#ff8e94; }
+.tm-path.tm-hit { pointer-events:auto; cursor:pointer; }
+.tm-hit::after { content:''; position:absolute; inset:-4px 0; }
+.tm-hit:hover { border-top-width:2px; }

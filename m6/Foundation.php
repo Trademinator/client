@@ -23,9 +23,14 @@ final class Foundation
     private float $nextRefreshAt = 0.0;
 
     public function __construct(private Config $config, private readonly \Closure $status,
-        private readonly ?\Closure $marketRefresh = null, private readonly ?\Closure $commercialCommand = null)
+        private readonly ?\Closure $marketRefresh = null, private readonly ?\Closure $commercialCommand = null, private readonly ?\Closure $ownerCheck=null)
     {
         $this->configure($config);
+    }
+
+    private function owner():bool
+    {
+        return $this->ownerCheck!==null && ($this->ownerCheck)()===true;
     }
 
     public function configure(Config $config): void
@@ -79,7 +84,7 @@ final class Foundation
     {
         $logging = $this->config->logging;
         if (!$this->subscriptions && $logging['native_log'] === '' && !$logging['remote_syslog']) { return; }
-        $entry = $this->activity->record($record, $this->config->logLevel);
+        $entry = $this->activity->record(Visibility::event($record), $this->config->logLevel);
         if (!$this->visible($entry)) { return; }
         foreach ($this->subscriptions as $id => $filters) {
             if (!Activity::matches($entry, $filters)) { continue; }
@@ -109,7 +114,7 @@ final class Foundation
             ])) + ['version'=>self::VERSION],
             'commands' => ['commands'=>Registry::describe(), 'aliases'=>array_keys($this->config->commandAliases)],
             'instances.list' => Instances::discover([]),
-            'activity.history' => ['events'=>$this->activity->history($args, $interface === 'cli' ? 114688 : 196608)],
+            'activity.history' => ['events'=>array_map(Visibility::event(...),$this->activity->history($args, $interface === 'cli' ? 114688 : 196608))],
             default => throw new RuntimeException('unknown_command'),
         };
     }
@@ -136,7 +141,7 @@ final class Foundation
             $code = $error instanceof \InvalidArgumentException ? 'invalid_arguments' : $error->getMessage();
             if (!in_array($code, ['invalid_request','invalid_arguments','unknown_command','missing_argument',
                 'authentication_failed','authentication_required','authentication_unavailable','forbidden',
-                'rate_limited','reauthentication_required','confirmation_required','review_busy','review_stale','review_unavailable'], true)) { $code = 'request_failed'; }
+                'rate_limited','reauthentication_required','confirmation_required','review_busy','review_stale','review_unavailable','visual_unavailable','visual_busy','chart_unavailable','history_unavailable'], true)) { $code = 'request_failed'; }
             return $reply + ['ok'=>false,'error'=>$code];
         }
     }
@@ -189,9 +194,27 @@ final class Foundation
                     }
                 }
                 return ($this->commercialCommand)($command,$args);
+            case 'chart.preferences':
+                return ChartStore::preferences($this->config->dataDir,$args,$this->owner());
+            case 'orders.scopes':
+                if (!$this->commercialCommand) { throw new RuntimeException('unknown_command'); }
+                return ($this->commercialCommand)($command,[]);
+            case 'chart.read':
+            case 'orders.estimate':
+            case 'orders.history':
+            case 'performance.read':
+                if (!$this->commercialCommand || !in_array($args['mode']??null,['paper','live'],true)
+                    || ($command!=='performance.read' && empty($args['account']))
+                    || (in_array($command,['chart.read','orders.estimate'],true) && empty($args['symbol']))
+                    || ($command==='orders.estimate' && !isset($args['quantity']))) { throw new RuntimeException('invalid_arguments'); }
+                return ($this->commercialCommand)($command,$args);
             case 'operations.snapshot':
                 if (!$this->commercialCommand) { throw new RuntimeException('unknown_command'); }
-                return ($this->commercialCommand)($command, []);
+                $snapshot=($this->commercialCommand)($command, []);
+                $snapshot['owner']=$this->owner();
+                $snapshot['resources']=Resources::status();
+                $snapshot['timezone']=$this->config->webUi['reporting_timezone']??date_default_timezone_get();
+                return $snapshot['owner']?$snapshot:Visibility::publicView($snapshot);
             case 'market.detail':
                 $market=$args['market']??'';
                 if (!preg_match('/^[a-f0-9-]{36}$/Di',$market)) { throw new RuntimeException('invalid_arguments'); }
@@ -199,7 +222,7 @@ final class Foundation
                 if (!is_file($path) || is_link($path) || filesize($path)>150000) { throw new RuntimeException('request_failed'); }
                 $payload=json_decode(file_get_contents($path),true,32,JSON_THROW_ON_ERROR);
                 if ($payload['market']!==$market) { throw new RuntimeException('request_failed'); }
-                return $payload['detail'];
+                return $this->owner()?$payload['detail']:Visibility::publicView($payload['detail']);
             case 'market.evaluate':
                 if (!$this->marketRefresh || ($args['confirm']??null)!==true) { throw new RuntimeException('confirmation_required'); }
                 if (!in_array($args['mode']??null,['paper','live'],true) || !isset($args['exchange'],$args['symbol'],$args['account'])) {
@@ -226,7 +249,8 @@ final class Foundation
                 unset($this->subscriptions[$id]);
                 return ['subscribed'=>false];
             case 'status':
-                return $this->read('status', [], 'web') + ['admin_active'=>$this->auth->session($id)['admin_active']];
+                return $this->read('status', [], 'web') + ['admin_active'=>$this->auth->session($id)['admin_active'],
+                    'owner'=>$this->owner(),'resources'=>Resources::status()];
             default:
                 return $this->read($command, $args, 'web');
         }

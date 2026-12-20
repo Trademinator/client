@@ -1,0 +1,23 @@
+.pf-view,.pf-body,.pf-filter,.pf-card {display:grid;gap:1rem;min-width:0}
+.pf-view>*,.pf-body>* {min-width:0}
+.pf-fields,.pf-cards {display:grid;gap:.8rem;grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr));align-items:end}
+.pf-filter,.pf-card,.pf-plot {padding:1rem}
+.pf-filter label,.pf-extra summary,.pf-card small {color:var(--tr-muted);font-size:.85rem}
+.pf-filter label {min-width:0;display:grid;gap:.25rem}
+.pf-filter .form-control,.pf-filter .form-select {width:100%;min-width:0;font-size:.88rem}
+.pf-extra[open] summary {margin-bottom:.8rem}
+.pf-cards {grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr));align-items:stretch}
+.pf-card {align-content:start;gap:.3rem;overflow-wrap:anywhere}
+.pf-card strong {font-size:1.42rem;line-height:1.2}
+.pf-tabs {display:flex;flex-wrap:wrap;gap:.45rem}
+.pf-tabs button[aria-pressed=true] {color:#cde6ff;background:#203652;border-color:#6199ce}
+.pf-list h2 {padding:1rem}
+.pf-list td {font-variant-numeric:tabular-nums}
+.pf-series {min-width:0;height:208px;margin-top:1rem}
+.pf-plot {overflow:hidden}
+.pf-body .op-amber {font-size:.86rem}
+@media (max-width:640px) {
+    .pf-filter,.pf-card,.pf-plot {padding:.75rem}
+    .pf-fields,.pf-cards {grid-template-columns:repeat(2,minmax(0,1fr));gap:.6rem}
+    .pf-card strong {font-size:1.1rem}
+}

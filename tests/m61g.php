@@ -88,6 +88,10 @@ try {
         }
     });
     $daemon->setHandler(static fn($command,$args)=>match($command) {
+        'chart.read'=>['period'=>'4h','period_ms'=>14400000,'source'=>'Fixture',
+            'candles'=>array_map(static fn($i)=>[1700000000000+$i*14400000,2420,2480,2370,2440,20],range(0,119))],
+        'orders.scopes'=>['runs'=>[]],
+        'orders.history'=>['orders'=>[],'more'=>false],
         'operations.snapshot'=>acceptanceSnapshot($runtime,$id),
         'reviews.account','reviews.action'=>$runtime->reviews($command,$args),
         'credits'=>['balance'=>321,'choices'=>[],'markets'=>[],'recent_activity'=>[]],

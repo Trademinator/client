@@ -62,7 +62,18 @@ document.addEventListener('click', event => {
     }
 });
 
-function rpc(command, args = {}) {
+async function rpc(command, args = {}, proceed = ()=>true) {
+    const connection=socket, until=Date.now()+60000;
+    let delay=450;
+    while(true) {
+        const data=await requestFrame(command,args);
+        if(!data?.pending_read) return data;
+        await new Promise(resolve=>setTimeout(resolve,delay));
+        delay=Math.min(1100,delay+150);
+        if(!proceed()||connection!==socket||!active||Date.now()>until) throw new Error('visual_busy');
+    }
+}
+function requestFrame(command, args) {
     return new Promise((resolve, reject) => {
         if (socket?.readyState !== WebSocket.OPEN) return reject(new Error('disconnected'));
         const id = String(++sequence);
@@ -318,6 +329,7 @@ el('refresh').onclick = el('market-refresh').onclick = manualRefresh;
 async function updateStatus() {
     const result = await rpc('status');
     if (active) {
+        operations.status(result);
         statusInfo = result;
         renderStatus();
     }
@@ -793,7 +805,48 @@ const operations = (() => {
         card.append(dl);
         return card;
     }
+    let archived=[],readingRuns=false,lastRuns=0;
+    function storedAccounts(){
+        if((page==='orders'||page==='performance'||location.hash.startsWith('#order=')) && !readingRuns && Date.now()-lastRuns>60000) {
+            const session=socket;
+            lastRuns=Date.now();readingRuns=true;
+            rpc('orders.scopes').then(({runs})=>{
+                if(session!==socket||!active||!Array.isArray(runs))return;
+                archived=runs.map(a=>({...a,mode:'paper',markets:[],wallet:[],state:'archived'}));
+                if(archived.length)render();
+            }).catch(report).finally(()=>{readingRuns=false;});
+        }
+        return archived.filter(a=>!snapshot.accounts.some(x=>x.mode==='paper'&&x.id===a.id&&x.simulation===a.simulation));
+    }
+    let currentMarkets=[],inline=null,tab='trace',owner=false;
+    const marketHash=(a,m)=>'#market='+encodeURIComponent(marketKey(a,m));
+    function go(step) {
+        const i=currentMarkets.findIndex(([a,m])=>marketKey(a,m)===selected);
+        if(currentMarkets[i+step]) inspect(...currentMarkets[i+step]);
+    }
+    document.addEventListener('keydown',event=>{
+        if(!active||!selected||!event.altKey||document.querySelector('dialog[open]'))return;
+        if(['ArrowUp','ArrowDown'].includes(event.key)){
+            event.preventDefault(); go(event.key==='ArrowUp'?-1:1);
+        }
+    });
+    function linked(){
+        if(!location.hash.startsWith('#market='))return null;
+        try {return decodeURIComponent(location.hash.slice(8));}catch{return null;}
+    }
+    window.addEventListener('popstate',()=>{
+        if(!active||location.hash.startsWith('#order='))return;
+        selected=linked();liveDetail=null;detailRead=0;
+        if(!page)open('markets');else render();
+    });
+    window.openMarket=(a,m)=>{
+        if(!page||page==='performance')open('markets');
+        query.value=mode.value=account.value='';
+        inspect(a,m);
+    };
     function inspect(a,m) {
+        if(location.hash!==marketHash(a,m)) history.pushState(null,'',marketHash(a,m));
+        inline=null;
         selected = marketKey(a,m);
         liveDetail = null;
         detailRead = 0;
@@ -806,13 +859,21 @@ const operations = (() => {
         b.dataset.focus = marketKey(a,m);
         const group = box('op-stack');
         group.append(b,text('small',accountName(a),'subtle'));
+        if(page==='dashboard'&&!selected) {
+            const key=marketKey(a,m);
+            const toggle=button((inline===key?'− ':'+ ')+label('chart'),()=>{
+                inline=inline===key?null:key;render();
+            });
+            toggle.setAttribute('aria-expanded',String(inline===key));
+            group.append(toggle);
+        }
         return group;
     }
     function orderStatus(o) {
         return o.status === 'partially_filled' || (o.status === 'open' && Number(o.filled)>0) ? 'partially_filled' : o.status;
     }
     function orderRows(markets) {
-        return markets.flatMap(([a,m]) => [...m.orders,...(m.pending || [])].map(o => [pair(a,m),tag(a.mode),stack(label(o.role),o.id),
+        return markets.flatMap(([a,m]) => [...m.orders,...(m.pending || [])].map(o => [pair(a,m),tag(a.mode),button(label(o.role)+' · '+o.id,()=>Inspector.open(a,m,o)),
             signal(o.side),num(o.price),num(o.filled),num(o.remaining),stateName(orderStatus(o))]));
     }
     const desk=el('review-desk'), content=el('review-body');
@@ -976,12 +1037,28 @@ const operations = (() => {
         const current = m.current ?? cached?.current;
         if (a.sampled && now()-a.sampled>15000) body.append(text('p',label('stale'),'op-amber'));
         const top = box('op-top');
-        top.append(button('← '+label('back'),()=>{ selected=null; liveDetail=null; render(); },'btn btn-sm btn-outline-secondary'),
+        top.append(button('← '+label('back'),()=>{ history.replaceState(null,'',location.pathname+location.search);selected=null; liveDetail=null; render(); },'btn btn-sm btn-outline-secondary'),
             tag(a.mode), text('span',accountName(a)), tag(m.state));
         const [base,quote] = m.symbol.split('/');
         const url = exchangeLink(a.exchange,m.symbol);
         if (url) top.append(url);
+        const nav=box('op-top market-nav');
+        const list=document.createElement('datalist'), input=document.createElement('input');
+        input.setAttribute('list',list.id='market-choices');input.className='form-control';
+        input.placeholder=label('switch_market');input.setAttribute('aria-label',input.placeholder);
+        currentMarkets.forEach(([acc,item])=>list.append(new Option('',item.symbol+' · '+accountName(acc)+' · '+acc.mode+' · '+acc.id)));
+        input.onchange=()=>{
+            const i=[...list.options].findIndex(o=>o.value===input.value);
+            if(i>=0)inspect(...currentMarkets[i]);
+        };
+        const pos=currentMarkets.findIndex(([acc,item])=>marketKey(acc,item)===selected);
+        const previous=button('←',()=>go(-1)),next=button('→',()=>go(1));
+        previous.title='Previous market · Alt + ↑';next.title='Next market · Alt + ↓';
+        previous.disabled=pos<=0;next.disabled=pos>=currentMarkets.length-1;
+        nav.append(previous,input,list,next);
+        top.append(nav);
         body.append(top);
+        Charts.mount(body,a,{...m,decision:{...d,...review}},owner);
         const group = box('op-grid');
         group.append(facts('market',[['account',a.id],...(a.simulation?[['simulation',a.simulation]]:[]),
             [a.mode==='paper'?'midpoint':m.current!=null?'last_trade':'midpoint',num(current)+' '+quote],
@@ -989,14 +1066,17 @@ const operations = (() => {
             ...(a.mode==='paper'?[['observation_due',date(m.observation_due)]]:[]),['period',m.period || (m.period_ms ? m.period_ms/60000+' min':'—')],
             ['next',timerNode(m.next)],['warning',m.warning ? label(m.warning):m.missed ? label('observation_overdue'):'—']]));
         group.append(facts('trace',[['action',signal(d.action)],['last',date(d.time_ms || d.decision_at_ms)],
-            ['algorithm',d.model_id],['confidence',d.confidence==null?'—':pct(d.confidence*100)],
+            ...(owner?[['algorithm',d.model_id]]:[]),['confidence',d.confidence==null?'—':pct(d.confidence*100)],
             ['expires',date(d.expires_at_ms)],['reason',label(d.reason)],['outcome',label(review.outcome)],
             ['last_execution',date(review.time_ms)]]));
-        group.append(facts('forecast',[['backup_reason',label(review.backup_reason)],['attempts',review.attempts],
+        if(owner)group.append(facts('forecast',[['backup_reason',label(review.backup_reason)],['attempts',review.attempts],
             ['method',label(f.method)],['projection',num(f.projection)],['speed',num(f.speed_per_second)],
             ['cap',num(f.cap)],['periods',review.periods?.map(ms=>ms/60000+' min').join(', ') || '—']]));
-        body.append(group);
-        if (a.mode==='live') body.append(facts('accounting',[['account_status',stateName(a.state)],
+        if(owner && review.inferences?.length){
+            group.append(facts('attempts',review.inferences.map(x=>[String(x.price),[x.action,
+                x.confidence==null?'—':pct(x.confidence*100),date(x.projected_at_ms)].join(' · ')])));
+        }
+        if (a.mode==='live') group.append(facts('accounting',[['account_status',stateName(a.state)],
             ['trade',label(!m.managed?'monitor':m.qualified?'qualified':'unqualified')],['phase',label(m.phase)],
             ['pending_ids',m.unconfirmed?.join(', ') || '—']]));
         const orders = box('op-grid');
@@ -1004,12 +1084,25 @@ const operations = (() => {
             const evidence = cached?.orders?.find(item=>item.id===o.id);
             const dist = o.distance!=null ? o : evidence;
             const delta = dist?.distance == null ? '—' : num(dist.distance)+' '+quote+' · '+pct(dist.percent)+' '+label(dist.distance>0?'above':dist.distance<0?'below':'at');
-            orders.append(facts(o.role,[['id',o.id],['parent',o.parent],['side',signal(o.side)],['state',stateName(orderStatus(o))],
+            const card=facts(o.role,[['id',o.id],['parent',o.parent],['side',signal(o.side)],['state',stateName(orderStatus(o))],
                 ['limit',num(o.price)+' '+quote],['distance',delta],['quantity',num(o.quantity)+' '+base],
                 ['filled',num(o.filled)],['remaining',num(o.remaining)],...(o.reserved?[['used',num(o.reserved)+' '+o.reserve_currency]]:[]),['eta',date(o.eta ?? evidence?.eta)],
-                ...(o.allocation?.cap?[['allocation',num(o.allocation.cap)+' '+quote],['available',num(o.allocation.remaining)+' '+quote]]:[])]));
+                ...(o.allocation?.cap?[['allocation',num(o.allocation.cap)+' '+quote],['available',num(o.allocation.remaining)+' '+quote]]:[]),
+                ['queue',label(o.queue?.type||'unavailable')],
+                ...(o.queue?.better_volume!=null?[['ahead',num(o.queue.better_volume)+' '+base]]:[])]);
+            card.append(button(label('inspect_order')+' →',()=>Inspector.open(a,m,o)));
+            orders.append(card);
         }
         body.append(text('h2',label('orders')),orders.childElementCount ? orders : text('p',label('no_orders'),'subtle'));
+        const tabs=box('op-top market-tabs');
+        for(const name of ['trace','history','sales','performance']) {
+            const b=button(label(name),()=>{tab=name;render();},'btn btn-sm '+(tab===name?'btn-primary':'btn-outline-secondary'));
+            b.setAttribute('aria-pressed',String(tab===name));tabs.append(b);
+        }
+        body.append(tabs);
+        if(tab==='history'){ Inspector.mount(body,a,m,owner);return; }
+        if(tab==='performance'){ PerformanceView.market(body,a,m,owner);return; }
+        if(tab==='trace'){body.append(group);return;}
         const report = cached || m;
         body.append(text('h2',label('sales')));
         if (!report.sales?.length) body.append(text('p',label(m.sales_omitted?'omitted':'no_match'),'subtle'));
@@ -1029,8 +1122,9 @@ const operations = (() => {
     }
     function render() {
         if (!active || !page) return;
+        if (document.fullscreenElement || (body.contains(document.activeElement) && document.activeElement.matches('input,select,textarea'))) return;
         const focus = document.activeElement?.dataset.focus;
-        const expanded = new Set([...body.querySelectorAll('details[open]')].map(n=>n.dataset.sale));
+        const expanded = new Set([...body.querySelectorAll('details[data-sale][open]')].map(n=>n.dataset.sale));
         body.replaceChildren();
         el('ops-title').textContent = label(page);
         query.placeholder = label('search');
@@ -1044,21 +1138,35 @@ const operations = (() => {
         sync.classList.toggle('online',!failed && !!snapshot);
         sync.textContent = snapshot ? label(failed?'stale':'updated')+' '+new Date(snapshot.time).toLocaleTimeString() : label('pending');
         if (!snapshot) return;
+        const older=storedAccounts();
+        Inspector.restore([...snapshot.accounts,...older],owner);
+        PerformanceView.timezone(snapshot.timezone);
+        if(page==='performance'){
+            el('ops-filters').hidden=true;
+            PerformanceView.mount(body,[...snapshot.accounts,...older],owner);
+            return;
+        }
+        if((page==='dashboard'||page==='warnings')&&!selected){
+            const info=box('resource-summary');
+            ResourceView.render(info,snapshot);body.append(info);
+        }
         const needle = query.value.trim().toLowerCase();
         const matches = (a,s='') => [a.id,a.exchange,a.label,s].join(' ').toLowerCase().includes(needle);
         const accounts = pool.filter(a=>(!account.value || account.value===accountKey(a)) &&
             (matches(a) || a.markets.some(m=>matches(a,m.symbol)) || a.wallet.some(w=>matches(a,w.currency))));
-        const markets = accounts.flatMap(a=>a.markets.filter(m=>matches(a,m.symbol)).map(m=>[a,m]));
+        const markets = currentMarkets = accounts.flatMap(a=>a.markets.filter(m=>matches(a,m.symbol)).map(m=>[a,m]));
         // A book may age between planned checks. Execution freshness stays in the engine.
         for (const [,m] of markets) m.missed=m.state==='running' && m.observation_due>0 && now()>m.observation_due+30000;
+        if(!selected && linked()) selected=linked();
         const chosen = selected && markets.find(([a,m])=>marketKey(a,m)===selected);
         el('ops-filters').hidden = !!chosen;
         if (chosen) {
             el('ops-title').textContent = chosen[1].symbol;
             details(...chosen);
-            for (const d of body.querySelectorAll('details')) d.open=expanded.has(d.dataset.sale);
+            for (const d of body.querySelectorAll('details[data-sale]')) d.open=expanded.has(d.dataset.sale);
         } else {
             selected=null;
+            if(!inline || !markets.some(([a,m])=>marketKey(a,m)===inline)) Charts.hide();
             const warnings = issues(accounts,markets);
             const orders = markets.flatMap(([,m])=>m.orders);
             const waiting = accounts.some(a=>a.warning==='waiting_for_sample');
@@ -1090,11 +1198,21 @@ const operations = (() => {
                     return o ? stack(num(o.price),label(o.side)+' · '+num(o.remaining)) : '—';
                 };
                 body.append(table(['market','mode_column','state','current','action','main','backup','next'],markets.map(([a,m])=>[
-                    pair(a,m),tag(a.mode),tag(m.warning || (m.missed?'observation_overdue':m.state),m.warning || m.missed || m.state==='paused'?'amber':''),
+                    pair(a,m),tag(a.mode),tag(ResourceView.freshness(m,now()) || m.warning || (m.missed?'observation_overdue':m.state),ResourceView.freshness(m,now()) || m.warning || m.missed || m.state==='paused'?'amber':''),
                     stack(num(m.current),age(m.at)),signal(m.decision.action),role(m,'main'),role(m,'backup'),timerNode(m.next)
                 ]),waiting?'pending':'empty'));
+                if(inline && page==='dashboard'){
+                    const i=markets.findIndex(([a,m])=>marketKey(a,m)===inline);
+                    const row=body.querySelectorAll('tbody tr')[i];
+                    if(row){
+                        const expansion=document.createElement('tr'),cell=expansion.insertCell();
+                        cell.colSpan=8;cell.className='inline-chart';row.after(expansion);
+                        Charts.mount(cell,...markets[i],owner,true);
+                    }
+                }
             } else if (page==='orders') {
                 body.append(table(['market','mode_column','role','side','limit','filled','remaining','state'],orderRows(markets),incomplete?'incomplete':'no_orders'));
+                Inspector.list(body,[...accounts,...older.filter(a=>(!mode.value||mode.value==='paper')&&!account.value&&matches(a))],owner);
             } else if (page==='wallets') {
                 if (!accounts.length) body.append(text('p',label('empty'),'op-empty panel'));
                 for (const a of accounts) {
@@ -1104,10 +1222,10 @@ const operations = (() => {
                         .map(w=>[w.currency,num(w.free),num(w.used),num(w.total)]),a.wallet.length?'empty':'wallet_missing'));
                 }
             } else if (page==='decisions') {
-                body.append(table(['market','mode_column','last','action','confidence','reason','backup_reason'],markets.map(([a,m])=>{
+                body.append(table(['market','mode_column','last','action','confidence',...(owner?['reason','backup_reason']:[])],markets.map(([a,m])=>{
                     const d=m.decision;
                     return [pair(a,m),tag(a.mode),date(d.time_ms || d.decision_at_ms),signal(d.action),
-                        d.confidence==null?'—':pct(d.confidence*100),label(d.outcome || d.reason || m.warning),label(d.backup_reason)];
+                        d.confidence==null?'—':pct(d.confidence*100),...(owner?[label(d.outcome || d.reason || m.warning),label(d.backup_reason)]:[])];
                 })));
             } else if (page==='reviews') {
                 const live=accounts.filter(a=>a.mode==='live');
@@ -1128,6 +1246,11 @@ const operations = (() => {
         try {
             const result=await rpc('operations.snapshot');
             if (before!==generation || !active) return;
+            if(owner!==(result.owner===true)){
+                owner=result.owner===true;
+                Inspector.reset();Charts.reset();PerformanceView.reset();liveDetail=null;
+                body.replaceChildren();
+            }
             snapshot=result;
             offset=result.time-Date.now();
             failed=false;
@@ -1144,14 +1267,32 @@ const operations = (() => {
             if (generation===before) { failed=true; render(); }
         } finally { if (generation===before) pendingRead=false; }
     }
+    function status(data) {
+        if(owner!==(data.owner===true)){
+            owner=data.owner===true;
+            Inspector.reset();Charts.reset();PerformanceView.reset();liveDetail=null;
+            snapshot=null;body.replaceChildren();refresh();
+        }
+        if(snapshot&&data.resources){
+            snapshot.resources=data.resources;
+            const info=body.querySelector('.resource-summary');
+            if(info){info.replaceChildren();ResourceView.render(info,snapshot);}
+        }
+    }
+    function interval() {
+        if(!snapshot||failed||!currentMarkets.length)return 3000;
+        const visible=selected?currentMarkets.filter(([a,m])=>marketKey(a,m)===selected):currentMarkets;
+        return Math.min(...visible.map(([,m])=>ResourceView.interval(m)||3000));
+    }
     function changed() {
         if (!page || wake) return;
-        wake=setTimeout(()=>{ wake=null; refresh(); },Math.max(250,2000-(Date.now()-lastRead)));
+        wake=setTimeout(()=>{ wake=null; refresh(); },Math.max(50,450-(Date.now()-lastRead)));
     }
     function hide() {
         generation++;
         clearInterval(timer);
         clearTimeout(wake);
+        Charts.hide();inline=null;
         page=selected=wake=liveDetail=null;
         pendingRead=false;
         root.hidden=true;
@@ -1159,6 +1300,8 @@ const operations = (() => {
     }
     function reset() {
         hide();
+        archived=[];lastRuns=0;readingRuns=false;
+        Inspector.reset();PerformanceView.reset();owner=false;tab='trace';
         desk.close();
         clearReview();
         snapshot=null;
@@ -1179,11 +1322,18 @@ const operations = (() => {
         render();
         el('ops-title').focus();
         refresh();
-        timer=setInterval(()=>{ tick(); if (Date.now()-lastRead>=3000) refresh(); },1000);
+        timer=setInterval(()=>{
+            if(document.hidden)return;
+            tick();
+            if(Date.now()-lastRead>=interval())refresh();
+        },500);
     }
-    for (const b of pages) b.onclick=()=>open(b.dataset.page);
+    for (const b of pages) b.onclick=()=>{
+        if(location.hash)history.pushState(null,'',location.pathname+location.search);
+        open(b.dataset.page);
+    };
     for (const node of [query,mode,account]) node.oninput=render;
     document.addEventListener('visibilitychange',refresh);
-    return {open,hide,reset,render,changed};
+    return {open,hide,reset,render,changed,status};
 })();
 connect();

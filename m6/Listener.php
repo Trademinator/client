@@ -13,6 +13,14 @@ final class Listener
 {
     private const ASSETS = [
         '/index.html' => 'text/html',
+        '/lightweight-charts.js' => 'text/javascript',
+        '/resources.js' => 'text/javascript',
+        '/inspector.js' => 'text/javascript',
+        '/charts.js' => 'text/javascript',
+        '/performance.js' => 'text/javascript',
+        '/charts.css' => 'text/css',
+        '/inspector.css' => 'text/css',
+        '/performance.css' => 'text/css',
         '/app.js' => 'text/javascript',
         '/app.css' => 'text/css',
         '/bootstrap.min.css' => 'text/css',

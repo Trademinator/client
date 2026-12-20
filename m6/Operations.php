@@ -19,16 +19,33 @@ final class Operations
     {
         $backup=$decision['backup']??[];
         $forecast=$backup['forecast']??[];
+        $requests=$backup['requests']??[];
+        $last=$requests?end($requests):[];
+        $ctx=$signal['backup_context']??[];
+        if (isset($ctx['local_atr'])) { $forecast['atr']=$ctx['local_atr']; }
+        if (($backup['reason']??null)==='accepted' && isset($last['price'])) {
+            $forecast['backup_price']=$last['price'];
+            $forecast['backup_confidence']=$last['confidence']??null;
+        }
+        // Display only a recorded projection. Do not request another inference.
+        if (isset($ctx['observed'][5],$ctx['elapsed_ms'],$last['projected_at_ms'],$last['price'])) {
+            try {
+                $forecast['volume_floor']=\Trademinator\Client\M5\BackupPricing::partial(
+                    $ctx['observed'],$last['price'],$ctx['elapsed_ms'],$last['projected_at_ms']-$ctx['observed'][0])[5];
+            } catch (Throwable) { /* Absent observations remain unavailable. */ }
+        }
         return self::fields($signal,'action model_id confidence decision_at_ms expires_at_ms evidence_status reason')
             + ['outcome'=>$decision['reason']??null,'time_ms'=>$decision['time_ms']??null,
                 'backup_reason'=>$backup['reason']??null,'attempts'=>count($backup['requests']??[]),
-                'forecast'=>self::fields($forecast,'projection method speed_per_second cap horizon confidence'),
+                'forecast'=>self::fields($forecast,'projection method speed_per_second cap horizon confidence atr backup_price backup_confidence volume_floor'),
+                'inferences'=>array_map(static fn($r)=>self::fields($r,'price action confidence projected_at_ms comparable'),array_slice($requests,-32)),
                 'periods'=>array_keys($forecast['direction']??[])];
     }
 
     private static function order(array $order,?string $current):array
     {
         $out=self::fields($order,'id role parent side status price quantity filled remaining reserve_currency reserve_unit eta evaluation_at_ms');
+        if (isset($order['queue_view'])) { $out['queue']=$order['queue_view']; }
         $out['allocation']=self::fields($order['allocation']??[],'cap ordinary remaining reference');
         if (isset($order['reserve_unit'])) { $out['reserved']=D::mul($order['remaining'],$order['reserve_unit']); }
         if ($current!==null && D::cmp($current,'0')>0) {
@@ -58,19 +75,21 @@ final class Operations
             $current=$book?D::div(D::add($book['asks'][0][0],$book['bids'][0][0]),'2'):null;
             $decision=$latest[$symbol]??[];
             $signal=$decision['intelligence']['signal']??[];
-            $row=['symbol'=>$symbol,'period'=>$spec['period']??null,'period_ms'=>$spec['period_ms'],
+            $row=['symbol'=>$symbol,'subscription'=>$spec['intelligence']['subscription']??null,'period'=>$spec['period']??$spec['intelligence']['period']??null,'period_ms'=>$spec['period_ms'],
                 'state'=>($state['paused'][$symbol]??false)?'paused':($book?'running':'waiting'),
                 'at'=>$book['time_ms']??null,'current'=>$current,'next'=>$next[$symbol]??null,
                 'orders'=>[],'decision'=>self::decision($signal,$decision)];
             foreach ($orders[$symbol]??[] as $order) {
                 $order['eta']=isset($checks[$symbol])?$checks[$symbol]->estimate($order['id']):null;
+                try { $order['queue_view']=OrderHistory::queue($order,$book??[],$state['candles'][$symbol]??[],true); }
+                catch (Throwable) { $order['queue_view']=['type'=>'unavailable']; }
                 $row['orders'][]=self::order($order,$current);
             }
             $report=MarketDetail::sales($fills[$symbol]??[],$lots[$symbol]??[],$symbol);
             $report['sales']=array_slice($report['sales'],-5);
             $markets[]=$row+$report;
         }
-        return ['mode'=>'paper','id'=>$id,'sequence'=>$state['sequence'],'simulation'=>$run['simulation_uuid'],'exchange'=>$config['execution_exchange'],
+        return ['mode'=>'paper','source_exchange'=>$config['source_exchange']??$config['execution_exchange'],'id'=>$id,'sequence'=>$state['sequence'],'simulation'=>$run['simulation_uuid'],'exchange'=>$config['execution_exchange'],
             'wallet'=>$wallet,'markets'=>$markets,'at'=>$state['time_ms'],'sampled'=>(int)floor(microtime(true)*1000)];
     }
 
@@ -117,6 +136,7 @@ final class Operations
             $row=['id'=>$id,'symbol'=>$symbol,'state'=>$m['state'],'period'=>$item['period']??null,
                 'warning'=>$item['warning']??null,'decision'=>self::decision($item['signal']??[],[]),
                 'next'=>$item['schedule']['next_check_at_ms']??null,'at'=>$quote['timestamp']??$quote['observed_at_ms']??null,
+                'observed_at_ms'=>$quote['observed_at_ms']??null,'subscription'=>$item['subscription_id']??null,
                 'current'=>$current,'orders'=>[]]+($live?->monitor($m+['exchange'=>$exchange])??[]);
             $open->execute([$id,$account]);
             foreach ($open->fetchAll(PDO::FETCH_ASSOC) as $o) {
@@ -124,6 +144,7 @@ final class Operations
                     $identity?->execute([$account,$exchange,$symbol,$o['id']]);
                     $o+=($identity?->fetch(PDO::FETCH_ASSOC)?:['role'=>'unidentified']);
                 } catch (Throwable) { $o['role']='unidentified';$warnings[]='journal_unavailable'; }
+                $o['queue_view']=OrderHistory::liveQueue($dir,$account,$symbol,(string)$o['id']);
                 $row['orders'][]=self::order($o,$current);
             }
             $pending=array_diff($row['pending_ids']??[],array_column($row['orders'],'id'));

@@ -114,7 +114,10 @@ final class ServerApi
             $seen[$market['subscription_id']] = true;
             $result[] = ['market_id' => $market['market_id'] ?? null, 'subscription_id' => $market['subscription_id'], 'exchange' => $market['exchange']['class'],
                 'exchange_name' => $market['exchange']['name'], 'symbol' => $market['symbol'], 'period' => $market['period'],
-                'is_active' => $market['active'], 'latest_signal_id' => $market['latest_signal_id'] ?? null];
+                'is_active' => $market['active'],
+                'has_winner'=>($market['has_winner']??false)===true,
+                'chart_period'=>is_string($market['chart_period']??null) && preg_match('/^[1-9][0-9]{0,5}[mhdwMy]$/D',$market['chart_period']) ? $market['chart_period'] : null,
+                'latest_signal_id' => $market['latest_signal_id'] ?? null];
         }
         return $result;
     }

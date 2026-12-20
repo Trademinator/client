@@ -11,6 +11,22 @@ use Trademinator\Client\M4\Server;
 final class CommercialRuntime
 {
     private object $transport;
+    private int $ownerUntil=0;
+    private string $credential;
+
+    public function owner():bool
+    {
+        if ($this->closed || $this->ownerUntil<=hrtime(true)) { return false; }
+        try {
+            $settings=$this->config->serverSettings();
+            if (!hash_equals($this->credential,hash('sha256',$settings['url']."\0".$settings['token']))) {
+                $this->ownerUntil=0;
+                return false;
+            }
+            return true;
+        } catch (Throwable) { return false; }
+    }
+
     private string $instance;
     private array $snapshot = [];
     private array $queue = [];
@@ -31,7 +47,7 @@ final class CommercialRuntime
         $settings = $config->serverSettings();
         $this->instance = CommercialState::instance($config->dataDir);
         $dir = CommercialState::directory($config->dataDir);
-        $context = hash('sha256', $settings['url']."\0".$settings['token']);
+        $this->credential = $context = hash('sha256', $settings['url']."\0".$settings['token']);
         if ((CommercialState::read($dir.'/context.json')['context'] ?? null) !== $context) {
             Paths::atomicJson($dir.'/balance.json', []);
             Paths::atomicJson($dir.'/warnings.json', []);
@@ -70,6 +86,9 @@ final class CommercialRuntime
                 if (isset($data['protocol_version'])) {
                     $previous = $this->snapshot['fallback_required'] ?? false;
                     $this->snapshot = CommercialState::validate($data);
+                    $checked=strtotime($data['checked_at']);
+                    $left=$checked>time()+5?0:min(120,max(0,120+$checked-time()));
+                    $this->ownerUntil=($data['owner']??false)===true ? hrtime(true)+$left*1000000000 : 0;
                     if (!$previous && ($this->snapshot['fallback_required'] ?? false) === true) {
                         ($this->log)('warning', 'commercial_fallback_required', [],
                             'Choose a fallback market to start or renew paid hours. Existing paid hours remain valid.');
@@ -82,6 +101,7 @@ final class CommercialRuntime
                     $this->heartbeatDue = $now + max(30, min(900, (int)($data['heartbeat_seconds'] ?? 900)));
                 }
             } catch (Throwable $error) {
+                $this->ownerUntil=0;
                 if (in_array($request['kind'] ?? '', ['fallback','priority'], true)) {
                     $message = $data['errors']['market_id'][0] ?? $data['errors']['market_ids'][0] ?? null;
                     $this->lastAction = ['command' => $request['kind'], 'state' => 'failed',

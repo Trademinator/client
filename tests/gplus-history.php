@@ -1,0 +1,128 @@
+<?php
+declare(strict_types=1);
+
+require dirname(__DIR__).'/vendor/autoload.php';
+require dirname(__DIR__).'/m1/bootstrap.php';
+
+use Trademinator\Client\M1\{Database,Ledger,HardPoints};
+use Trademinator\Client\M6\OrderHistory;
+use Trademinator\Client\M5\StrategyProvider;
+
+function historyCheck(bool $ok,string $label):void
+{
+    if (!$ok) { throw new RuntimeException($label); }
+    echo 'PASS '.$label.PHP_EOL;
+}
+
+$dir=sys_get_temp_dir().'/order-history-'.bin2hex(random_bytes(10));
+mkdir($dir,0700);
+try {
+    $database=new Database($dir.'/client.sqlite');
+    $db=$database->pdo();
+    $ledger=new Ledger($database);
+    $account=$ledger->createAccount('kraken','Orders',null,['USD'=>'500']);
+    $other=$ledger->createAccount('kraken','Other');
+    $market=$ledger->registerMarket($account,'ETH/USD','ETH','USD');
+    $trade=['id'=>'x1','amount'=>'1','price'=>'100','timestamp'=>1620012345000,'cost'=>'100',
+        'fees'=>[['currency'=>'USD','cost'=>'0.8']]];
+    $ledger->recordOrder(['account_id'=>$account,'market_id'=>$market,'exchange_order_id'=>'first','side'=>'BUY',
+        'quantity'=>'1','price'=>'100','filled_quantity'=>'1','fee_currency'=>'USD','fee_amount'=>'0.8',
+        'metadata'=>['m3'=>['submission'=>'confirmed','fills'=>['x1'=>$trade],'private'=>'hidden-detail']]]);
+    $args=['mode'=>'live','account'=>$account,'symbol'=>'ETH/USD'];
+    $page=OrderHistory::page($db,$dir,$args,false);
+    $fill=$page['orders'][0]['fills'][0];
+    historyCheck(!$page['more'] && $fill['fees'][0]['amount']==='0.8'
+        && bccomp($fill['unit_cost'],'100.8',24)===0,'Live fill retains the fee-inclusive acquisition price');
+    historyCheck(!str_contains(json_encode($page),'hidden-detail'),'Raw exchange metadata never leaves the daemon');
+    historyCheck(!OrderHistory::page($db,$dir,['account'=>$other]+$args,true)['orders'],'Account scope cannot cross wallets');
+    // Inject a closed, synthetic pre-placement snapshot. No exchange transport exists in this fixture.
+    mkdir($dir.'/live',0700);
+    $strategy=(new ReflectionClass(StrategyProvider::class))->newInstanceWithoutConstructor();
+    (new ReflectionProperty($strategy,'period'))->setValue($strategy,'4h');
+    $capture=new ReflectionProperty($strategy,'captured');
+    $evidence=['book'=>['observed_at_ms'=>100000,'bids'=>[['101','1'],['100','2']],'asks'=>[['103','1']]]];
+    $input=['evidence'=>$evidence,'signal'=>['action'=>'buy','evidence'=>['detail'=>['market'=>['signal'=>[
+        'confidence'=>0.81,'model_id'=>'protected-parameters']]]]]];
+    $capture->setValue($strategy,['inputs'=>$input]);
+    $scope=['account_id'=>$account,'id'=>$market,'symbol'=>'ETH/USD'];
+    $placed=['id'=>'first','side'=>'buy','price'=>'100','remaining'=>'1','eta'=>104000];
+    OrderHistory::observeLive($db,$dir,$scope,[$placed],$strategy);
+    $position=OrderHistory::liveQueue($dir,$account,'ETH/USD','first');
+    historyCheck($position['type']==='estimated' && bccomp($position['ahead'],'3',24)===0 &&
+        $position['original_eta']===104000,'Live queue uses pre-placement evidence independently of exchange execution');
+    historyCheck(!OrderHistory::liveQueue($dir,$other,'ETH/USD','first') &&
+        !str_contains(json_encode(OrderHistory::page($db,$dir,$args,false)),'protected-parameters'),
+        'Live queue and protected indicators stay account and owner scoped');
+    historyCheck(OrderHistory::page($db,$dir,$args,true)['orders'][0]['decision']['model_id']==='protected-parameters',
+        'Owner may inspect the original live model');
+    $points=new HardPoints($database,$dir);
+    $points->createT0($account,true);
+    // A separate M1-only account can promote T1. M3 accounts require full H1 verification.
+    $account=$other;
+    $market=$ledger->registerMarket($account,'ETH/USD','ETH','USD');
+    $points->createT0($account,true);
+    $ledger->recordOrder(['account_id'=>$account,'market_id'=>$market,'exchange_order_id'=>'first','side'=>'BUY',
+        'quantity'=>'1','price'=>'100','filled_quantity'=>'0','status'=>'cancelled']);
+    $ledger->reconcileAccount($account,$ledger->expectedBalances($account));
+    $ledger->createCheckpoint($market);
+    $candidate=$points->proposeT1($account);
+    $points->promoteT1($account,$candidate['token']);
+    $args['account']=$account;
+    $after=$ledger->accountSnapshot($account);
+    $page=OrderHistory::page($db,$dir,$args,false);
+    historyCheck(count($page['orders'])===1 && $page['orders'][0]['id']==='first'
+        && isset($page['orders'][0]['archive']),'Hard-point order history survives ledger rebase');
+    historyCheck($ledger->accountSnapshot($account)===$after,'Archive access cannot restore historical balances');
+    mkdir($dir.'/paper',0700);
+    $paper=new PDO('sqlite:'.$dir.'/paper/paper.sqlite');
+    $paper->exec('CREATE TABLE runs(id TEXT,config TEXT,state TEXT,simulation_uuid TEXT)');
+    $config=['execution_exchange'=>'kraken','markets'=>['ETH/USD'=>['tick_size'=>'0.01']]];
+    $state=['time_ms'=>6000000,'books'=>['ETH/USD'=>['time_ms'=>6000000,'bids'=>[['101','1'],['100','4']],'asks'=>[['103','1']]]],
+        'orders'=>[],'decisions'=>[],'lots'=>[],'fills'=>[]];
+    for ($i=1;$i<=21;$i++) {
+        $id='order-'.$i;
+        $state['orders'][$id]=['id'=>$id,'symbol'=>'ETH/USD','side'=>'buy','role'=>'main','price'=>'100',
+            'quantity'=>'1','filled'=>'0','remaining'=>'1','status'=>'cancelled','created_at_ms'=>1000*$i,
+            'accept_at_ms'=>1000*$i+40,'closed_at_ms'=>1000*$i+100,'reserve_unit'=>'100','queue'=>'2'];
+    }
+    $state['orders']['order-21']['status']='open';
+    $state['orders']['order-21']['closed_at_ms']=null;
+    $state['decisions'][]=['time_ms'=>21000,'action'=>'buy','orders'=>['order-21'],'reason'=>'submitted',
+        'intelligence'=>['signal'=>['confidence'=>0.9,'model_id'=>'owner-algorithm']]];
+    $state['orders']['order-19']=array_replace($state['orders']['order-19'],[
+        'side'=>'sell','status'=>'filled','filled'=>'1','remaining'=>'0','price'=>'117']);
+    $state['fills'][]=['order_id'=>'order-19','side'=>'sell','time_ms'=>19050,'quantity'=>'1','price'=>'117',
+        'fee'=>['currency'=>'USD','amount'=>'1'],'allocations'=>[
+            ['lot_id'=>'newer','quantity'=>'0.4','cost'=>'40'],['lot_id'=>'older','quantity'=>'0.6','cost'=>'70']],
+        'realized_profit'=>'6'];
+    $paper->prepare('INSERT INTO runs VALUES(?,?,?,?)')->execute(['run',json_encode($config),json_encode($state),'run-id']);
+    OrderHistory::recordOrigins($dir,'run-id',['order-21'=>['original_eta'=>6010000,'original_ahead'=>'6']]);
+    OrderHistory::recordOrigins($dir,'run-id',['order-21'=>['original_eta'=>6020000,'original_ahead'=>'4']]);
+    $args=['mode'=>'paper','account'=>'run','simulation'=>'run-id','symbol'=>''];
+    $page=OrderHistory::page($db,$dir,$args,false);
+    $q=$page['orders'][0]['queue'];
+    $sale=$page['orders'][2]['fills'][0];
+    historyCheck(bccomp($sale['cost'],'110',24)===0 && $sale['profit']==='6' &&
+        $sale['matches'][0]['lot_id']==='newer' &&
+        bccomp(bcadd($sale['matches'][0]['profit'],$sale['matches'][1]['profit'],24),'6',24)===0,
+        'Unequal LIFO lots reconcile exactly to the net sale without double-counting fees');
+    historyCheck($q['original_eta']===6010000 && $q['original_ahead']==='6','Initial queue evidence survives subsequent estimates');
+    historyCheck($q['type']==='simulated' && $q['better_levels']===1 && bccomp($q['ahead'],'3',24)===0,
+        'Queue calculation uses simulated residual same-price volume and strictly better prices');
+    historyCheck(!str_contains(json_encode($page),'owner-algorithm')
+        && $page['orders'][0]['decision']['confidence']===0.9,'Regular history preserves confidence and hides the model');
+    historyCheck($page['more'] && count($page['orders'])===20 &&
+        OrderHistory::page($db,$dir,['page'=>1]+$args,false)['orders'][0]['id']==='order-1','Order pages are deterministic and newest first');
+    historyCheck(OrderHistory::page($db,$dir,['order'=>'order-21']+$args,true)['orders'][0]['decision']['model_id']==='owner-algorithm',
+        'Owner can inspect historical order intelligence');
+    historyCheck(OrderHistory::page($db,$dir,['simulation'=>'new-id']+$args,true)['orders']===[],'Simulation identity checked');
+    historyCheck(OrderHistory::queue(['side'=>'buy','price'=>'50','remaining'=>'1'],$state['books']['ETH/USD'])['type']==='unavailable',
+        'Truncated depth cannot establish queue position');
+} finally {
+    unset($ledger,$db,$database,$paper);
+    $tree=new RecursiveDirectoryIterator($dir,FilesystemIterator::SKIP_DOTS);
+    foreach (new RecursiveIteratorIterator($tree,RecursiveIteratorIterator::CHILD_FIRST) as $file) {
+        if ($file->isDir() && !$file->isLink()) { rmdir($file->getPathname()); } else { unlink($file->getPathname()); }
+    }
+    rmdir($dir);
+}

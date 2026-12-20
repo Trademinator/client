@@ -18,7 +18,7 @@ final class CalibrationWorker
             if (proc_get_status($this->process)['running']) { return; }
             $this->close();
         }
-        if (!glob($this->directory.'/backup-*.job')) { return; }
+        if (!\Trademinator\Client\M6\Resources::allow($this->directory,'calibration') || !glob($this->directory.'/backup-*.job')) { return; }
         $null=PHP_OS_FAMILY==='Windows'?'NUL':'/dev/null';
         $this->process=proc_open([PHP_BINARY,dirname(__DIR__).'/bin/calibrate.php',$this->directory],
             [0=>['pipe','r'],1=>['file',$null,'a'],2=>['file',$null,'a']],$pipes);

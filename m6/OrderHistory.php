@@ -1,0 +1,543 @@
+<?php
+declare(strict_types=1);
+namespace Trademinator\Client\M6;
+
+use PDO;
+use RuntimeException;
+use Trademinator\Client\M1\{Database,Ledger};
+use Trademinator\Client\M3\{Lots,Numbers};
+use Trademinator\Client\M4\{Decimal as D,Engine,FillEstimate};
+
+/**
+ * Read-only, account-scoped projections for the reporting worker.
+ * Archive and report reads must never promote a checkpoint or invoke migrations.
+ */
+final class OrderHistory
+{
+    private static function reader(string $file):?PDO
+    {
+        if (!is_file($file)) { return null; }
+        foreach (['','-shm','-wal','-journal'] as $suffix) {
+            if (is_link($file.$suffix)) { throw new RuntimeException('history_unavailable'); }
+        }
+        if (is_link(dirname($file))) { throw new RuntimeException('history_unavailable'); }
+        $db=new PDO('sqlite:'.$file,null,null,[PDO::SQLITE_ATTR_OPEN_FLAGS=>PDO::SQLITE_OPEN_READONLY,
+            PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC,PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+        $db->exec('PRAGMA busy_timeout=0; PRAGMA query_only=ON; PRAGMA trusted_schema=OFF');
+        return $db;
+    }
+
+    private static function safeJson(string $file):array
+    {
+        if (is_link($file) || !is_file($file)) { throw new RuntimeException('history_unavailable'); }
+        return json_decode(file_get_contents($file),true,512,JSON_THROW_ON_ERROR);
+    }
+
+    /** Only active ancestors are authoritative. Exclude rolled-back and orphaned checkpoints. */
+    public static function archives(string $dir,string $account):iterable
+    {
+        if (!preg_match('/^[A-Za-z0-9_-]{1,128}$/D',$account)) { throw new RuntimeException('invalid_arguments'); }
+        $root=$dir.'/hard-points/'.$account;
+        if (is_link(dirname($root)) || is_link($root)) { throw new RuntimeException('history_unavailable'); }
+        if (!is_file($root.'/active.json')) { return; }
+        $active=self::safeJson($root.'/active.json');
+        if (($active['account_id']??null)!==$account) { throw new RuntimeException('history_unavailable'); }
+        $id=$active['id']??'';
+        $seen=[];
+        while ($id!==null) {
+            if (!is_string($id) || !preg_match('/^[0-9]{10,18}$/D',$id) || isset($seen[$id])) {
+                throw new RuntimeException('history_unavailable');
+            }
+            $seen[$id]=true;
+            $path=$root.'/'.$id;
+            if (is_link($path)) { throw new RuntimeException('history_unavailable'); }
+            $manifest=self::safeJson($path.'/manifest.json');
+            $file=$path.'/archive.sqlite';
+            if (($manifest['account_id']??null)!==$account || ($manifest['id']??null)!==$id
+                || is_link($file) || !is_file($file) || (is_file($file.'-wal') && filesize($file.'-wal')>0) || is_link($path.'/hard.json')
+                || !is_file($path.'/hard.json')
+                || !hash_equals($manifest['archive']['sha256']??'',hash_file('sha256',$file))
+                || !hash_equals($manifest['hard_json_sha256']??'',hash_file('sha256',$path.'/hard.json'))) {
+                throw new RuntimeException('history_unavailable');
+            }
+            // Both hard-point writers serialize the identity and parent before state.
+            // Keep large embedded ledger snapshots out of memory when traversing ancestry.
+            $header=file_get_contents($path.'/hard.json',false,null,0,4096);
+            $hard=preg_match('/,\s*"state"\s*:/',$header,$delimiter,PREG_OFFSET_CAPTURE)
+                ? Numbers::decode(substr($header,0,$delimiter[0][1]).'}')
+                : self::safeJson($path.'/hard.json');
+            if (($hard['account_id']??null)!==$account || ($hard['id']??null)!==$id) {
+                throw new RuntimeException('history_unavailable');
+            }
+            $parent=$hard['parent_hardpoint']??null;
+            unset($hard);
+            $reader=self::reader($file);
+            if (!$reader || Database::schemaVersion($reader)<1) { throw new RuntimeException('history_unavailable'); }
+            yield $id=>$reader;
+            $id=$parent;
+        }
+    }
+
+    public static function runs(string $dir):array
+    {
+        $db=self::reader($dir.'/paper/paper.sqlite');
+        if (!$db) { return []; }
+        $runs=[];
+        foreach ($db->query('SELECT id,simulation_uuid,config FROM runs ORDER BY id') as $row) {
+            if (str_starts_with($row['id'],'damaged-')) { continue; }
+            $config=json_decode($row['config'],true,512,JSON_THROW_ON_ERROR);
+            $runs[]=['id'=>$row['id'],'simulation'=>$row['simulation_uuid'],'exchange'=>$config['execution_exchange']];
+        }
+        return $runs;
+    }
+
+    public static function page(PDO $db,string $dir,array $args,bool $owner):array
+    {
+        $page=$args['page']??0;
+        if (!is_int($page) || $page<0) { throw new RuntimeException('invalid_arguments'); }
+        $orders=[];
+        $size=$index=$count=0;
+        $args['_details']=true;
+        foreach (self::stream($db,$dir,$args,$owner) as $order) {
+            $bytes=strlen(json_encode($order,JSON_THROW_ON_ERROR))+1;
+            if ($bytes>400000) { throw new RuntimeException('history_order_too_large'); }
+            if ($size+$bytes>400000 || $count>=20) {
+                if ($index===$page) { return ['orders'=>$orders,'more'=>true,'page'=>$page]; }
+                $index++;$size=$count=0;
+            }
+            $size+=$bytes;
+            $count++;
+            if ($index===$page) { $orders[]=$order; }
+        }
+        return ['orders'=>$orders,'more'=>false,'page'=>$page];
+    }
+
+    public static function stream(PDO $db,string $dir,array $args,bool $owner):iterable
+    {
+        $account=$args['account']??'';
+        if (!is_string($account) || !preg_match('/^[a-zA-Z0-9_-]{1,128}$/D',$account)) {
+            throw new RuntimeException('invalid_arguments');
+        }
+        if (($args['mode']??null)==='paper') {
+            yield from self::paper($dir,$args,$owner);
+            return;
+        }
+        if (($args['mode']??null)!=='live' || !empty($args['simulation'])) {
+            throw new RuntimeException('invalid_arguments');
+        }
+        $lookup=$db->prepare('SELECT exchange FROM exchange_accounts WHERE id=?');
+        $lookup->execute([$account]);
+        $exchange=$lookup->fetchColumn();
+        if ($exchange===false) { return; }
+        if (($args['_details']??false)===true && !empty($args['symbol']) && is_file($dir.'/client.sqlite')) {
+            // The active ledger already includes confirmed allocations, transfers and fees.
+            $q=$db->prepare('SELECT id FROM markets WHERE account_id=? AND symbol=?');
+            $q->execute([$account,$args['symbol']]);
+            $marketId=$q->fetchColumn();
+            if ($marketId!==false) {
+                try {
+                    $ledger=new Ledger(new Database($dir.'/client.sqlite',true));
+                    $args['_remaining']=array_column($ledger->marketLots($marketId),'quantity','source_key');
+                } catch (\Throwable) { unset($args['_remaining']); }
+            }
+        }
+        $args['_positions']=null;
+        try { $args['_positions']=self::reader($dir.'/live/queue-estimates.sqlite'); }
+        catch (\Throwable) { /* Missing or damaged telemetry never hides a financial record. */ }
+        $args['_owner']=$owner;
+        $journal=self::reader($dir.'/live/live-orders.sqlite');
+        $seen=[];
+        yield from self::live($db,$journal,$args,$exchange,null,$seen);
+        if (($args['order']??'')!=='' && $seen) { return; }
+        foreach (self::archives($dir,$account) as $archive=>$reader) {
+            yield from self::live($reader,$journal,$args,$exchange,(string)$archive,$seen);
+            if (($args['order']??'')!=='' && $seen) { return; }
+        }
+    }
+
+    /** Never infer queue position from aggregate quantity at the same price. */
+    public static function queue(array $order,array $book,array $candles=[],bool $paper=false):array
+    {
+        $at=$book['time_ms']??$book['observed_at_ms']??$book['timestamp']??null;
+        $out=['type'=>'unavailable','at_ms'=>$at];
+        $buy=$order['side']==='buy';
+        $levels=$book[$buy?'bids':'asks']??[];
+        if (!is_int($at) || !$levels || !isset($order['price'],$order['remaining'])) { return $out; }
+        $volume='0';$count=0;$covered=false;
+        foreach ($levels as [$price,$quantity]) {
+            if (D::cmp(Numbers::decimal($price),$order['price'])*($buy?1:-1)<=0) {
+                $covered=true;
+                break;
+            }
+            $volume=D::add($volume,Numbers::decimal($quantity));
+            $count++;
+        }
+        if (!$covered) { return $out+['depth_incomplete'=>true]; }
+        $out=['type'=>$paper?'simulated':'estimated','at_ms'=>$at,
+            'better_levels'=>$count,'better_volume'=>$volume];
+        if ($paper && isset($order['queue'])) {
+            $out['same_volume']=$order['queue'];
+            $out['ahead']=D::add($volume,$order['queue']);
+            // In the simulator a partial fill may already have consumed some equal-price depth.
+            $name=$buy?'bids':'asks';
+            $prior=array_slice($levels,0,$count);
+            if (D::cmp($order['queue'],'0')>0) { $prior[]=[$order['price'],$order['queue']]; }
+            if (isset($levels[$count]) && D::cmp($levels[$count][0],$order['price'])===0) { $count++; }
+            $book[$name]=array_merge($prior,array_slice($levels,$count));
+        }
+        if (isset($order['eta'])) { $out['original_eta']=$order['eta']; }
+        $estimate=FillEstimate::at($at,$order['side'],$order['price'],$order['remaining'],$book,[],$candles);
+        if ($estimate!==null) {
+            $out['eta']=$estimate;
+            // Variation between available two- and three-bar samples. No synthetic confidence band.
+            $short=FillEstimate::at($at,$order['side'],$order['price'],$order['remaining'],$book,[],array_slice($candles,-2));
+            if ($short!==null && $short!==$estimate) {
+                $out['eta_low']=min($short,$estimate);
+                $out['eta_high']=max($short,$estimate);
+            }
+        }
+        return $out;
+    }
+
+    /** Run only after the supervised worker has completed a real evaluation. No new market reads. */
+    public static function observeLive(PDO $db,string $dir,array $market,array $visible,\Trademinator\Client\M5\StrategyProvider $strategy):void
+    {
+        $placed=array_column($visible,null,'id');
+        $orders=$placed;
+        $q=$db->prepare("SELECT exchange_order_id AS id,lower(side) AS side,price,remaining_quantity AS remaining
+            FROM orders WHERE account_id=? AND market_id=? AND status IN ('open','partially_filled')");
+        $q->execute([$market['account_id'],$market['id']]);
+        foreach ($q as $row) { $orders[$row['id']]??=$row; }
+        if (!$orders || count($orders)>100) { return; }
+        $file=$dir.'/live/queue-estimates.sqlite';
+        if (is_link(dirname($file)) || !is_dir(dirname($file))) { return; }
+        foreach (['','-journal','-wal','-shm'] as $suffix) { if (is_link($file.$suffix)) { return; } }
+        $cache=new PDO('sqlite:'.$file);
+        chmod($file,0600);
+        $cache->exec('PRAGMA busy_timeout=0; PRAGMA trusted_schema=OFF;
+            CREATE TABLE IF NOT EXISTS positions(account TEXT, symbol TEXT, id TEXT, at_ms INTEGER, initial TEXT,
+            current_json TEXT, PRIMARY KEY(account,symbol,id))');
+        $save=$cache->prepare('INSERT INTO positions VALUES(?,?,?,?,?,?) ON CONFLICT(account,symbol,id)
+            DO UPDATE SET current_json=excluded.current_json,at_ms=excluded.at_ms WHERE excluded.at_ms>positions.at_ms');
+        foreach ($orders as $id=>$order) {
+            $position=$strategy->orderPosition($order,isset($placed[$id]));
+            if (!isset($position['at_ms'])) { continue; }
+            $original=array_intersect_key($position,array_flip(['original_eta','original_ahead','decision']));
+            unset($position['decision']);
+            $save->execute([$market['account_id'],$market['symbol'],$id,$position['at_ms'],
+                Numbers::json($original),Numbers::json($position)]);
+        }
+    }
+
+    private static function position(PDO $db,string $account,string $symbol,string $id,bool $owner):array
+    {
+        $q=$db->prepare('SELECT initial,current_json FROM positions WHERE account=? AND symbol=? AND id=?');
+        $q->execute([$account,$symbol,$id]);
+        $row=$q->fetch();
+        if (!$row) { return []; }
+        $initial=Numbers::decode($row['initial']);
+        $current=Numbers::decode($row['current_json']);
+        $out=['queue'=>self::pick($initial,'original_eta original_ahead')+
+            self::pick($current,'type at_ms better_levels better_volume same_volume ahead eta eta_low eta_high depth_incomplete')];
+        if (isset($initial['decision'])) {
+            $out['decision']=self::pick($initial['decision'],'action confidence decision_at_ms period'.($owner?' model_id':''));
+        }
+        return $out;
+    }
+
+    public static function liveQueue(string $dir,string $account,string $symbol,string $id):array
+    {
+        try {
+            $db=self::reader($dir.'/live/queue-estimates.sqlite');
+            return $db?(self::position($db,$account,$symbol,$id,false)['queue']??[]):[];
+        } catch (\Throwable) { return []; }
+    }
+
+    private static function pick(array $row,string $fields):array
+    {
+        return array_filter(array_intersect_key($row,array_flip(explode(' ',$fields))),is_scalar(...));
+    }
+
+    private static function finish(array $order):array
+    {
+        $amount=$cost='0';
+        foreach ($order['fills'] as $fill) {
+            $amount=D::add($amount,$fill['quantity']);
+            $cost=D::add($cost,D::mul($fill['quantity'],$fill['price']));
+            $order['events'][]=['type'=>'fill','fill_id'=>$fill['id']]+self::pick($fill,'time_ms price quantity');
+        }
+        if (D::cmp($amount,'0')>0 && D::cmp($amount,$order['filled'])===0) {
+            $order['average_price']??=D::div($cost,$amount);
+        }
+        if (D::cmp($amount,$order['filled'])!==0) { $order['fills_incomplete']=true; }
+        usort($order['events'],static fn($a,$b)=>$a['time_ms']<=>$b['time_ms']);
+        $order['average']=$order['average_price']??null;
+        $last=$order['events'][array_key_last($order['events'])]['time_ms']??null;
+        $order['updated_ms']=max($last,$order['created_ms'],$order['updated_ms']??null);
+        return $order;
+    }
+
+    /** Use the stored net realization and allocations. Do not run a new match against current inventory. */
+    private static function sale(array $fill,array $matches,?string $profit,?string $basis=null):array
+    {
+        if ($profit===null || !$matches) { return $fill; }
+        $cost=$units='0';$allocations=[];
+        foreach ($matches as $match) {
+            if (!isset($match['cost'],$match['quantity'],$match['lot_id'])) { return $fill; }
+            $allocations[]=self::pick($match,'lot_id quantity cost');
+            $cost=D::add($cost,$match['cost']);
+            $units=D::add($units,$match['quantity']);
+        }
+        if (D::cmp($units,'0')<=0 || ($basis!==null && D::cmp($cost,$basis)!==0)) { return $fill; }
+        $sale=MarketDetail::sales([['symbol'=>'','side'=>'sell','order_id'=>'one','quantity'=>$fill['quantity'],
+            'price'=>$fill['price'],'allocations'=>$allocations,'realized_profit'=>$profit]],[],'')['sales'][0];
+        foreach ($sale['matches'] as &$match) {
+            $match['price']=D::div($match['cost'],$match['quantity']);
+        }
+        return $fill+['profit'=>$profit,'cost'=>$cost,'matches'=>$sale['matches']];
+    }
+
+    public static function recordOrigins(string $dir,string $simulation,array $origins):void
+    {
+        $file=$dir.'/paper/queue-estimates.sqlite';
+        if (is_link(dirname($file))) { return; }
+        foreach (['','-journal','-wal','-shm'] as $suffix) { if (is_link($file.$suffix)) { return; } }
+        $db=new PDO('sqlite:'.$file);
+        chmod($file,0600);
+        $db->exec('PRAGMA busy_timeout=0; PRAGMA trusted_schema=OFF;
+            CREATE TABLE IF NOT EXISTS origins(simulation TEXT, order_id TEXT, original_eta INTEGER,
+            original_ahead TEXT, PRIMARY KEY(simulation,order_id))');
+        $q=$db->prepare('INSERT OR IGNORE INTO origins VALUES(?,?,?,?)');
+        foreach ($origins as $id=>$values) {
+            $q->execute([$simulation,$id,$values['original_eta'],$values['original_ahead']]);
+        }
+    }
+
+    private static function paper(string $dir,array $args,bool $owner):iterable
+    {
+        $db=self::reader($dir.'/paper/paper.sqlite');
+        if (!$db || str_starts_with($args['account'],'damaged-')) { return; }
+        $q=$db->prepare('SELECT config,state,simulation_uuid FROM runs WHERE id=?');
+        $q->execute([$args['account']]);
+        $row=$q->fetch();
+        $q->closeCursor();
+        if (!$row || (!empty($args['simulation']) && $row['simulation_uuid']!==$args['simulation'])) { return; }
+        $config=json_decode($row['config'],true,512,JSON_THROW_ON_ERROR);
+        $state=json_decode($row['state'],true,512,JSON_THROW_ON_ERROR);
+        $simulation=$row['simulation_uuid'];
+        unset($row);
+        $origins=[];
+        try {
+            $queue=self::reader($dir.'/paper/queue-estimates.sqlite');
+            if ($queue) {
+                $q=$queue->prepare('SELECT * FROM origins WHERE simulation=?');
+                $q->execute([$simulation]);
+                foreach ($q as $origin) {
+                    $origins[$origin['order_id']]=self::pick($origin,'original_eta original_ahead');
+                }
+            }
+        } catch (\Throwable) { /* Original estimate absent. */ }
+        $fills=$decisions=$reserved=$lots=$inventory=$shown=[];
+        foreach ($state['orders'] as $o) {
+            if (!Engine::open($o) || $o['side']!=='sell') { continue; }
+            foreach ($o['allocations']??[] as $i=>$qty) { $reserved[$i]=D::add($reserved[$i]??'0',$qty); }
+        }
+        foreach ($state['lots'] as $index=>$lot) {
+            $lots[$lot['id']]=$lot;
+            if (D::cmp($lot['remaining'],'0')<=0) { continue; }
+            $inventory[$lot['symbol']][]=['lot_id'=>$lot['id'],'unit_cost'=>$lot['unit_cost'],
+                'quantity'=>$lot['remaining'],'available'=>D::max('0',D::sub($lot['remaining'],$reserved[$index]??'0'))];
+        }
+        foreach ($state['fills'] as $i=>$fill) { $fills[$fill['order_id']][]=$i; }
+        foreach ($state['decisions'] as $i=>$decision) {
+            foreach ($decision['orders']??[] as $id) { $decisions[$id][]=$i; }
+        }
+        foreach (array_reverse($state['orders'],true) as $id=>$raw) {
+            $symbol=$raw['symbol'];
+            if ((!empty($args['symbol']) && $args['symbol']!==$symbol)
+                || (($args['order']??'')!=='' && $args['order']!==(string)$id)) { continue; }
+            $spec=$config['markets'][$symbol];
+            $order=self::pick($raw,'id symbol side role price quantity remaining filled status reserve_currency evaluation_at_ms')
+                +['account'=>$args['account'],'mode'=>'paper','simulation'=>$simulation,'exchange'=>$config['execution_exchange'],
+                    'parent'=>$raw['parent']??null,'created_ms'=>$raw['created_at_ms'],'type'=>'limit','events'=>[],'fills'=>[],
+                    'price_step'=>$spec['tick_size']??null]+self::pick($spec,'period_ms amount_step taker_fee fee_asset minimum_profit');
+            if (!isset($shown[$symbol])) {
+                $shown[$symbol]=true;
+                if (count($inventory[$symbol]??[])>512) { $order['inventory_incomplete']=true; }
+                else { $order['inventory']=array_reverse($inventory[$symbol]??[]); }
+            }
+            $events=&$order['events'];
+            $events[]=['type'=>'submitted','time_ms'=>$raw['created_at_ms'],'origin'=>'client'];
+            if ($raw['accept_at_ms']<=min($state['time_ms'],$raw['closed_at_ms']??PHP_INT_MAX)) {
+                $events[]=['type'=>'open','time_ms'=>$raw['accept_at_ms'],'origin'=>'simulation'];
+            }
+            foreach ($decisions[$id]??[] as $index) {
+                $d=$state['decisions'][$index];
+                $signal=$d['intelligence']['signal']??[];
+                $order['decision']??=$owner ? Operations::decision($signal,$d)+self::pick($d,'action reason')+self::pick($spec,'period')
+                    : self::pick($signal,'confidence action')+self::pick($d,'action time_ms');
+                $events[]=['type'=>($d['reason']??null)==='retained'?'retained':'decision',
+                    'time_ms'=>$d['time_ms'],'origin'=>'client']+self::pick($d,'action')+self::pick($signal,'confidence');
+            }
+            if (Engine::open($raw)) {
+                if ($raw['side']==='sell' && count($raw['allocations']??[])<=512) {
+                    $selected=[];
+                    foreach ($raw['allocations']??[] as $key=>$quantity) {
+                        if (D::cmp($quantity,'0')>0) {
+                            $selected[]=['unit_cost'=>$state['lots'][$key]['unit_cost'],'quantity'=>$quantity];
+                        }
+                    }
+                    $order['reserved_lots']=$selected;
+                }
+                $order['reserved']=D::mul($raw['remaining'],$raw['reserve_unit']);
+                $order['queue']=self::queue($raw,$state['books'][$symbol]??[],$state['candles'][$symbol]??[],true);
+            }
+            if (isset($origins[$id])) { $order['queue']=($order['queue']??[])+$origins[$id]; }
+            foreach ($fills[$id]??[] as $index) {
+                $f=$state['fills'][$index];
+                $fillId='fill-'.($index+1);
+                $fill=['id'=>$fillId,'fees'=>[self::pick($f['fee'],'amount currency liquidity rate')]]+
+                    self::pick($f,'quantity price time_ms');
+                if (isset($f['conversion']['rate'],$config['reporting_currency'])) {
+                    $fill['conversion']=self::pick($f['conversion'],'rate observed_at_ms');
+                    $fill['reporting_currency']=$config['reporting_currency'];
+                }
+                if ($f['side']==='buy' && isset($lots[$fillId])) {
+                    $fill+=['lot_id'=>$fillId,'unit_cost'=>$lots[$fillId]['unit_cost'],
+                        'remaining_inventory'=>$lots[$fillId]['remaining']];
+                } elseif ($f['side']==='sell') {
+                    $fill=self::sale($fill,$f['allocations'],$f['realized_profit']);
+                    foreach ($fill['matches']??[] as $i=>$match) {
+                        $fill['matches'][$i]['remaining']=$lots[$match['lot_id']]['remaining']??null;
+                    }
+                }
+                $order['fills'][]=$fill;
+            }
+            if (isset($raw['closed_at_ms'])) {
+                $events[]=['type'=>$raw['status'],'time_ms'=>$raw['closed_at_ms'],'origin'=>'simulation'];
+            }
+            unset($events);
+            yield self::finish($order);
+        }
+    }
+
+    /** A provisional funding basis must never count as verified profit. */
+    private static function verified(array $receipt, PDO $db, string $account, array &$verified):bool
+    {
+        foreach ($receipt['matches'] as $match) {
+            $key=$match['lot_id'];
+            if (str_starts_with($key,'order:')) { continue; }
+            if (!isset($verified[$key])) {
+                $source=explode(':',$key,3);
+                $origin=null;
+                if ($source[0]==='operation' && isset($source[1])) {
+                    $q=$db->prepare('SELECT metadata_json FROM operations WHERE account_id=? AND id=?');
+                    $q->execute([$account,$source[1]]);
+                    $json=$q->fetchColumn();
+                    if (is_string($json)) {
+                        $m=Numbers::decode($json)['m3']??[];
+                        if (isset($m['basis'])) { $origin=['basis'=>$m['basis'],'estimated'=>$m['basis']['estimated']??true]; }
+                        foreach ($m['acquisition_lots']??[] as $lot) {
+                            if (($lot['id']??null)===($source[2]??'')) { $origin=$lot['origin']??null;break; }
+                        }
+                    }
+                } elseif ($source[0]==='baseline') {
+                    $q=$db->prepare('SELECT baseline_lots_json FROM markets WHERE account_id=?');
+                    $q->execute([$account]);
+                    foreach ($q as $market) {
+                        foreach (Numbers::decode($market['baseline_lots_json']) as $lot) {
+                            if ('baseline:'.$lot['id']===$key) { $origin=$lot['origin']??null;break 2; }
+                        }
+                    }
+                }
+                while (isset($origin['acquisition'])) { $origin=$origin['acquisition']; }
+                $verified[$key]=$origin!==null && (empty($origin['estimated']) || ($origin['basis']['source']??null)==='user');
+            }
+            if (!$verified[$key]) { return false; }
+        }
+        return true;
+    }
+
+    private static function live(PDO $db,?PDO $journal,array $args,string $exchange,?string $archive,array &$seen):iterable
+    {
+        $account=$args['account'];
+        $params=[$account,$exchange];
+        $sql='SELECT o.*,m.symbol,m.quote_currency,m.base_currency FROM orders o
+            JOIN markets m ON m.id=o.market_id AND m.account_id=o.account_id
+            JOIN exchange_accounts a ON a.id=o.account_id WHERE o.account_id=? AND a.exchange=?';
+        if (!empty($args['symbol'])) { $sql.=' AND m.symbol=?';$params[]=$args['symbol']; }
+        if (($args['order']??'')!=='') { $sql.=' AND o.exchange_order_id=?';$params[]=$args['order']; }
+        $query=$db->prepare($sql.' ORDER BY o.occurred_at DESC,o.id DESC');
+        $query->execute($params);
+        $cycles=$identity=$verified=[];
+        $remaining=$archive===null?($args['_remaining']??null):null;
+        if ($journal) {
+            $keys=[$account,$exchange];
+            $where=' WHERE account_id=? AND exchange=?';
+            if (!empty($args['symbol'])) { $where.=' AND symbol=?';$keys[]=$args['symbol']; }
+            $q=$journal->prepare('SELECT symbol,order_id,role,parent_id,expires_at_ms FROM managed_orders'.$where);
+            $q->execute($keys);
+            foreach ($q as $o) { $identity[$o['symbol']][$o['order_id']]=$o; }
+            $q=$journal->prepare('SELECT symbol,phase,exchange_ids,updated_at_ms FROM market_cycle_events'.$where.' ORDER BY sequence');
+            $q->execute($keys);
+            foreach ($q as $event) {
+                foreach (Numbers::decode($event['exchange_ids']) as $orderId) {
+                    if (($args['order']??'')!=='' && $args['order']!==$orderId) { continue; }
+                    $cycles[$event['symbol']][$orderId][]=['time_ms'=>(int)$event['updated_at_ms'],
+                        'type'=>$event['phase'],'origin'=>'client'];
+                }
+            }
+        }
+        while ($row=$query->fetch(PDO::FETCH_ASSOC)) {
+            $id=$row['exchange_order_id'];
+            $symbol=$row['symbol'];
+            if (isset($seen[$symbol][$id])) { continue; }
+            $seen[$symbol][$id]=true;
+            $managed=$identity[$symbol][$id]??null;
+            $meta=Numbers::decode($row['metadata_json'])['m3']??[];
+            $order=['id'=>$id,'mode'=>'live','simulation'=>null,'exchange'=>$exchange,'account'=>$account,'symbol'=>$symbol,
+                'role'=>$managed['role']??'unidentified','parent'=>$managed['parent_id']??null,
+                'type'=>strtolower($row['order_type']),'side'=>strtolower($row['side']),'status'=>$row['status'],
+                'quantity'=>$row['quantity'],'filled'=>$row['filled_quantity'],'remaining'=>$row['remaining_quantity'],
+                'price'=>$row['price'],'average_price'=>$row['average_price'],'archive'=>$archive,
+                'created_ms'=>Numbers::ms($row['occurred_at']),'updated_ms'=>Numbers::ms($row['updated_at']),
+                'events'=>$cycles[$symbol][$id]??[],'fills'=>[]];
+            if ($args['_positions']) {
+                try { $order+=self::position($args['_positions'],$account,$symbol,$id,$args['_owner']); }
+                catch (\Throwable) { /* Position unavailable. */ }
+            }
+            if (isset($managed['expires_at_ms'])) { $order['evaluation_at_ms']=(int)$managed['expires_at_ms']; }
+            foreach (Numbers::decode($row['observations_json']) as $event) {
+                $order['events'][]=['type'=>$event['status'],'origin'=>'exchange',
+                    'time_ms'=>Numbers::ms($event['updated_at']),'quantity'=>$event['filled_quantity'],'price'=>$event['price']];
+            }
+            $lots=$row['side']==='BUY' ? array_column(Lots::acquisition($row,$row)??[],null,'source_key') : [];
+            foreach ($meta['fills']??[] as $raw) {
+                $fill=['id'=>$raw['id'],'quantity'=>$raw['amount'],'time_ms'=>$raw['timestamp'],'price'=>$raw['price'],'fees'=>[]];
+                foreach ($raw['fees']??[] as $fee) {
+                    $fill['fees'][]=['currency'=>$fee['currency'],'amount'=>$fee['cost']];
+                }
+                if ($row['side']==='BUY') {
+                    $lotId='order:'.$row['id'].':'.$raw['id'];
+                    $fill['lot_id']=$lotId;
+                    if (isset($remaining)) { $fill['remaining_inventory']=$remaining[$lotId]??'0'; }
+                    if (isset($lots[$lotId]['cost_amount'])) { $fill['unit_cost']=$lots[$lotId]['unit_cost']; }
+                } else {
+                    $receipt=$meta['profit_accounting']['sell:'.$row['id'].':'.$raw['id']]??null;
+                    if (isset($receipt['realized_profit'],$receipt['total_basis'],$receipt['matches'])) {
+                        if (self::verified($receipt,$db,$account,$verified)) {
+                            $fill=self::sale($fill,$receipt['matches'],$receipt['realized_profit'],$receipt['total_basis']);
+                            if (isset($remaining)) {
+                                foreach ($fill['matches']??[] as $index=>$match) {
+                                    $fill['matches'][$index]['remaining']=$remaining[$match['lot_id']]??null;
+                                }
+                            }
+                        } else { $fill['basis_unverified']=true; }
+                    }
+                }
+                $order['fills'][]=$fill;
+            }
+            yield self::finish($order);
+        }
+    }
+}

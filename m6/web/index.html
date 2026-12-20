@@ -7,6 +7,14 @@
   <link rel="icon" href="/trademinator-icon.webp">
   <link rel="stylesheet" href="/bootstrap.min.css">
   <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/charts.css">
+  <link rel="stylesheet" href="/inspector.css">
+  <link rel="stylesheet" href="/performance.css">
+  <script defer src="/lightweight-charts.js"></script>
+  <script defer src="/resources.js"></script>
+  <script defer src="/inspector.js"></script>
+  <script defer src="/charts.js"></script>
+  <script defer src="/performance.js"></script>
   <script defer src="/app.js"></script>
 </head>
 <body class="tr-site tr-site--inner">
@@ -46,6 +54,9 @@
         </button>
         <button type="button" data-page="decisions" aria-controls="operations">
           <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4h16v12H9l-5 4z M8 8h8M8 12h5"/></svg><span data-i18n="ops.decisions">Decisions</span>
+        </button>
+        <button type="button" data-page="performance" aria-controls="operations">
+          <svg aria-hidden="true"><use href="#wave"/></svg><span data-i18n="ops.performance">Performance</span>
         </button>
         <button type="button" data-page="reviews" aria-controls="operations">
           <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 5H4v16h16V5h-4M8 3h8v5H8zM8 14l3 3 5-6"/></svg><span data-i18n="ops.reviews">Reviews</span>

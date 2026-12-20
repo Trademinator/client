@@ -6,11 +6,14 @@ namespace Trademinator\Client\M1;
 
 use RuntimeException;
 use Throwable;
-use Trademinator\Client\M6\{Foundation, LogArchive};
+use Trademinator\Client\M6\{Foundation, LogArchive, Resources, Visibility, VisualJobs};
 
 /** Local core loop with nonblocking M2 reads. It never submits exchange orders. */
 final class Daemon
 {
+    private ?\Closure $ownerCheck=null;
+    public function setOwnerCheck(\Closure $check):void { $this->ownerCheck=$check; }
+    private function owner():bool { return $this->ownerCheck!==null && ($this->ownerCheck)()===true; }
     private readonly Paths $paths;
     private readonly string $runId;
     private ?\Closure $onTick;
@@ -59,7 +62,7 @@ final class Daemon
         $this->state = 'starting';
         $signals = [];
         try {
-            $this->foundation = new Foundation($this->config, $this->status(...), $this->marketRefresh, fn(string $command, array $args): array => $this->dispatch($command, $args, true));
+            $this->foundation = new Foundation($this->config, $this->status(...), $this->marketRefresh, fn(string $command, array $args): array => $this->dispatch($command, $args, true),$this->owner(...));
             if (!$this->config->legacyRotation) {
                 $this->archive = new LogArchive($this->paths->logDir, $this->config->logging);
             }
@@ -95,6 +98,7 @@ final class Daemon
             $nextTick = hrtime(true) / 1e9 + $this->config->tickMs / 1000;
             $nextStatus = hrtime(true) / 1e9 + 1;
             while (!$this->stopping) {
+                try { VisualJobs::poll(); } catch (Throwable) { VisualJobs::close(); }
                 $this->control->poll();
                 try { $this->foundation?->poll(); }
                 catch (Throwable) {
@@ -109,6 +113,7 @@ final class Daemon
                 if ($this->stopping) { break; }
                 if ($now >= $nextTick) {
                     \Trademinator\Client\M4\Timing::record('daemon.scheduler_lag_ms', max(0.0, ($now - $nextTick) * 1000));
+                    Resources::lag(max(0.0,($now-$nextTick)*1000));
                     $this->tick();
                     $nextTick = hrtime(true) / 1e9 + $this->config->tickMs / 1000;
                 }
@@ -130,6 +135,7 @@ final class Daemon
             } catch (Throwable $error) { $exitCode = 1; $this->state = 'failed'; $this->lastError ??= EventRecord::safeText($error->getMessage()); }
             try { $this->log('info', 'daemon_stopped', ['exit_code' => $exitCode], 'Client process stopped.'); $this->writeStatus(); }
             catch (Throwable $error) { $exitCode = 1; $this->state = 'failed'; $this->lastError ??= EventRecord::safeText($error->getMessage()); }
+            VisualJobs::close();
             $this->competition?->close();
             try { $this->foundation?->close(); } catch (Throwable) {}
             $this->control?->close();
@@ -148,6 +154,7 @@ final class Daemon
             if ($this->statusProvider !== null) { $this->componentStatus = ($this->statusProvider)(); }
             $this->ticks++;
             try {
+                Resources::tick($this->config->dataDir,$this->log(...));
                 $this->competition??=new \Trademinator\Client\M5\CalibrationWorker($this->config->dataDir);
                 $this->competition->tick();
             } catch (\Throwable $failure) {
@@ -173,12 +180,12 @@ final class Daemon
 
     private function dispatch(string $command, array $arguments,bool $web=false): array
     {
-        if (in_array($command,['reviews.account','reviews.action'],true)) {
+        if (in_array($command,['reviews.account','reviews.action','chart.read','orders.scopes','orders.estimate','orders.history','performance.read','operations.snapshot'],true)) {
             if (!$web || !$this->commandHandler || $this->stopping) { throw new RuntimeException('review_unavailable'); }
             // Never relay private review payloads or exception details to activity logs.
             return ($this->commandHandler)($command,$arguments);
         }
-        if ($command === 'status') { return $this->status(); }
+        if ($command === 'status') { return $this->owner()?$this->status():Visibility::publicView($this->status()); }
         if ($command === 'ui' && $this->foundation !== null) {
             return $this->foundation->read($arguments['name'] ?? '', $arguments['args'] ?? []);
         }
@@ -206,7 +213,10 @@ final class Daemon
             return $result;
         }
         try {
-            if ($this->commandHandler !== null) { return ($this->commandHandler)($command, $arguments); }
+            if ($this->commandHandler !== null) {
+                $result=($this->commandHandler)($command, $arguments);
+                return $this->owner()?$result:Visibility::publicView($result);
+            }
             throw new RuntimeException('Unsupported local control command.');
         } catch (Throwable $error) {
             if (!in_array($command, ['accounts', 'markets', 'subscriptions'], true)) {
@@ -232,7 +242,7 @@ final class Daemon
 
     private function writeStatus(): void
     {
-        $snapshot = $this->status();
+        $snapshot = Visibility::publicView($this->status());
         // Server catalog, timers, warnings and intelligence are process-local.
         // Live IPC status can show them; restart never reloads them from disk.
         unset($snapshot['ledger']['server'], $snapshot['ledger']['exchange']);
@@ -245,7 +255,7 @@ final class Daemon
     {
         $levels = EventRecord::LEVELS;
         if (!isset($levels[$level])) { throw new RuntimeException('Unknown log level.'); }
-        $record = EventRecord::create($level, $event, $context, $this->runId, $message);
+        $record = Visibility::event(EventRecord::create($level, $event, $context, $this->runId, $message));
         try { $this->foundation?->publish($record); } catch (Throwable) { /* Isolate optional sinks. */ }
         if ($this->eventSink !== null && $levels[$level] >= $levels[$this->config->logging['console_level']]) {
             try { ($this->eventSink)($record); } catch (Throwable) { /* Console failures cannot interrupt the daemon or disk logging. */ }

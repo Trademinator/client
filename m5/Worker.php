@@ -161,6 +161,13 @@ final class Worker
             }
             if ($ports['strategy'] instanceof StrategyProvider && $ports['strategy']->midpoint()!==null) {
                 try {
+                    \Trademinator\Client\M6\OrderHistory::observeLive($db->pdo(),$config->dataDir,
+                        $job['market'],$observation->visible(),$ports['strategy']);
+                } catch (Throwable) { /* Queue telemetry is independent of order execution. */ }
+                try {
+                    \Trademinator\Client\M6\Performance::recordDepth($config->dataDir,$ports['strategy']->valuation());
+                } catch (Throwable) { /* A missing estimate never changes execution or triggers a retry. */ }
+                try {
                     $detail=\Trademinator\Client\M6\MarketDetail::live($db,$job['market'],$observation->visible(),
                         $ports['strategy']->midpoint(),$status['backup_due_ms']??$job['next_evaluation_ms']);
                     $detail['decision']=\Trademinator\Client\M6\Operations::decision([],['reason'=>$reason,
