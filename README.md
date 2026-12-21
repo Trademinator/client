@@ -171,9 +171,9 @@ control uses a Unix domain socket on Linux/macOS and a named pipe on Windows;
 there is no local TCP port to allocate. Linux user services, a macOS LaunchAgent
 and Windows installation tooling are included under `services/` and `tools/`.
 
-SQLite uses WAL, foreign keys, transactional writes and eight application tables:
+SQLite uses WAL, foreign keys and transactional writes. Financial tables include
 `exchange_accounts`, `markets`, `schema_migrations`, `orders`, `buys_vs_sells`,
-`operations`, `checkpoints`, and `signal_decisions`. Quantities and prices are
+`operations`, `checkpoints`, `checkpoint_archive`, and `signal_decisions`. Quantities and prices are
 stored as decimal strings. Accepted cumulative partial/final order observations
 are preserved for audit. `operations` contains deposits and withdrawals;
 `buys_vs_sells` records quantities allocated between acquisitions and sales.
@@ -183,6 +183,10 @@ retention. Hard T points are permanent and are not part of rolling retention.
 All qualifying market checkpoints are retained until an explicitly approved
 Hard T1 archive. Repeated synchronization without financial activity does not
 create another checkpoint.
+Older checkpoints are losslessly compacted inside `client.sqlite`; each market's
+latest checkpoint stays active for fresh readiness checks. See
+[checkpoint archival](docs/CHECKPOINT-ARCHIVAL.md) for migration, recovery and
+bounded offline maintenance.
 
 Hard T0 captures an account's chosen starting state with no open orders. A Hard
 T1 candidate requires current checkpoints for every account market and no open

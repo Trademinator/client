@@ -644,6 +644,7 @@ final class Ledger
             $this->insert('checkpoints', ['id' => $id, 'account_id' => $account['id'], 'market_id' => $marketId,
                 'activity_revision' => $market['activity_revision'], 'account_revision' => $account['revision'], 'state_json' => self::json($state),
                 'wallet_balances_json' => $account['wallet_balances_json'], 'reconstruction_refs_json' => self::json($refs), 'created_at' => self::timestamp()]);
+            (new CheckpointArchive($this->database))->compact($account['id'], $marketId);
             return $id;
         });
     }
@@ -667,11 +668,18 @@ final class Ledger
         });
     }
 
+    /** Complete historical checkpoints, including archived payloads. */
+    public function checkpointHistory(string $accountId): array
+    {
+        return CheckpointArchive::history($this->database->pdo(), $accountId);
+    }
+
     public function accountSnapshot(string $accountId, bool $includeTransferLabels = false): array
     {
         return $this->database->transaction(function () use ($accountId, $includeTransferLabels): array {
             $snapshot = ['account' => $this->account($accountId)];
-            foreach (self::TABLES as $table) { $snapshot[$table] = $this->rows('SELECT * FROM ' . $table . ' WHERE account_id=? ORDER BY id', [$accountId]); }
+            foreach (self::TABLES as $table) { $snapshot[$table] = $table === 'checkpoints' ? $this->checkpointHistory($accountId)
+                : $this->rows('SELECT * FROM ' . $table . ' WHERE account_id=? ORDER BY id', [$accountId]); }
             // Review annotations are optional archive material, never financial evidence.
             if ($includeTransferLabels) {
                 $snapshot['transfer_labels'] = $this->rows('SELECT * FROM transfer_labels WHERE account_id=? ORDER BY id', [$accountId]);
@@ -701,6 +709,7 @@ final class Ledger
                 if ($table === 'buys_vs_sells') { $row['inventory_market_id'] ??= $row['market_id']; }
                 $this->insert($table, $row);
             } }
+            (new CheckpointArchive($this->database))->compact($id);
             foreach ($labels as $row) { $this->insert('transfer_labels', $row); }
             foreach ($movementReviews as $row) { $this->insert('movement_reviews', $row); }
             // Cross-posting decisions must restore as a complete event. Verify
@@ -834,7 +843,7 @@ final class Ledger
                     $this->execute('UPDATE markets SET baseline_lots_json=? WHERE id=?', [self::json($carry), $market['id']]);
                 }
                 $completed = $this->completedTrades($accountId);
-                foreach (['buys_vs_sells','signal_decisions','checkpoints','operations','orders'] as $table) { $this->execute('DELETE FROM ' . $table . ' WHERE account_id=?', [$accountId]); }
+                foreach (['buys_vs_sells','signal_decisions','checkpoints','checkpoint_archive','operations','orders'] as $table) { $this->execute('DELETE FROM ' . $table . ' WHERE account_id=?', [$accountId]); }
                 $this->execute('UPDATE exchange_accounts SET opening_balances_json=wallet_balances_json,baseline_completed_trades=? WHERE id=?', [$completed, $accountId]);
             }
             $revision = $this->touch($accountId);

@@ -38,6 +38,7 @@ try {
     $pdo->exec(<<<'SQL'
 PRAGMA foreign_keys=OFF;
 BEGIN IMMEDIATE;
+DROP TABLE checkpoint_archive;
 DROP TABLE movement_reviews;
 DROP TABLE transfer_labels;
 CREATE TABLE buys_vs_sells_v3 (

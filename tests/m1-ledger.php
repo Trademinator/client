@@ -13,7 +13,7 @@ function runM1LedgerTests(): array
     $db = new Database(':memory:');
     $ledger = new Ledger($db);
     $assert($db->pdo()->query("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")->fetchAll(PDO::FETCH_COLUMN)
-        === ['buys_vs_sells','checkpoints','exchange_accounts','markets','movement_reviews','operations','orders','schema_migrations','signal_decisions','transfer_labels'],
+        === ['buys_vs_sells','checkpoint_archive','checkpoints','exchange_accounts','markets','movement_reviews','operations','orders','schema_migrations','signal_decisions','transfer_labels'],
         'Expected financial and review tables exist.');
     $account = $ledger->createAccount('fixture', 'main', null, ['USD'=>'1000','ATOM'=>'0']);
     $market = $ledger->registerMarket($account, 'ATOM/USD', 'ATOM', 'USD', null, ['min_quantity'=>'0.01','min_notional'=>'1','reference_price'=>'10']);
@@ -47,7 +47,7 @@ function runM1LedgerTests(): array
     $ledger->reconcileAccount($account,['USD'=>'1010']);
     $ledger->createCheckpoint($market);
     $assert($ledger->marketState($market)['holdings']==='0','Partial allocations consume exactly ten units.');
-    $assert((int)$db->pdo()->query('SELECT COUNT(*) FROM checkpoints')->fetchColumn()===3,'Every activity checkpoint retained.');
+    $assert(count($ledger->checkpointHistory($account))===3,'Every activity checkpoint retained.');
     $reject(fn()=> $ledger->reconcileAccount($account,['USD'=>'1011']),'Arbitrary balances cannot bless reconciliation.');
     $reject(fn()=> $ledger->recordOrder(array_replace($buyData,['quantity'=>'11'])),'Order identity immutable.');
     $reject(fn()=> Ledger::decimal(0.1),'Float financial amounts forbidden.');

@@ -275,6 +275,9 @@ final class HardPoints
                 foreach (['signal_decisions','checkpoints','operations','orders'] as $table) {
                     foreach ($original[$table] as $row) {
                         $this->accounting->execute('DELETE FROM '.$table.' WHERE id=? AND account_id=?', [$row['id'],$account]);
+                        if ($table === 'checkpoints') {
+                            $this->accounting->execute('DELETE FROM checkpoint_archive WHERE id=? AND account_id=?', [$row['id'],$account]);
+                        }
                     }
                 }
                 $baseline = $hard;

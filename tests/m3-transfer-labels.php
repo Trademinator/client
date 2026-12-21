@@ -425,6 +425,7 @@ try {
     $migrationBefore = $migrationLedger->accountSnapshot($migrationAccount);
     unset($migrationLedger,$migration);
     $pdo = rawDatabase($migrationDir.'/client.sqlite');
+    $pdo->exec('DROP TABLE checkpoint_archive');
     $pdo->exec('DROP TABLE movement_reviews');
     $pdo->exec('DROP TABLE transfer_labels'); $pdo->exec('DELETE FROM schema_migrations WHERE version>=6');
     check(Database::schemaVersion($pdo) === 5,'migration regression starts from an exact schema-5 table set');

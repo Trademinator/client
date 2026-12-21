@@ -11,7 +11,7 @@ use Throwable;
 /** SQLite is the durable authority; all financial writers serialize with BEGIN IMMEDIATE. */
 final class Database
 {
-    public const SCHEMA_VERSION = 7;
+    public const SCHEMA_VERSION = 8;
 
     private PDO $connection;
     private int $depth = 0;
@@ -78,6 +78,7 @@ final class Database
         $expected = ['buys_vs_sells','checkpoints','exchange_accounts','markets','operations','orders','schema_migrations','signal_decisions'];
         if ($version >= 6) { $expected[] = 'transfer_labels'; }
         if ($version >= 7) { $expected[] = 'movement_reviews'; sort($expected); }
+        if ($version >= 8) { $expected[] = 'checkpoint_archive'; sort($expected); }
         if (($version >= 1 && $tables !== $expected) || ($version === 0 && $tables !== ['schema_migrations'])) { throw new RuntimeException('Unrecognized or incomplete client database schema.'); }
         if ($version >= 2) {
             $columns = array_column($connection->query('PRAGMA table_info(markets)')->fetchAll(PDO::FETCH_ASSOC), 'name');
@@ -112,6 +113,12 @@ final class Database
             if (array_diff(['account_id','source_kind','source_ref','currency','amount','at','movement_kind','direction',
                 'decision','label','status','reason','evidence_json'], $columns) !== []) {
                 throw new RuntimeException('Incomplete M3 unresolved-movement review schema.');
+            }
+        }
+        if ($version >= 8) {
+            $columns = array_column($connection->query('PRAGMA table_info(checkpoint_archive)')->fetchAll(PDO::FETCH_ASSOC), 'name');
+            if (array_diff(['id','account_id','market_id','activity_revision','payload','digest'], $columns) !== []) {
+                throw new RuntimeException('Incomplete checkpoint archive schema.');
             }
         }
         return $version;
@@ -344,6 +351,18 @@ CREATE TABLE movement_reviews (
 CREATE INDEX movement_reviews_pending ON movement_reviews(account_id,status,at,id);
 SQL);
                 $this->connection->prepare('INSERT INTO schema_migrations(version,applied_at) VALUES(7,?)')->execute([gmdate('c')]);
+            }
+            if ($version < 8) {
+                $this->connection->exec(<<<'SQL'
+CREATE TABLE checkpoint_archive (
+ id TEXT PRIMARY KEY, account_id TEXT NOT NULL, market_id TEXT NOT NULL,
+ activity_revision INTEGER NOT NULL, payload BLOB NOT NULL, digest TEXT NOT NULL,
+ UNIQUE(market_id,activity_revision),
+ FOREIGN KEY(market_id,account_id) REFERENCES markets(id,account_id) ON DELETE CASCADE
+);
+CREATE INDEX checkpoint_archive_account ON checkpoint_archive(account_id,id);
+SQL);
+                $this->connection->prepare('INSERT INTO schema_migrations(version,applied_at) VALUES(8,?)')->execute([gmdate('c')]);
             }
             if (!$this->integrityCheck()['ok']) { throw new RuntimeException('M3 migration failed database integrity checks.'); }
         });

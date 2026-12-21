@@ -95,6 +95,38 @@ try {
  check(count(array_filter($matches,fn($x)=>($x['linked']??false)))===1,'late transfer finds withdrawal in immutable archive');
  check($ledger->marketLots($ldm)[0]['unit_cost']==='7','late transfer replaces estimated basis with archived original BUY cost');
  check(hash_file('sha256',$archivePath)===$archiveHash,'late cost correction preserves Hard H0 archive hash');
+ // H1 must remove captured checkpoints from either store and preserve both archived and active suffixes.
+ $ca=$ledger->createAccount('fixture','Checkpoint prefix',null,['USD'=>'1000']);$cm=$ledger->registerMarket($ca,'ATOM/USD','ATOM','USD');$ct=[];
+ for($i=1;$i<=2;$i++) {
+  $ct[]=fill('cp-'.$i,'cp-'.$i,'BUY','1','10',$t+$i);
+  $cb=batch($ct,[],['USD'=>(string)(1000-10*$i),'ATOM'=>(string)$i],$t+100+$i);$r->apply($ca,$cb,config($ca));
+ }
+ $ch=new HardPoints($db,$root);$prefix=$ledger->checkpointHistory($ca);$cc=$ch->capture($ca);
+ $cb['at_ms']=$cc['cutoff_ms']+1;$ch->verifyPending($ca,$cb);
+ for($i=3;$i<=4;$i++) {
+  $ct[]=fill('cp-'.$i,'cp-'.$i,'BUY','1','10',$cc['cutoff_ms']+$i);
+  $cb=batch($ct,[],['USD'=>(string)(1000-10*$i),'ATOM'=>(string)$i],$cc['cutoff_ms']+100+$i);$r->apply($ca,$cb,config($ca));
+ }
+ $all=$ledger->checkpointHistory($ca);$prefixIds=array_column($prefix,'id');
+ $suffix=array_values(array_filter($all,fn($row)=>!in_array($row['id'],$prefixIds,true)));
+ check(count($prefix)===2&&count($suffix)===2&&count($math->rows('SELECT id FROM checkpoint_archive WHERE account_id=?',[$ca]))===3,
+  'H1 fixture contains captured prefix plus archived and active post-capture checkpoints');
+ $beforePromotion=$ledger->accountSnapshot($ca);
+ $fault=new HardPoints($db,$root,static function(string $stage):void {if($stage==='hardpoint.before_commit'){throw new RuntimeException('rollback checkpoint prefix');}});
+ refuses(fn()=>$fault->promote($ca,$cc['token']),'H1 promotion failure rolls back prefix compaction');
+ check($ledger->accountSnapshot($ca)===$beforePromotion&&count($math->rows('SELECT id FROM checkpoint_archive WHERE account_id=?',[$ca]))===3,
+  'failed H1 promotion restores financial rows and both checkpoint stores');
+ (new \Trademinator\Client\M1\HardPoints($db,$root))->recover($ca);
+ $ch->promote($ca,$cc['token']);
+ check($ledger->checkpointHistory($ca)===$suffix&&count($math->rows('SELECT id FROM checkpoint_archive WHERE account_id=?',[$ca]))===1,
+  'H1 promotion deletes only captured checkpoints from both stores and retains the full suffix');
+ $permanent=(new \Trademinator\Client\M1\HardPoints($db,$root))->verify($ca,$cc['id']);
+ check($permanent['snapshot']['checkpoints']===$prefix,'H1 permanent archive preserves all captured historical checkpoints');
+ check($ledger->expectedBalances($ca)===['ATOM'=>'4','USD'=>'960']&&$ledger->marketState($cm)['holdings']==='4',
+  'H1 checkpoint compaction preserves suffix balances and acquisition lots');
+ check($ledger->marketState($cm)['checkpoint_current']&&$ledger->accountState($ca)['reconciled'],
+  'H1 retains the validated suffix checkpoint and recomputes current readiness');
+ check($ledger->createCheckpoint($cm)===null,'unchanged suffix checkpoint is not duplicated after H1 promotion');
  // 10,000 normalized events in one account; replay must remain idempotent.
  $big=$ledger->createAccount('fixture','10000',null,['USD'=>'100000']);$bm=$ledger->registerMarket($big,'ATOM/USD','ATOM','USD');$events=[];
  for($i=0;$i<10000;$i++){$side=$i%2===0?'BUY':'SELL';$events[]=fill('event-'.$i,'order-'.$i,$side,'1',$side==='BUY'?'1':'2',$t+$i);}
@@ -103,7 +135,7 @@ try {
  echo json_encode(['milestone'=>'M3','status'=>'passed','checks'=>$checks,'events'=>10000,'event_seconds'=>round(microtime(true)-$start,3),'peak_memory_bytes'=>memory_get_peak_usage(true),'network_requests'=>0,'exchange_orders_submitted'=>0],JSON_PRETTY_PRINT)."\n";
 } finally {
     // Windows keeps the SQLite files locked while any fixture retains the connection.
-    unset($lh,$transfer,$h,$r,$ledger,$math,$db);
+    unset($ch,$fault,$lh,$transfer,$h,$r,$ledger,$math,$db);
     gc_collect_cycles();
     Backup::removeTree($root);
 }

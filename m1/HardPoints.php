@@ -309,9 +309,14 @@ final class HardPoints
         }
         $snapshot = ['account' => $accountRow];
         foreach (['markets', 'orders', 'buys_vs_sells', 'operations', 'checkpoints', 'signal_decisions', 'transfer_labels', 'movement_reviews'] as $table) {
+            if ($table === 'checkpoints') {
+                $snapshot[$table] = CheckpointArchive::history($pdo, $account);
+                continue;
+            }
             $q = $pdo->prepare('SELECT * FROM ' . $table . ' WHERE account_id=? ORDER BY id');
             $q->execute([$account]);
             $snapshot[$table] = $q->fetchAll(PDO::FETCH_ASSOC);
+            $q->closeCursor();
         }
         $pdo->exec('VACUUM');
         $q = null;

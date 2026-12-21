@@ -54,6 +54,12 @@ Read `simulation-report.json` in the destination. Expected primary workload:
 
 Every eligible financial event may produce a checkpoint. There is no arbitrary cap or daily suppression of checkpoints. An unchanged synchronization must not produce another checkpoint. Dust or open orders must prevent one. The simulator's separate dust fixture demonstrates how allocated residual quantities stop being dust; this is an accounting test, not an autonomous dedusting trader.
 
+`checkpoints` holds current records and any legacy backlog; `checkpoint_archive`
+holds compacted historical payloads. Use `Ledger::checkpointHistory()` or an
+account snapshot to inspect complete history. The `checkpoint-archive` and
+`schema8` suites cover lossless archival, bounded batches, rollback, migration,
+historical recovery and fresh readiness checks. See [checkpoint archival](CHECKPOINT-ARCHIVAL.md).
+
 The `load/` subdirectory is left available for manual inspection and CLI tests. Other scenarios use separate subdirectories so their state cannot contaminate the load result.
 
 ## 3. Foreground daemon and private control

@@ -29,6 +29,12 @@ $withoutM2 = static function (array $snapshot): array {
 };
 $downgradeFixture = static function (PDO $pdo): void {
     // Restore M1 allocation ownership before dropping the later additive columns.
+    foreach ($pdo->query('SELECT id FROM exchange_accounts')->fetchAll(PDO::FETCH_COLUMN) as $account) {
+        foreach (\Trademinator\Client\M1\CheckpointArchive::history($pdo, $account) as $row) {
+            $pdo->prepare('INSERT OR IGNORE INTO checkpoints('.implode(',', array_keys($row)).') VALUES('.implode(',', array_fill(0, count($row), '?')).')')->execute(array_values($row));
+        }
+    }
+    $pdo->exec('DROP TABLE checkpoint_archive');
     $pdo->exec('DROP TABLE movement_reviews');
     $pdo->exec('DROP TABLE transfer_labels');
     $pdo->exec(<<<'SQL'
