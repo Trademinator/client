@@ -85,18 +85,20 @@ final class Comptability implements StrategyAccountingPort, ProfitAccountingPort
         return $row;
     }
 
-    public function reconcile(array $market,array $exchangeIds,int $afterMs,array $retained=[]): array
+    public function reconcile(array $market,array $exchangeIds,int $afterMs,array $retained=[],?Journal $journal=null): array
     {
         if ($this->reconciling) { throw new RuntimeException('Financial reconciliation is already in progress.'); }
         if ($this->ownership===null) {
-            return $this->withOwnership($market,fn():array=>$this->reconcile($market,$exchangeIds,$afterMs,$retained));
+            return $this->withOwnership($market,fn():array=>$journal===null
+                ?$this->reconcile($market,$exchangeIds,$afterMs,$retained)
+                :$journal->locked($market,fn():array=>$this->reconcile($market,$exchangeIds,$afterMs,$retained,$journal)));
         }
         $this->reconciling=true;
-        try { return $this->reconcileOwned($market,$exchangeIds,$afterMs,$retained); }
+        try { return $this->reconcileOwned($market,$exchangeIds,$afterMs,$retained,$journal); }
         finally { $this->reconciling=false; }
     }
 
-    private function reconcileOwned(array $market,array $exchangeIds,int $afterMs,array $retained):array
+    private function reconcileOwned(array $market,array $exchangeIds,int $afterMs,array $retained,?Journal $journal):array
     {
         $this->ownership->assertHeld($this->db);
         $m=$this->market($market);$account=$m['account_id'];
@@ -104,6 +106,8 @@ final class Comptability implements StrategyAccountingPort, ProfitAccountingPort
         unset($this->verified[$account],$this->ownWriteInvalidation[$account]);
         $this->reconciler->invalidate($account);
         $capturedGeneration=FinancialGeneration::snapshot($this->db);
+        $scan=$journal?->closureCandidates($market);
+        $candidates=array_column($scan['rows']??[],null,'order_id');$receipts=[];
         $context=$this->reconciler->context($account,$this->settings);
         // Never use an overlap-only cursor for uncertain submission recovery.
         $context['transfer_since_ms']=$context['since_ms'];
@@ -144,7 +148,15 @@ final class Comptability implements StrategyAccountingPort, ProfitAccountingPort
                 }
                 $verifiedOpen[$id]=true;
             }
-            if (in_array($order['status']??null,['filled','cancelled','expired','rejected'],true)) { $terminal[(string)$order['id']]=true; }
+            if (in_array($order['status']??null,['filled','cancelled','expired','rejected'],true)) {
+                $terminal[(string)$order['id']]=true;
+                $candidate=$candidates[$order['id']]??null;
+                if ($candidate && ($order['type']??null)==='LIMIT' && strtolower($order['side']??'')===$candidate['side']
+                    && is_string($order['price']??null) && bccomp($order['price'],$candidate['price'],24)===0
+                    && (($order['client_order_id']??null)===null || $candidate['client_id']===null || $order['client_order_id']===$candidate['client_id'])) {
+                    $receipts[$order['id']]=$order['status'];
+                }
+            }
         }
         if (array_diff_key($retained,$verifiedOpen) || array_intersect_key($terminal,$verifiedOpen)) {
             throw new RuntimeException('Open order evidence is incomplete or conflicting.');
@@ -168,6 +180,11 @@ final class Comptability implements StrategyAccountingPort, ProfitAccountingPort
             throw new RuntimeException('Financial evidence changed during final reconciliation.');
         }
         $this->verified[$account]=FinancialGeneration::snapshot($this->db);
+        if ($journal!==null) {
+            // A current READY account alone does not certify historical orders: only terminal
+            // identities explicitly present in this successfully applied snapshot receive receipts.
+            $journal->recordClosures($market,$scan,$receipts,$batch['at_ms'],$this->verified[$account][$account],fn()=>$this->assertCurrent($market));
+        }
         return ['reconciled'=>true,'balances'=>$result['balances'],'at_ms'=>$batch['at_ms'],
             'financial_preparation'=>'shared_m3_completed'];
     }

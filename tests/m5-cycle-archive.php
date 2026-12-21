@@ -75,7 +75,7 @@ try {
     $db->exec('DROP INDEX market_cycle_events_scope; PRAGMA user_version=0');$db->commit();
     check(CycleArchive::timeline($db,$m,'backup')===array_values(array_filter($timeline,fn($e)=>$e['time_ms']<=1200)),
         'read-only legacy timeline lookup remains complete before migration');
-    $j=new Journal($root.'/live');check((int)$db->query('PRAGMA user_version')->fetchColumn()===1,'existing journal gains the archive schema without changing current-cycle state');
+    $j=new Journal($root.'/live');check((int)$db->query('PRAGMA user_version')->fetchColumn()===2,'existing journal gains the archive schema without changing current-cycle state');
     check((int)$db->query('SELECT COUNT(*) FROM cycle_event_orders')->fetchColumn()===0,'schema migration does not eagerly backfill the entire history');
     $expected=CycleArchive::timeline($db,$m,'main');$reader=raw($root.'/live/live-orders.sqlite');$reader->beginTransaction();
     check(CycleArchive::timeline($reader,$m,'main')===$expected,'a reader can start before legacy compaction');

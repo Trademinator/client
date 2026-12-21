@@ -44,6 +44,7 @@ final class Journal
             symbol TEXT NOT NULL, slot INTEGER NOT NULL, phase TEXT NOT NULL, exchange_ids TEXT NOT NULL,
             updated_at_ms INTEGER NOT NULL)');
         CycleArchive::install($this->db);
+        ManagedArchive::install($this->db);
     }
 
     public function remember(array $market,string $id,array $order,?string $parent,?string $clientId,int $expiry):void
@@ -51,38 +52,81 @@ final class Journal
         if (($order['role']==='backup')!==($parent!==null) || $id===$parent) {
             throw new RuntimeException('Invalid order relationship.');
         }
-        $q=$this->db->prepare('INSERT INTO managed_orders VALUES (?,?,?,?,?,?,?,?,?,?)');
-        $q->execute([...self::key($market),$id,$clientId,$order['role'],$parent,$order['side'],$order['price'],$expiry]);
+        $this->mutate(function()use($market,$id,$order,$parent,$clientId,$expiry):void {
+            if ($parent!==null) { ManagedArchive::restore($this->db,$market,$parent); }
+            $q=$this->db->prepare('INSERT INTO managed_orders VALUES (?,?,?,?,?,?,?,?,?,?)');
+            $q->execute([...self::key($market),$id,$clientId,$order['role'],$parent,$order['side'],$order['price'],$expiry]);
+        });
     }
 
     public function cluster(array $market,string $id,bool $record=false):bool
     {
-        $q=$this->db->prepare($record?'INSERT OR IGNORE INTO clustered_backups VALUES (?,?,?,?)':
-            'SELECT 1 FROM clustered_backups WHERE account_id=? AND exchange=? AND symbol=? AND order_id=?');
-        $q->execute([...self::key($market),$id]);
-        return $record || (bool)$q->fetchColumn();
+        self::key($market);
+        if ($record) {
+            $this->mutate(function()use($market,$id):void {
+                ManagedArchive::restore($this->db,$market,$id);
+                $this->db->prepare('INSERT OR IGNORE INTO clustered_backups VALUES(?,?,?,?)')->execute([...self::key($market),$id]);
+            });
+            return true;
+        }
+        return ManagedArchive::clustered($this->db,$market,$id);
     }
 
     public function reparent(array $market,string $backup,string $main):void
     {
-        $row=$this->identity($market,$main);
-        if (($row['role']??null)!=='main') { throw new RuntimeException('Missing replacement Main.'); }
-        $q=$this->db->prepare("UPDATE managed_orders SET parent_id=? WHERE account_id=? AND exchange=? AND symbol=? AND order_id=? AND role='backup' AND side=?");
-        $q->execute([$main,...self::key($market),$backup,$row['side']]);
-        if ($q->rowCount()!==1) { throw new RuntimeException('Missing retained Backup.'); }
+        $this->mutate(function()use($market,$backup,$main):void {
+            ManagedArchive::restore($this->db,$market,$main);
+            ManagedArchive::restore($this->db,$market,$backup);
+            $row=$this->identity($market,$main);
+            if (($row['role']??null)!=='main') { throw new RuntimeException('Missing replacement Main.'); }
+            $q=$this->db->prepare("UPDATE managed_orders SET parent_id=? WHERE account_id=? AND exchange=? AND symbol=? AND order_id=? AND role='backup' AND side=?");
+            $q->execute([$main,...self::key($market),$backup,$row['side']]);
+            if ($q->rowCount()!==1) { throw new RuntimeException('Missing retained Backup.'); }
+        });
     }
 
     public function renew(array $market,string $id,int $expiry):void
     {
-        $q=$this->db->prepare('UPDATE managed_orders SET expires_at_ms=? WHERE account_id=? AND exchange=? AND symbol=? AND order_id=?');
-        $q->execute([$expiry,...self::key($market),$id]);
+        $this->mutate(function()use($market,$id,$expiry):void {
+            ManagedArchive::restore($this->db,$market,$id);
+            $this->db->prepare('UPDATE managed_orders SET expires_at_ms=? WHERE account_id=? AND exchange=? AND symbol=? AND order_id=?')
+                ->execute([$expiry,...self::key($market),$id]);
+        });
     }
 
     public function identity(array $market,string $id):?array
     {
-        $q=$this->db->prepare('SELECT * FROM managed_orders WHERE account_id=? AND exchange=? AND symbol=? AND order_id=?');
-        $q->execute([...self::key($market),$id]);
-        return $q->fetch()?:null;
+        self::key($market);return (ManagedArchive::reader($this->db))($market,$id);
+    }
+
+    private function mutate(callable $work):mixed
+    {
+        $this->db->beginTransaction();
+        try {
+            $this->db->exec('UPDATE cycle_archive_state SET indexed_through=indexed_through WHERE id=1');
+            $result=$work();$this->db->commit();return $result;
+        } catch (\Throwable $error) { $this->db->rollBack();throw $error; }
+    }
+
+    public function closureCandidates(array $market):array
+    {
+        self::key($market);return ManagedArchive::candidates($this->db,$market);
+    }
+
+    public function recordClosures(array $market,array $scan,array $terminal,int $at,array $generation,callable $assertCurrent):void
+    {
+        self::key($market);
+        $this->mutate(function()use($market,$scan,$terminal,$at,$generation,$assertCurrent):void {
+            $assertCurrent();
+            ManagedArchive::certify($this->db,$market,$scan,$terminal,$at,$generation);
+            $assertCurrent();
+        });
+    }
+
+    /** Offline, account-locked maintenance consumes receipts; it never invents terminal evidence. */
+    public function compactManaged(array $market):array
+    {
+        return $this->locked($market,fn():array=>$this->mutate(fn():array=>['archived'=>ManagedArchive::maintain($this->db,$market)]));
     }
 
     public static function market(array $m): array
@@ -172,8 +216,10 @@ final class Journal
         $args=[...self::key($m),$slot,$phase,json_encode($ids,JSON_THROW_ON_ERROR),$now];
         $this->db->beginTransaction();
         try {
+            $this->db->exec('UPDATE cycle_archive_state SET indexed_through=indexed_through WHERE id=1');
             $old=$this->state($m);
             if ($old!==null && $slot<(int)$old['slot']) { throw new RuntimeException('Cannot rewind market evaluation slot.'); }
+            foreach ($ids as $id) { ManagedArchive::restore($this->db,$m,$id); }
             $q=$this->db->prepare('INSERT INTO market_cycles(account_id,exchange,symbol,slot,phase,exchange_ids,updated_at_ms)
                 VALUES(?,?,?,?,?,?,?) ON CONFLICT(account_id,exchange,symbol) DO UPDATE SET
                 slot=excluded.slot,phase=excluded.phase,exchange_ids=excluded.exchange_ids,updated_at_ms=excluded.updated_at_ms');
@@ -184,6 +230,7 @@ final class Journal
                 'account_id'=>$m['account_id'],'exchange'=>$m['exchange'],'symbol'=>$m['symbol'],
                 'phase'=>$phase,'exchange_ids'=>json_encode($ids,JSON_THROW_ON_ERROR),'updated_at_ms'=>$now]);
             CycleArchive::maintain($this->db,$m);
+            ManagedArchive::maintain($this->db,$m);
             $this->db->commit();
         } catch (\Throwable $e) { $this->db->rollBack();throw $e; }
     }

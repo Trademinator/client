@@ -41,6 +41,7 @@
         ]
     },
     "scripts": {
+        "test:managed-archive": "@php tests/m5-managed-archive.php",
         "test:cycle-archive": [
             "@php tests/m5-cycle-archive.php",
             "@php tests/m6-cycle-history.php"
@@ -58,6 +59,7 @@
         ],
         "test:m61a": ["@php tests/m61a.php", "@php tests/m61a-storage.php"],
         "test": [
+            "@test:managed-archive",
             "@test:cycle-archive",
             "@test:profit",
             "@test:m61a",
@@ -195,6 +197,7 @@
             "@php tests/m4-operational-status.php"
         ],
         "test:m5": [
+            "@test:managed-archive",
             "@test:cycle-archive",
             "@php tests/m5.php",
             "@php tests/m3-exchange-events.php",

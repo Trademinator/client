@@ -189,6 +189,7 @@ latest checkpoint stays active for fresh readiness checks. See
 bounded offline maintenance.
 
 Live execution cycle events also support [lossless archival](docs/CYCLE-ARCHIVAL.md).
+Managed order identities and Backup cluster markers support [reconciliation-backed archival](docs/MANAGED-ORDER-ARCHIVAL.md).
 Current cycles and unresolved recovery evidence remain active, while order-history
 pages load client timelines through an order-scoped index.
 

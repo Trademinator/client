@@ -7,7 +7,7 @@ use RuntimeException;
 use Trademinator\Client\M1\{Database,Ledger};
 use Trademinator\Client\M3\{Lots,Numbers};
 use Trademinator\Client\M4\{Decimal as D,Engine,FillEstimate};
-use Trademinator\Client\M5\CycleArchive;
+use Trademinator\Client\M5\{CycleArchive,ManagedArchive};
 
 /**
  * Read-only, account-scoped projections for the reporting worker.
@@ -525,8 +525,7 @@ final class OrderHistory
         $query->execute($params);
         $verified=[];
         $remaining=$archive===null?($args['_remaining']??null):null;
-        $identity=$journal?->prepare('SELECT role,parent_id,expires_at_ms FROM managed_orders
-            WHERE account_id=? AND exchange=? AND symbol=? AND order_id=?');
+        $identity=$journal?ManagedArchive::reader($journal):null;
         while ($row=$query->fetch(PDO::FETCH_ASSOC)) {
             $id=$row['exchange_order_id'];
             $symbol=$row['symbol'];
@@ -534,7 +533,7 @@ final class OrderHistory
             $seen[$symbol][$id]=true;
             $managed=null;$cycles=[];$cycle=null;
             if ($journal) {
-                $identity->execute([$account,$exchange,$symbol,$id]);$managed=$identity->fetch(PDO::FETCH_ASSOC)?:null;$identity->closeCursor();
+                $managed=$identity(['account_id'=>$account,'exchange'=>$exchange,'symbol'=>$symbol],$id);
                 if ($args['_cycles']??true) {
                     $scope=['account_id'=>$account,'exchange'=>$exchange,'symbol'=>$symbol];
                     if ($args['_defer_cycles']??false) { $cycle=CycleArchive::summary($journal,$scope,$id); }

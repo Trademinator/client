@@ -14,8 +14,8 @@ final class CycleArchive
     public static function install(PDO $db):void
     {
         $version=(int)$db->query('PRAGMA user_version')->fetchColumn();
-        if ($version>1) { throw new RuntimeException('Live journal schema is newer than this Client.'); }
-        if ($version===1) { return; }
+        if ($version>2) { throw new RuntimeException('Live journal schema is newer than this Client.'); }
+        if ($version>=1) { return; }
         $db->beginTransaction();
         try {
             $db->exec('CREATE TABLE IF NOT EXISTS cycle_archive_state(id INTEGER PRIMARY KEY CHECK(id=1),indexed_through INTEGER NOT NULL);

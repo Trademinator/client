@@ -5,6 +5,7 @@ namespace Trademinator\Client\M6;
 
 use PDO;
 use Throwable;
+use Trademinator\Client\M5\ManagedArchive;
 use Trademinator\Client\M4\{Decimal as D,Engine,TwoOrderEngine};
 
 /** Read models only. Never serialize a config, raw signal, account snapshot or exchange response. */
@@ -125,7 +126,7 @@ final class Operations
         $info=array_column($server['markets']??[],null,'id');
         $identity=null;
         try {
-            $identity=self::journal($dir)?->prepare('SELECT role,parent_id AS parent,price,side,expires_at_ms AS evaluation_at_ms FROM managed_orders WHERE account_id=? AND exchange=? AND symbol=? AND order_id=?');
+            $journal=self::journal($dir);$identity=$journal?ManagedArchive::reader($journal):null;
         } catch (Throwable) { $warnings[]='journal_unavailable'; }
         $open=$db->prepare("SELECT exchange_order_id AS id,lower(side) AS side,status,quantity,filled_quantity AS filled,remaining_quantity AS remaining,price FROM orders WHERE market_id=? AND account_id=? AND status IN ('open','partially_filled')");
         foreach ($db->query('SELECT id,account_id,symbol,state FROM markets') as $m) {
@@ -141,8 +142,9 @@ final class Operations
             $open->execute([$id,$account]);
             foreach ($open->fetchAll(PDO::FETCH_ASSOC) as $o) {
                 try {
-                    $identity?->execute([$account,$exchange,$symbol,$o['id']]);
-                    $o+=($identity?->fetch(PDO::FETCH_ASSOC)?:['role'=>'unidentified']);
+                    $managed=$identity?$identity(['account_id'=>$account,'exchange'=>$exchange,'symbol'=>$symbol],$o['id']):null;
+                    $o+= $managed?['role'=>$managed['role'],'parent'=>$managed['parent_id'],'price'=>$managed['price'],
+                        'side'=>$managed['side'],'evaluation_at_ms'=>$managed['expires_at_ms']]:['role'=>'unidentified'];
                 } catch (Throwable) { $o['role']='unidentified';$warnings[]='journal_unavailable'; }
                 $o['queue_view']=OrderHistory::liveQueue($dir,$account,$symbol,(string)$o['id']);
                 $row['orders'][]=self::order($o,$current);
@@ -157,9 +159,9 @@ final class Operations
                         $row['unconfirmed'][]=$orderId;
                         $awaiting=['id'=>$orderId,'role'=>'unidentified','status'=>'unconfirmed'];
                         try {
-                            $identity?->execute([$account,$exchange,$symbol,$orderId]);
-                            $known=$identity?->fetch(PDO::FETCH_ASSOC);
-                            if ($known) { $awaiting=$known+$awaiting; }
+                            $known=$identity?$identity(['account_id'=>$account,'exchange'=>$exchange,'symbol'=>$symbol],(string)$orderId):null;
+                            if ($known) { $awaiting=['role'=>$known['role'],'parent'=>$known['parent_id'],'price'=>$known['price'],
+                                'side'=>$known['side'],'evaluation_at_ms'=>$known['expires_at_ms']]+$awaiting; }
                         } catch (Throwable) { $warnings[]='journal_unavailable'; }
                         $row['pending'][]=$awaiting;
                     }

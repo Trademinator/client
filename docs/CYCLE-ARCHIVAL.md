@@ -14,7 +14,9 @@ or `awaiting_evaluation`. Older slots ending in `uncertain`, `reconciling`,
 `reconciled`, `submitting_main` or `submitting_backup` remain active. Events with
 no matching current market-cycle record also remain active for review.
 
-Archival never changes `market_cycles`, `managed_orders` or `clustered_backups`.
+Cycle-event archival never changes `market_cycles`, `managed_orders` or `clustered_backups`.
+The separate [managed-order archival](MANAGED-ORDER-ARCHIVAL.md) pass now runs in
+the same journal transaction with its own eligibility and batch limits.
 The existing interrupted-Backup lookup and shared-currency uncertainty checks
 continue to use active recovery evidence. SQLite AUTOINCREMENT continues past
 archived sequences. No event is removed by age or a history-retention limit.
@@ -34,7 +36,8 @@ The backfill batch is released before staging the archive batch. Memory is bound
 by those batch budgets plus the largest examined record and encoding overhead;
 an individual large record or order timeline can still require more memory.
 
-The additive journal schema uses `PRAGMA user_version=1`. Initial setup creates
+Cycle-event archival introduced `PRAGMA user_version=1`; managed-order archival
+advances the journal to version 2 without rewriting cycle-event archives. Initial setup creates
 new empty archive/index tables and one index on existing cycle events. Building
 that SQLite index is a one-time operation proportional to existing history, so
 run the maintenance command while stopped before restarting a large installation.

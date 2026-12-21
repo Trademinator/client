@@ -49,6 +49,13 @@ final class Execution
         $this->journal->mark($m,$slot,$phase,$ids,$this->now());
     }
 
+    private function reconcileAccounting(array $m,array $ids,int $after,array $retained=[]):array
+    {
+        return $this->accounting instanceof Comptability
+            ?$this->accounting->reconcile($m,$ids,$after,$retained,$this->journal)
+            :$this->accounting->reconcile($m,$ids,$after,$retained);
+    }
+
     /** Before consulting the Server, cancel all market orders, including manual/foreign-origin orders. */
     private function reconcile(array $m,int $slot,array $ids,?bool &$filledDuringCancel=null):array
     {
@@ -75,7 +82,7 @@ final class Execution
         if ($this->exchange->openOrders($m)!==[]) { throw new RuntimeException('Open orders remain after cancellation.'); }
         $this->authorize($m);
         $after=$this->now();
-        $financial=$this->accounting->reconcile($m,$ids,$after);
+        $financial=$this->reconcileAccounting($m,$ids,$after);
         if (($financial['reconciled']??null)!==true || !is_int($financial['at_ms']??null) || $financial['at_ms']<$after
             || !is_array($financial['balances']??null)) {
             throw new RuntimeException('Authoritative accounting reconciliation is incomplete.');
@@ -101,7 +108,7 @@ final class Execution
         if (!$this->terminal($this->exchange->order($m,$id),$id,$m) || $this->exchange->openOrders($m)) {
             throw new RuntimeException('Unable to verify cancellation of incompatible Backup.');
         }
-        $snapshot=$this->accounting->reconcile($m,$ids,$this->now());
+        $snapshot=$this->reconcileAccounting($m,$ids,$this->now());
         if ($this->exchange->balances($m)!==$snapshot['balances'] || $this->exchange->openOrders($m)) {
             throw new RuntimeException('Account changed after Backup cancellation.');
         }
@@ -131,7 +138,7 @@ final class Execution
             $rows[$id]=$row;
             $known[$id]=$this->journal->identity($m,$id);
         }
-        $snapshot=$this->accounting->reconcile($m,$ids,$this->now(),$rows);
+        $snapshot=$this->reconcileAccounting($m,$ids,$this->now(),$rows);
         $wallet=$this->exchange->balances($m);
         if ($wallet!==$snapshot['balances'] || $this->exchange->openOrders($m)!==$open) {
             throw new RuntimeException('Account changed during order review.');
@@ -153,7 +160,7 @@ final class Execution
                 }
                 unset($rows[$id]);
             }
-            $this->accounting->reconcile($m,$ids,$this->now(),$rows);
+            $this->reconcileAccounting($m,$ids,$this->now(),$rows);
             $remaining=array_values(array_filter($open,fn($id)=>isset($rows[$id])));
             $this->mark($m,$slot,$remaining?'awaiting_evaluation':'complete',$remaining);
             return ['status'=>'communication_warning','orders'=>[],'warning'=>$error::class];
@@ -235,7 +242,7 @@ final class Execution
         }
         $retained=array_values(array_diff($open,$drop));
         if ($drop) {
-            $snapshot=$this->accounting->reconcile($m,$ids,$this->now(),$keep);
+            $snapshot=$this->reconcileAccounting($m,$ids,$this->now(),$keep);
             $wallet=$this->exchange->balances($m);
             if ($wallet!==$snapshot['balances'] || $this->exchange->openOrders($m)!==$retained) {
                 throw new RuntimeException('Account changed after selective cancellation.');
@@ -309,7 +316,7 @@ final class Execution
                                 throw new RuntimeException('Backup cancellation not confirmed.');
                             }
                         }
-                        $snapshot=$this->accounting->reconcile($m,$ids,$this->now(),$retained);
+                        $snapshot=$this->reconcileAccounting($m,$ids,$this->now(),$retained);
                         $remaining=array_values(array_filter($open,fn($id)=>isset($retained[$id])));
                         if ($this->exchange->openOrders($m)!==$remaining || $this->exchange->balances($m)!==$snapshot['balances']) {
                             throw new RuntimeException('Account changed during Backup recovery.');
