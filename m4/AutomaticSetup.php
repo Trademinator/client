@@ -37,7 +37,7 @@ final class AutomaticSetup
                     $identities = array_map(self::identity(...), $subscriptions);
                     $completeRun = self::runId($exchange, $token === '' ? $identities : [...$identities, $token]);
                     if ($store->exists($completeRun)) {
-                        $plans[] = ['enabled' => true, 'run_id' => $completeRun, ...$store->run($completeRun)['config']];
+                        $plans[] = ['enabled' => true, 'run_id' => $completeRun, ...$store->activeRun($completeRun)['config']];
                         continue;
                     }
 
@@ -86,7 +86,7 @@ final class AutomaticSetup
                     if ($markets === []) { continue; }
                     $run = self::runId($exchange, $token === '' ? $readyIdentities : [...$readyIdentities, $token]);
                     if ($store->exists($run)) {
-                        $settings = $store->run($run)['config'];
+                        $settings = $store->activeRun($run)['config'];
                     } else {
                         ksort($quotes); arsort($quotes, SORT_NUMERIC); ksort($markets); ksort($balances);
                         $settings = Settings::validate([
@@ -131,7 +131,7 @@ final class AutomaticSetup
         $matches = [];
         foreach (array_unique($previousIds) as $run) {
             if (!$store->exists($run)) { continue; }
-            $settings = $store->run($run)['config'];
+            $settings = $store->activeRun($run)['config'];
             if ($settings['source_exchange'] !== $exchange || $settings['execution_exchange'] !== $exchange) { continue; }
             foreach ($settings['markets'] as $symbol => $market) {
                 $spec = $market['intelligence'] ?? [];

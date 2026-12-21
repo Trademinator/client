@@ -353,13 +353,10 @@ final class OrderHistory
     {
         $db=self::reader($dir.'/paper/paper.sqlite');
         if (!$db || str_starts_with($args['account'],'damaged-')) { return; }
-        $q=$db->prepare('SELECT config,state,simulation_uuid FROM runs WHERE id=?');
-        $q->execute([$args['account']]);
-        $row=$q->fetch();
-        $q->closeCursor();
+        $row=\Trademinator\Client\M4\Archive::read($db,$args['account']);
         if (!$row || (!empty($args['simulation']) && $row['simulation_uuid']!==$args['simulation'])) { return; }
-        $config=json_decode($row['config'],true,512,JSON_THROW_ON_ERROR);
-        $state=json_decode($row['state'],true,512,JSON_THROW_ON_ERROR);
+        $config=$row['config'];
+        $state=$row['state'];
         $simulation=$row['simulation_uuid'];
         unset($row);
         $origins=[];

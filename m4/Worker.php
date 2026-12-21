@@ -66,7 +66,7 @@ final class Worker
                     $origins=[];
                     foreach ($checks as $check) { $origins+=$check->takeQueueOrigins(); }
                     if ($origins) {
-                        $simulation??=$store->run($status['run_id'])['simulation_uuid'];
+                        $simulation??=$store->activeRun($status['run_id'])['simulation_uuid'];
                         if ($simulation) {
                             \Trademinator\Client\M6\OrderHistory::recordOrigins($config->dataDir,$simulation,$origins);
                         }

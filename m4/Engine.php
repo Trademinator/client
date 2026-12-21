@@ -20,7 +20,7 @@ class Engine
             $totals=[];
             foreach($config['opening_lots'] as $i=>$lot) {
                 $base=explode('/',$lot['symbol'])[0];$totals[$base]=D::add($totals[$base]??'0',$lot['quantity']);
-                $this->state['lots'][]=['id'=>'opening-'.$i,'symbol'=>$lot['symbol'],'remaining'=>$lot['quantity'],'unit_cost'=>$lot['unit_cost']];
+                $this->state['lots'][Archive::count($this->state,'lots')]=['id'=>'opening-'.$i,'symbol'=>$lot['symbol'],'remaining'=>$lot['quantity'],'unit_cost'=>$lot['unit_cost']];
             }
             foreach($totals as $base=>$q) { if(D::cmp($q,$config['balances'][$base]??'0')>0) { throw new RuntimeException('Opening lots exceed starting balance.'); } }
         }
@@ -203,7 +203,8 @@ class Engine
             $needed=D::mul($quantity,$reserveUnit);
             foreach($alloc as $i=>$available) { $take=D::min($available,$needed);$alloc[$i]=$take;$needed=D::sub($needed,$take); }
         }
-        $id='order-'.(count($this->state['orders'])+1);
+        $id='order-'.(Archive::count($this->state,'orders')+1);
+        Archive::orderAdded($this->state,$id);
         $this->state['orders'][$id]=['id'=>$id,'symbol'=>$s,'side'=>$side,'role'=>$role,'parent'=>$parent,'price'=>$price,'quantity'=>$quantity,'remaining'=>$quantity,
             'evaluation_at_ms'=>$e['expires_at_ms'],'filled'=>'0','status'=>'pending','created_at_ms'=>$t,'accept_at_ms'=>$t+$this->config['submission_delay_ms'],'cancel_at_ms'=>null,'closed_at_ms'=>null,
             'reserve_currency'=>$currency,'reserve_unit'=>$reserveUnit,'allocations'=>$alloc,'queue'=>null,'rested'=>false];
@@ -265,7 +266,7 @@ class Engine
         if($o['side']==='buy') {
             $netQ=$feeAsset==='base'?D::sub($q,$fee):$q;$paid=$feeAsset==='quote'?D::add($cost,$fee):$cost;
             $this->balance($base,$netQ);$this->balance($quote,D::sub('0',$paid));
-            $this->state['lots'][]=['id'=>'fill-'.(count($this->state['fills'])+1),'symbol'=>$o['symbol'],'remaining'=>$netQ,'unit_cost'=>D::div($paid,$netQ)];
+            $this->state['lots'][Archive::count($this->state,'lots')]=['id'=>'fill-'.(Archive::count($this->state,'fills')+1),'symbol'=>$o['symbol'],'remaining'=>$netQ,'unit_cost'=>D::div($paid,$netQ)];
         } else {
             $spent=$feeAsset==='base'?D::add($q,$fee):$q;$proceeds=$feeAsset==='quote'?D::sub($cost,$fee):$cost;
             $needed=$spent;$basis='0';
@@ -285,7 +286,7 @@ class Engine
         $campaign['quantity']=D::add($campaign['quantity'],$q);$campaign['value']=D::add($campaign['value'],$cost);$this->state['campaigns'][$o['symbol']]=$campaign;
         $fx=$quote===$this->config['reporting_currency']?['rate'=>'1','observed_at_ms'=>$t]:($this->state['fx'][$quote]??null);
         if($fx!==null && $t-$fx['observed_at_ms']>$this->config['fx_max_age_ms']) { $fx=null; }
-        $this->state['fills'][]=['order_id'=>$id,'role'=>$o['role'],'symbol'=>$o['symbol'],'side'=>$o['side'],'time_ms'=>$t,'quantity'=>$q,'price'=>$price,'cost'=>$cost,
+        $this->state['fills'][Archive::count($this->state,'fills')]=['order_id'=>$id,'role'=>$o['role'],'symbol'=>$o['symbol'],'side'=>$o['side'],'time_ms'=>$t,'quantity'=>$q,'price'=>$price,'cost'=>$cost,
             'fee'=>['amount'=>$fee,'currency'=>$feeCurrency,'rate'=>$rate,'liquidity'=>$liquidity],'allocations'=>$matched,'realized_profit'=>$profit,'profit_currency'=>$quote,
             'conversion'=>$fx,'reporting_profit'=>$profit!==null&&$fx!==null?D::mul($profit,$fx['rate']):null,'reporting_cost'=>$fx!==null?D::mul($cost,$fx['rate']):null];
     }

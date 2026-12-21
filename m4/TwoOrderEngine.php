@@ -170,12 +170,14 @@ final class TwoOrderEngine extends Engine
                     else {
                         $backup['allocations']=$trial->state['orders'][$test]['allocations'];
                         unset($trial->state['orders'][$test]);
+                        Archive::orderRemoved($trial->state,$test);
                     }
                 }
                 if ($main) {
                     $backup['parent']=$main;
                     // Keep price priority in both book crossing and trade processing.
                     unset($trial->state['orders'][$id]);
+                    Archive::orderAdded($trial->state,$id);
                     $trial->state['orders'][$id]=$backup;
                     $this->state=$trial->state;
                     $decision['orders']=[$main,$id];$decision['reason']='submitted';
@@ -288,7 +290,8 @@ final class TwoOrderEngine extends Engine
             $needed=D::mul($quantity,$reserveUnit);
             foreach($alloc as $i=>$available) { $take=D::min($available,$needed);$alloc[$i]=$take;$needed=D::sub($needed,$take); }
         }
-        $id='order-'.(count($this->state['orders'])+1);
+        $id='order-'.(Archive::count($this->state,'orders')+1);
+        Archive::orderAdded($this->state,$id);
         $this->state['orders'][$id]=['id'=>$id,'symbol'=>$s,'side'=>$side,'role'=>$role,'parent'=>$parent,'price'=>$price,'quantity'=>$quantity,'remaining'=>$quantity,
             'evaluation_at_ms'=>$e['expires_at_ms'],'filled'=>'0','status'=>'pending','created_at_ms'=>$t,'accept_at_ms'=>$t+$this->config['submission_delay_ms'],'cancel_at_ms'=>null,'closed_at_ms'=>null,
             'allocation'=>$budget??null,'reserve_currency'=>$currency,'reserve_unit'=>$reserveUnit,'allocations'=>$alloc,'queue'=>null,'rested'=>false];

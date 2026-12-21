@@ -15,7 +15,7 @@ final class Live
         $clock ??= static fn(): float => microtime(true);
         $sleep ??= static fn(int $us) => usleep($us);
         $checks = [];
-        $initial=$store->run($run);$c=$initial['config'];PaperConfig::live($c);
+        $initial=$store->activeRun($run);$c=$initial['config'];PaperConfig::live($c);
         $lock=$store->acquireLiveLock($run);$execution=null;$source=null;
         $end=$seconds===0?INF:$clock()+$seconds;$next=[];$feedNext=[];$failures=[];$fxNext=[];$cursors=[];$seen=[];
         $gapped=$initial['state']['paused']??[];$gapSince=[];$expectedLoopAt=null;
@@ -82,7 +82,7 @@ final class Live
                 }
                 if ($selection && getenv('TRADEMINATOR_M4_BITSO_PRIORITY') === '1' && $c['source_exchange'] === 'bitso') {
                     // A priority hint can order due requests, never add polling or suppress a deadline.
-                    $priority = BitsoPollPlan::select($c, $store->run($run)['state'], $next, $loopMs);
+                    $priority = BitsoPollPlan::select($c, $store->activeRun($run)['state'], $next, $loopMs);
                     $selection = array_values(array_unique([...array_intersect($priority, $selection), ...$selection]));
                 }
                 // Reconsider deadlines after each blocking request, especially during multi-market startup.
@@ -116,7 +116,7 @@ final class Live
                             try { $book=$source instanceof LiveFeed ? $source->book($symbol, $c['stale_ms']) : $source->book($symbol); }
                             finally { Timing::record('market.'.$symbol.'.book_fetch_ms',Timing::elapsed($bookAt)); }
                             $now=(int)floor($clock()*1000);
-                            $last=$store->run($run)['state'];
+                            $last=$store->activeRun($run)['state'];
                             $sparse = isset($last['books'][$symbol]) && $now - $last['books'][$symbol]['time_ms'] > $c['stale_ms'];
                             // A known wait in this worker is distinct from a restart with unknown history.
                             if (!($gapped[$symbol]??false) && $sparse && $check->observedAt === null) {
@@ -204,7 +204,7 @@ final class Live
                             $checkedAt=(int)floor($clock()*1000);
                             $check->schedule->consume($started);
                             $check->captured($checkedAt, $observed, $trades, $reasons);
-                            $details=$check->update($store->run($run)['state'], $checkedAt);
+                            $details=$check->update($store->activeRun($run)['state'], $checkedAt);
                             $feedNext[$symbol]=0;
                             if (!($gapped[$symbol]??false)) {
                                 $failures[$symbol]=0;
@@ -220,7 +220,7 @@ final class Live
                             try { $rows=$source->candles($symbol,$spec['period'],(int)($spec['warmup']??500)); }
                             finally { Timing::record('market.'.$symbol.'.candles_fetch_ms',Timing::elapsed($candlesAt)); }
                             $closed=[];$batch=[];
-                            $lastCandle=$store->run($run)['state']['candles'][$symbol]??[];$lastTime=$lastCandle?end($lastCandle)[0]:-1;
+                            $lastCandle=$store->activeRun($run)['state']['candles'][$symbol]??[];$lastTime=$lastCandle?end($lastCandle)[0]:-1;
                             foreach($rows as $rowIndex=>$row) {
                                 if($row[0]+$m['period_ms']>$now) { continue; }
                                 $values=[];
@@ -270,7 +270,7 @@ final class Live
                                 $session=new \Trademinator\Client\M5\BackupSession(
                                     fn($body,$until)=>$server->hypothetical($spec['subscription'],$body,$until),
                                     fn()=>(int)floor($clock()*1000),$server->forecast(...));
-                                $preview=new TwoOrderEngine($c,$store->run($run)['state'],$session);
+                                $preview=new TwoOrderEngine($c,$store->activeRun($run)['state'],$session);
                                 $preview->apply($decision);
                                 $decision['intelligence']['signal']['backup_answers']=$session->trace['requests']??[];
                                 if ((int)floor($clock()*1000)>=$decision['expires_at_ms']) { continue; }
@@ -282,7 +282,7 @@ final class Live
                             } else { $result=$apply($decision); }
                             $failures[$symbol]=0;$feedNext[$symbol]=0;
                             $completed=(int)floor($clock()*1000);
-                            $state=$store->run($run)['state'];
+                            $state=$store->activeRun($run)['state'];
                             $mainDue=$next[$symbol];
                             $next[$symbol]=\Trademinator\Client\M5\TwoOrder::paperReview($state,$symbol,$completed,$mainDue,
                                 $decision['intelligence']['signal']['backup_context']??[]);
@@ -322,7 +322,7 @@ final class Live
                             $emit('warning','paper_intelligence_unavailable',['symbol'=>$symbol,'retry_after_ms'=>$retryMs]);
                             continue;
                         }
-                        if(!($gapped[$symbol]??false)) { $apply(['type'=>'gap','time_ms'=>$now,'symbol'=>$symbol,'from_ms'=>$store->run($run)['state']['books'][$symbol]['time_ms']??$now,'reason'=>'live_data_or_inference_unavailable']);$gapped[$symbol]=true;$gapSince[$symbol]=$now; }
+                        if(!($gapped[$symbol]??false)) { $apply(['type'=>'gap','time_ms'=>$now,'symbol'=>$symbol,'from_ms'=>$store->activeRun($run)['state']['books'][$symbol]['time_ms']??$now,'reason'=>'live_data_or_inference_unavailable']);$gapped[$symbol]=true;$gapSince[$symbol]=$now; }
                         $isPublicFeed=in_array($operation,['source_book','source_trades','source_candles'],true);
                         $feedDetails=$isPublicFeed && $source instanceof LiveFeed ? $source->failureContext() : [];
                         $transport=$feedDetails['transport']??match($operation) {

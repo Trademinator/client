@@ -63,6 +63,7 @@ final class Store
         if (!in_array('resolved_config', array_column($this->db->query('PRAGMA table_info(runs)')->fetchAll(), 'name'), true)) {
             $this->db->exec('ALTER TABLE runs ADD COLUMN resolved_config TEXT');
         }
+        Archive::install($this->db);
         // The run state and event cursor are committed together. Bound the WAL independently.
         $this->db->exec('PRAGMA wal_autocheckpoint=500');
     }
@@ -131,7 +132,7 @@ final class Store
                     throw new RuntimeException('Paper run '.$id.' already has different settings. Restore its settings or choose a new paper_trading.run_id; existing balances are never reset.');
                 }
                 try {
-                    $run=$this->run($id);
+                    $run=$this->activeRun($id);
                     $state=$run['state'];
                     foreach (['balances','orders','fills','lots','books','pending','decisions'] as $field) {
                         if (!is_array($state[$field]??null)) { throw new \UnexpectedValueException('Damaged paper state.'); }
@@ -142,7 +143,9 @@ final class Store
                 } catch (\JsonException|\UnexpectedValueException $failure) {
                     $archive='damaged-'.\Trademinator\Client\M1\Ledger::uuid();
                     $this->db->prepare('UPDATE runs SET id=? WHERE id=?')->execute([$archive,$id]);
-                    $this->db->prepare('UPDATE events SET run_id=? WHERE run_id=?')->execute([$archive,$id]);
+                    foreach (['events','archived_events','archived_state'] as $table) {
+                        $this->db->prepare('UPDATE '.$table.' SET run_id=? WHERE run_id=?')->execute([$archive,$id]);
+                    }
                     $this->create($id,$config);
                     error_log('Corrupt paper state isolated as '.$archive.'. Started a fresh simulation.');
                     return 'recovered';
@@ -173,19 +176,30 @@ final class Store
         return (int)$q->fetchColumn();
     }
 
-    public function run(string $id): array
+    public function run(string $id): array { return $this->readRun($id,true); }
+    public function activeRun(string $id): array { return $this->readRun($id,false); }
+    private function readRun(string $id,bool $full): array
     {
-        $readAt = Timing::start();
-        $q=$this->db->prepare('SELECT * FROM runs WHERE id=?');$q->execute([self::id($id)]);$r=$q->fetch();
-        Timing::record('sqlite.read_state_ms', Timing::elapsed($readAt));
-        if(!$r) { throw new RuntimeException('Unknown paper run.'); }
-        $result = ['simulation_uuid'=>$r['simulation_uuid'],'config'=>json_decode($r['config'],true,512,JSON_THROW_ON_ERROR),'state'=>json_decode($r['state'],true,512,JSON_THROW_ON_ERROR)];
-        if ($r['resolved_config'] !== null) { $result['resolved_config'] = json_decode($r['resolved_config'], true, 512, JSON_THROW_ON_ERROR); }
-        return $result;
+        $at=Timing::start();
+        try {
+            $row=Archive::read($this->db,self::id($id),$full)??throw new RuntimeException('Unknown paper run.');
+            $result=['simulation_uuid'=>$row['simulation_uuid'],'config'=>$row['config'],'state'=>$row['state']];
+            if (($row['resolved_config']??null)!==null) { $result['resolved_config']=$row['resolved_config']; }
+            return $result;
+        } finally { Timing::record('sqlite.read_state_ms',Timing::elapsed($at)); }
+    }
+    /** A bounded maintenance pass, safe alongside another updated paper worker. */
+    public function compact(string $id): array
+    {
+        return $this->transaction(function()use($id):array {
+            $state=Archive::compact($this->db,$id,$this->activeRun($id)['state']);
+            $this->db->prepare('UPDATE runs SET state=? WHERE id=?')->execute([json_encode($state,JSON_THROW_ON_ERROR),$id]);
+            return $state['_history'];
+        });
     }
     public function resolve(string $id, callable $resolve): array
     {
-        $run = $this->run($id);
+        $run = $this->activeRun($id);
         if (isset($run['resolved_config'])) { return $run['resolved_config']; }
         $config = Settings::validate($resolve($run['config']));
         // Resolve may perform network I/O; only its final local update takes the writer gate.
@@ -193,7 +207,7 @@ final class Store
             $q = $this->db->prepare('UPDATE runs SET resolved_config=? WHERE id=? AND resolved_config IS NULL');
             $q->execute([json_encode($config, JSON_THROW_ON_ERROR), $id]);
         });
-        return $this->run($id)['resolved_config'];
+        return $this->activeRun($id)['resolved_config'];
     }
     public function exists(string $id): bool
     {
@@ -230,17 +244,17 @@ final class Store
             $captured[] = [$event, $payload, hash('sha256', $payload)];
         }
         return $this->transaction(function () use ($id, $captured): array {
-            $lookup = $this->db->prepare('SELECT digest FROM events WHERE run_id=? AND id=?');
+            $lookup = $this->db->prepare('SELECT digest FROM events WHERE run_id=? AND id=? UNION ALL SELECT digest FROM archived_events WHERE run_id=? AND id=?');
             $insert = $this->db->prepare('INSERT INTO events VALUES(?,?,?,?,?)');
             $engine = null;
             foreach ($captured as [$event, $payload, $hash]) {
-                $lookup->execute([$id, $event['id']]); $old = $lookup->fetchColumn(); $lookup->closeCursor();
+                $lookup->execute([$id, $event['id'],$id, $event['id']]); $old = $lookup->fetchColumn(); $lookup->closeCursor();
                 if ($old !== false) {
                     if (!hash_equals($old, $hash)) { throw new RuntimeException('Event ID reused with different content.'); }
                     continue;
                 }
                 if ($engine === null) {
-                    $run = $this->run($id); $engine = $run['state']['version']===Engine::VERSION
+                    $run = $this->activeRun($id); $engine = $run['state']['version']===Engine::VERSION
                         ?new Engine($run['config'],$run['state']):new TwoOrderEngine($run['config'],$run['state']);
                 }
                 if (($event['engine']??null)===TwoOrderEngine::VERSION && $engine::VERSION===Engine::VERSION) {
@@ -253,20 +267,34 @@ final class Store
                 $insert->execute([$id, $engine->state['sequence'], $event['id'], $hash, $payload]);
             }
             if ($engine === null) { return ['duplicate' => true]; }
+            if ($engine->state['sequence']-($engine->state['_history']['last_sequence']??0)>=Archive::INTERVAL) {
+                $engine->state=Archive::compact($this->db,$id,$engine->state);
+            }
             $q = $this->db->prepare('UPDATE runs SET state=? WHERE id=?');
             $q->execute([json_encode($engine->state, JSON_THROW_ON_ERROR), $id]);
-            return ['sequence' => $engine->state['sequence'], 'orders' => count($engine->state['orders']), 'fills' => count($engine->state['fills'])];
+            return ['sequence' => $engine->state['sequence'], 'orders' => Archive::count($engine->state,'orders'), 'fills' => Archive::count($engine->state,'fills')];
         });
     }
-    public function events(string $id): iterable
+    public function events(string $id,?int $through=null): iterable
     {
-        $q=$this->db->prepare('SELECT payload FROM events WHERE run_id=? ORDER BY sequence');$q->execute([self::id($id)]);
-        while($row=$q->fetch()) { yield json_decode($row['payload'],true,512,JSON_THROW_ON_ERROR); }
+        $q=$this->db->prepare('SELECT sequence,payload,digest,0 AS archived FROM events WHERE run_id=? AND sequence<=?
+            UNION ALL SELECT sequence,payload,digest,1 AS archived FROM archived_events WHERE run_id=? AND sequence<=? ORDER BY sequence');
+        $q->execute([self::id($id),$through??PHP_INT_MAX,$id,$through??PHP_INT_MAX]);$sequence=0;
+        try {
+            while($row=$q->fetch()) {
+                if ((int)$row['sequence']!==++$sequence) { throw new RuntimeException('Incomplete paper event history.'); }
+                $json=$row['archived']?Archive::unpack($row['payload'],$row['digest']):$row['payload'];
+                if (!$row['archived'] && !hash_equals($row['digest'],hash('sha256',$json))) { throw new RuntimeException('Damaged paper event.'); }
+                yield json_decode($json,true,512,JSON_THROW_ON_ERROR);
+            }
+            if ($through!==null && $sequence!==$through) { throw new RuntimeException('Incomplete paper event history.'); }
+        } finally { $q->closeCursor(); }
     }
     public function replay(string $source, string $target): array
     {
         $run=$this->run($source);$this->create($target,$run['config'],($run['state']['upgraded_from']??$run['state']['version'])===Engine::VERSION);
-        foreach($this->events($source) as $event) { $this->apply($target,$event); }
+        // A source worker may append meanwhile; replay exactly the state snapshot read above.
+        foreach($this->events($source,$run['state']['sequence']) as $event) { $this->apply($target,$event); }
         $actual=$this->run($target)['state'];
         return ['run'=>$target,'matched'=>$actual===$run['state'],'state_sha256'=>hash('sha256',json_encode($actual,JSON_THROW_ON_ERROR))];
     }

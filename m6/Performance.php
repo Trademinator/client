@@ -646,11 +646,10 @@ final class Performance
         if ($account['mode']==='paper') {
             $db=self::database($dir.'/paper/paper.sqlite');
             if (!$db) { return; }
-            $q=$db->prepare('SELECT state,config FROM runs WHERE id=? AND simulation_uuid=?');
-            $q->execute([$account['id'],$account['simulation']]);
-            if (!($run=$q->fetch())) { return; }
-            $state=json_decode($run['state'],true,512,JSON_THROW_ON_ERROR);
-            $config=json_decode($run['config'],true,512,JSON_THROW_ON_ERROR)['markets'];
+            $run=\Trademinator\Client\M4\Archive::read($db,$account['id']);
+            if (!$run || $run['simulation_uuid']!==$account['simulation']) { return; }
+            $state=$run['state'];
+            $config=$run['config']['markets'];
             $books=$state['books']??[];
             foreach ($state['lots'] as $lot) {
                 if (D::cmp($lot['remaining'],'0')<=0) { continue; }
