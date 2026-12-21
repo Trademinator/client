@@ -269,7 +269,7 @@ final class Application
                 });
                 try { return $daemon->run((int)$seconds); } finally { $live?->close(); $paper?->close(); $exchange?->close(); }
             }
-            if (!in_array($command,['init','check','backup','checkpoint-compact','cycle-compact','managed-compact','queue-compact','hard-t0','hard-t1-propose','hard-restore','recover'],true)) {
+            if (!in_array($command,['init','check','backup','review-compact','checkpoint-compact','cycle-compact','managed-compact','queue-compact','hard-t0','hard-t1-propose','hard-restore','recover'],true)) {
                 throw new RuntimeException('Unknown command. See help.');
             }
             $paths = new Paths($config);
@@ -302,6 +302,7 @@ final class Application
                 $result = match($command) {
                     'init' => ['status'=>'initialized','data_dir'=>$config->dataDir,'milestone'=>'M2','live_order_execution'=>false],
                     'check' => ['status'=>'checked','integrity'=>$db->integrityCheck()],
+                    'review-compact' => ['account'=>$account ?: null,'archived'=>(new \Trademinator\Client\M3\ReviewArchive($db))->compact($account ?: null)],
                     'checkpoint-compact' => ['account'=>$account,'archived'=>(new CheckpointArchive($db))->compact($account)],
                     'backup' => (new Backup($db,$config->dataDir))->create('manual'),
                     'hard-t0' => $hard->createT0($account, ($options['approve'] ?? '') === 'yes'),
@@ -379,6 +380,7 @@ Trademinator Client M6 — local Web UI and activity
   php bin/client.php status|stop|reload [--config=PATH] [--data-dir=PATH]
   php bin/client.php subscriptions|markets|accounts|server-refresh [--config=PATH]
   php bin/client.php subscriptions|markets --offset=0 --limit=50 [--config=PATH]
+  php bin/client.php review-compact [--account=UUID] [--config=PATH]
   php bin/client.php checkpoint-compact --account=UUID [--config=PATH]
   php bin/client.php cycle-compact [--config=PATH]
   php bin/client.php queue-compact [--config=PATH]

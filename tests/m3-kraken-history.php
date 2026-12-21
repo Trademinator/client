@@ -348,6 +348,14 @@ check($forkRecon->apply($forkAccount,$forkBatch,$forkPolicy)['reconciled']
     && $priorReviews->pending($forkAccount)['count']===0
     && count($forkAccounting->rows("SELECT id FROM movement_reviews WHERE status='superseded'"))===2,
     'verified fork credits reconcile and supersede only the exact earlier automated rejections');
+$forkSnapshot=$forkLedger->accountSnapshot($forkAccount,true);
+check((new \Trademinator\Client\M3\ReviewArchive($forkDb))->compact($forkAccount)['movement_reviews']===2,
+    'verified superseded fork reviews can leave the active working set');
+$forkRecon->validateInventory($forkAccount,$forkBatch,$forkPolicy);
+check($forkRecon->apply($forkAccount,$forkBatch,$forkPolicy)['reconciled']
+    && $priorReviews->pending($forkAccount)['count']===0
+    && $forkLedger->accountSnapshot($forkAccount,true)['movement_reviews']===$forkSnapshot['movement_reviews'],
+    'replayed native fork evidence checks archived reviews without reopening or losing them');
 $marketsByBase=array_column($forkAccounting->rows('SELECT * FROM markets'),null,'base_currency');
 $bchLot=$forkLedger->marketLots($marketsByBase['BCH']['id'],false)[0];
 $bsvLot=$forkLedger->marketLots($marketsByBase['BSV']['id'],false)[0];

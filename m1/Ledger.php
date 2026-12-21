@@ -682,8 +682,8 @@ final class Ledger
                 : $this->rows('SELECT * FROM ' . $table . ' WHERE account_id=? ORDER BY id', [$accountId]); }
             // Review annotations are optional archive material, never financial evidence.
             if ($includeTransferLabels) {
-                $snapshot['transfer_labels'] = $this->rows('SELECT * FROM transfer_labels WHERE account_id=? ORDER BY id', [$accountId]);
-                $snapshot['movement_reviews'] = $this->rows('SELECT * FROM movement_reviews WHERE account_id=? ORDER BY id', [$accountId]);
+                $snapshot['transfer_labels'] = \Trademinator\Client\M3\ReviewArchive::history($this->database->pdo(),'transfer_labels',$accountId);
+                $snapshot['movement_reviews'] = \Trademinator\Client\M3\ReviewArchive::history($this->database->pdo(),'movement_reviews',$accountId);
             }
             return $snapshot;
         });
@@ -739,7 +739,7 @@ final class Ledger
             }
             $labels[$identity] = $row;
         }
-        foreach ($this->rows('SELECT * FROM transfer_labels WHERE account_id=? ORDER BY id', [$accountId]) as $current) {
+        foreach (\Trademinator\Client\M3\ReviewArchive::history($this->database->pdo(),'transfer_labels',$accountId) as $current) {
             $identity = $current['exchange_operation_id'];
             $previous = $labels[$identity] ?? null;
             if ($previous !== null) {
@@ -788,7 +788,7 @@ final class Ledger
             self::decimal($row['amount'] ?? null, true);
             $reviews[$identity] = $row;
         }
-        foreach ($this->rows('SELECT * FROM movement_reviews WHERE account_id=? ORDER BY id', [$accountId]) as $current) {
+        foreach (\Trademinator\Client\M3\ReviewArchive::history($this->database->pdo(),'movement_reviews',$accountId) as $current) {
             $archived = $reviews[$current['id']] ?? null;
             if ($archived !== null && $current['source_kind'] === 'ledger_movement') {
                 foreach (['currency','amount','at','direction'] as $field) {

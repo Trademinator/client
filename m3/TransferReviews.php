@@ -52,9 +52,7 @@ final class TransferReviews
                 $at = Normalize::timestamp($op);
                 $fingerprint = hash('sha256', Numbers::json([$identity, $kind, $currency, $amount,
                     Normalize::fees($op), $at]));
-                $q = $this->db->pdo()->prepare('SELECT * FROM transfer_labels WHERE account_id=? AND exchange_operation_id=?');
-                $q->execute([$account, $identity]);
-                $previous = $q->fetch();
+                $previous = (new ReviewArchive($this->db))->transfer($account, $identity);
                 if ($previous !== false && $previous['financial_fingerprint'] !== $fingerprint) {
                     throw new RuntimeException('Conflicting transfer financial evidence.');
                 }
@@ -75,6 +73,7 @@ final class TransferReviews
                         && $previous['status'] === 'superseded' && $previous['reason'] === 'ndax_cad_deposit_ticket'))
                         && ($previous['status'] !== $label['status'] || $previous['reason'] !== $label['reason']
                             || $previous['evidence_json'] !== $evidence)) {
+                        (new ReviewArchive($this->db))->activate('transfer_labels',$previous);
                         $this->db->pdo()->prepare('UPDATE transfer_labels SET status=?,reason=?,evidence_json=?,updated_at=? WHERE id=?')
                             ->execute([$label['status'], $label['reason'], $evidence, gmdate('c'), $previous['id']]);
                     }
@@ -114,13 +113,19 @@ final class TransferReviews
     private function projection(string $account, string $status, int $limit): array
     {
         $limit = max(1, min(1000, $limit));
-        $q = $this->db->pdo()->prepare('SELECT COUNT(*) FROM transfer_labels WHERE account_id=? AND status=?');
-        $q->execute([$account, $status]);
-        $count = (int) $q->fetchColumn();
-        $q = $this->db->pdo()->prepare('SELECT * FROM transfer_labels WHERE account_id=? AND status=? ORDER BY occurred_at,id LIMIT '.$limit);
-        $q->execute([$account, $status]);
+        if ($status === 'confirmed') {
+            $history=(new ReviewArchive($this->db))->confirmedTransfers($account,$limit);
+            $count=$history['count'];$rows=$history['rows'];
+        } else {
+            // Unresolved reviews cannot enter the archive; readiness always reads live state.
+            $q = $this->db->pdo()->prepare('SELECT COUNT(*) FROM transfer_labels WHERE account_id=? AND status=?');
+            $q->execute([$account, $status]);
+            $count = (int) $q->fetchColumn();
+            $q = $this->db->pdo()->prepare('SELECT * FROM transfer_labels WHERE account_id=? AND status=? ORDER BY occurred_at,id LIMIT '.$limit);
+            $q->execute([$account, $status]);$rows=$q->fetchAll();
+        }
         $items = [];
-        foreach ($q->fetchAll() as $row) {
+        foreach ($rows as $row) {
             $safe = self::safeLabel(['label' => $row['label'], 'status' => $row['status'],
                 'reason' => $row['reason'], 'evidence' => Numbers::decode($row['evidence_json'])], $row['kind']);
             $items[] = ['ref' => $row['id'], 'kind' => $row['kind'], 'currency' => $row['currency'],

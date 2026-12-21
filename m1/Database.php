@@ -11,7 +11,7 @@ use Throwable;
 /** SQLite is the durable authority; all financial writers serialize with BEGIN IMMEDIATE. */
 final class Database
 {
-    public const SCHEMA_VERSION = 8;
+    public const SCHEMA_VERSION = 9;
 
     private PDO $connection;
     private int $depth = 0;
@@ -79,6 +79,7 @@ final class Database
         if ($version >= 6) { $expected[] = 'transfer_labels'; }
         if ($version >= 7) { $expected[] = 'movement_reviews'; sort($expected); }
         if ($version >= 8) { $expected[] = 'checkpoint_archive'; sort($expected); }
+        if ($version >= 9) { $expected[] = 'transfer_label_archive'; $expected[] = 'movement_review_archive'; sort($expected); }
         if (($version >= 1 && $tables !== $expected) || ($version === 0 && $tables !== ['schema_migrations'])) { throw new RuntimeException('Unrecognized or incomplete client database schema.'); }
         if ($version >= 2) {
             $columns = array_column($connection->query('PRAGMA table_info(markets)')->fetchAll(PDO::FETCH_ASSOC), 'name');
@@ -119,6 +120,15 @@ final class Database
             $columns = array_column($connection->query('PRAGMA table_info(checkpoint_archive)')->fetchAll(PDO::FETCH_ASSOC), 'name');
             if (array_diff(['id','account_id','market_id','activity_revision','payload','digest'], $columns) !== []) {
                 throw new RuntimeException('Incomplete checkpoint archive schema.');
+            }
+        }
+        if ($version >= 9) {
+            foreach (['transfer_label_archive'=>['exchange_operation_id','occurred_at'],
+                'movement_review_archive'=>['source_kind','source_ref','currency','at']] as $table=>$identity) {
+                $columns=array_column($connection->query('PRAGMA table_info('.$table.')')->fetchAll(PDO::FETCH_ASSOC),'name');
+                if (array_diff(['id','account_id','status','payload','digest',...$identity],$columns)!==[]) {
+                    throw new RuntimeException('Incomplete review archive schema.');
+                }
             }
         }
         return $version;
@@ -363,6 +373,31 @@ CREATE TABLE checkpoint_archive (
 CREATE INDEX checkpoint_archive_account ON checkpoint_archive(account_id,id);
 SQL);
                 $this->connection->prepare('INSERT INTO schema_migrations(version,applied_at) VALUES(8,?)')->execute([gmdate('c')]);
+            }
+            if ($version < 9) {
+                $this->connection->exec(<<<'SQL'
+CREATE TABLE transfer_label_archive (
+ id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES exchange_accounts(id) ON DELETE CASCADE,
+ exchange_operation_id TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('confirmed','explained','superseded')),
+ occurred_at TEXT NOT NULL, payload BLOB NOT NULL, digest TEXT NOT NULL,
+ UNIQUE(account_id,exchange_operation_id)
+);
+CREATE INDEX transfer_label_archive_history ON transfer_label_archive(account_id,status,occurred_at,id);
+CREATE INDEX transfer_label_archive_account ON transfer_label_archive(account_id,id);
+CREATE TABLE movement_review_archive (
+ id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES exchange_accounts(id) ON DELETE CASCADE,
+ source_kind TEXT NOT NULL CHECK(source_kind IN ('inventory_shortfall','ledger_movement')),
+ source_ref TEXT NOT NULL, currency TEXT NOT NULL, status TEXT NOT NULL CHECK(status='superseded'),
+ at TEXT NOT NULL, payload BLOB NOT NULL, digest TEXT NOT NULL,
+ UNIQUE(account_id,source_kind,source_ref,currency)
+);
+CREATE INDEX movement_review_archive_account ON movement_review_archive(account_id,id);
+SQL);
+                $this->connection->exec('CREATE INDEX transfer_labels_archivable ON transfer_labels(account_id,id) WHERE '
+                    .\Trademinator\Client\M3\ReviewArchive::TRANSFERS);
+                $this->connection->exec('CREATE INDEX movement_reviews_archivable ON movement_reviews(account_id,id) WHERE '
+                    .\Trademinator\Client\M3\ReviewArchive::MOVEMENTS);
+                $this->connection->prepare('INSERT INTO schema_migrations(version,applied_at) VALUES(9,?)')->execute([gmdate('c')]);
             }
             if (!$this->integrityCheck()['ok']) { throw new RuntimeException('M3 migration failed database integrity checks.'); }
         });

@@ -2,7 +2,7 @@
 declare(strict_types=1);
 
 // Run suites in separate processes: no fixture state or test helpers are shared.
-$allowed = ['ledger', 'ledger-cache', 'checkpoint-archive', 'schema8', 'hardpoints', 'backups', 'daemon', 'simulation'];
+$allowed = ['ledger', 'ledger-cache', 'checkpoint-archive', 'schema8', 'schema9', 'hardpoints', 'backups', 'daemon', 'simulation'];
 $selected = $allowed;
 foreach (array_slice($argv, 1) as $argument) {
     if ($argument === '--help' || $argument === '-h') {

@@ -313,6 +313,10 @@ final class HardPoints
                 $snapshot[$table] = CheckpointArchive::history($pdo, $account);
                 continue;
             }
+            if (in_array($table,['transfer_labels','movement_reviews'],true)) {
+                $snapshot[$table] = \Trademinator\Client\M3\ReviewArchive::history($pdo,$table,$account);
+                continue;
+            }
             $q = $pdo->prepare('SELECT * FROM ' . $table . ' WHERE account_id=? ORDER BY id');
             $q->execute([$account]);
             $snapshot[$table] = $q->fetchAll(PDO::FETCH_ASSOC);

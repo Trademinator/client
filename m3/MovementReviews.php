@@ -83,13 +83,10 @@ final class MovementReviews
     /** Retire only an earlier machine rejection for the same verified posting. */
     private function supersedeForkReviews(string $account,array $batch):void
     {
-        $find=$this->db->pdo()->prepare("SELECT * FROM movement_reviews WHERE account_id=?
-            AND source_kind='ledger_movement' AND source_ref=?");
         foreach ($batch['operations'] as $op) {
             if (($op['income']['kind']??null)!=='hard_fork') { continue; }
             KrakenMovements::validateFork($op,$batch);
-            $find->execute([$account,hash('sha256',$op['income']['ledger_id'])]);
-            foreach ($find->fetchAll() as $prior) {
+            foreach ((new ReviewArchive($this->db))->ledgerMovements($account,hash('sha256',$op['income']['ledger_id'])) as $prior) {
                 if ($prior['currency']!==$op['currency'] || $prior['direction']!=='in'
                     || $prior['movement_kind']!=='transfer' || $prior['amount']!==$op['amount']
                     || $prior['at']!==Numbers::iso($op['timestamp'])) {
@@ -143,9 +140,7 @@ final class MovementReviews
             'exchange_supports_user_transfers' => MovementClassifier::supportsUserTransfers($exchange),
         ]);
         $id = hash('sha256', Numbers::json([$account, $source['source_kind'], $source['source_ref'], $source['currency']]));
-        $q = $this->db->pdo()->prepare('SELECT * FROM movement_reviews WHERE id=?');
-        $q->execute([$id]);
-        $previous = $q->fetch();
+        $previous = (new ReviewArchive($this->db))->movement($account,$id);
         $values = ['amount' => $source['amount'], 'at' => $source['at'],
             'movement_kind' => $source['movement_kind'], 'direction' => $source['direction'],
             'decision' => $decision, 'label' => $decision === 'soft_label' ? 'user_deposit' : null,
@@ -169,6 +164,7 @@ final class MovementReviews
                 if ($previous[$key] !== $value) { $changed = true; break; }
             }
             if (!$changed) { return self::project($previous) + ['changed' => false]; }
+            (new ReviewArchive($this->db))->activate('movement_reviews',$previous);
             $now = gmdate('c');
             $this->db->pdo()->prepare('UPDATE movement_reviews SET amount=?,at=?,movement_kind=?,direction=?,decision=?,label=?,status=?,reason=?,evidence_json=?,updated_at=? WHERE id=?')
                 ->execute([...array_values($values), $now, $id]);

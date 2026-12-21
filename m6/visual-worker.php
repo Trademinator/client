@@ -23,6 +23,7 @@ try {
         if ($compact && Resources::allow($dir,'maintenance')) {
             Performance::compact($dir,(int)$args['time']);
             QueueArchive::maintain($dir);
+            \Trademinator\Client\M3\ReviewArchive::maintain($dir);
         }
         exit(0);
     }

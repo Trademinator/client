@@ -48,6 +48,8 @@ try {
     $pdo->exec(<<<'SQL'
 PRAGMA foreign_keys=OFF;
 BEGIN IMMEDIATE;
+DROP TABLE transfer_label_archive;
+DROP TABLE movement_review_archive;
 DROP TABLE checkpoint_archive;
 DROP TABLE movement_reviews;
 DROP TABLE transfer_labels;

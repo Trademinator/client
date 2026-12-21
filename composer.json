@@ -41,6 +41,7 @@
         ]
     },
     "scripts": {
+        "test:review-archive": ["@php tests/m3-review-archive.php", "@php tests/m1-schema9.php"],
         "test:queue-archive": "@php tests/m6-queue-archive.php",
         "test:managed-archive": "@php tests/m5-managed-archive.php",
         "test:cycle-archive": [
@@ -60,6 +61,7 @@
         ],
         "test:m61a": ["@php tests/m61a.php", "@php tests/m61a-storage.php"],
         "test": [
+            "@test:review-archive",
             "@test:queue-archive",
             "@test:managed-archive",
             "@test:cycle-archive",
@@ -145,6 +147,7 @@
         "doctor:m0": "@php bin/m0.php doctor",
         "test:m2": "@php tests/m2.php",
         "test:m3": [
+            "@test:review-archive",
             "@php tests/m3.php",
             "@php tests/m3-accounting-replay.php",
             "@php tests/m3-runtime.php",

@@ -62,6 +62,7 @@ try {
     unset($ledger, $db);
 
     $pdo = raw($root.'/client.sqlite');
+    $pdo->exec('DROP TABLE transfer_label_archive; DROP TABLE movement_review_archive; DROP INDEX transfer_labels_archivable; DROP INDEX movement_reviews_archivable');
     $pdo->exec('DROP TABLE checkpoint_archive');
     $pdo->exec('DROP TABLE movement_reviews');
     $pdo->exec('DELETE FROM schema_migrations WHERE version>=7');

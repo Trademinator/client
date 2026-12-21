@@ -16,7 +16,8 @@ function legacy(string $path,string $account):void {
     foreach ($rows as $row) {
         $pdo->prepare('INSERT INTO checkpoints('.implode(',',array_keys($row)).') VALUES('.implode(',',array_fill(0,count($row),'?')).')')->execute(array_values($row));
     }
-    $pdo->exec('DROP TABLE checkpoint_archive');$pdo->exec('DELETE FROM schema_migrations WHERE version=8');$pdo->commit();
+    $pdo->exec('DROP TABLE transfer_label_archive; DROP TABLE movement_review_archive; DROP INDEX transfer_labels_archivable; DROP INDEX movement_reviews_archivable');
+    $pdo->exec('DROP TABLE checkpoint_archive');$pdo->exec('DELETE FROM schema_migrations WHERE version>=8');$pdo->commit();
     $pdo->exec('PRAGMA wal_checkpoint(TRUNCATE)');
 }
 $root=sys_get_temp_dir().'/tm-schema8-'.bin2hex(random_bytes(6));Backup::ensureDirectory($root);
@@ -40,7 +41,7 @@ try {
     $pdo=null;Backup::ensureDirectory($root.'/fault');copy($root.'/client.sqlite',$root.'/fault/client.sqlite');
     $pdo=raw($root.'/fault/client.sqlite');$pdo->exec("CREATE TRIGGER fail_v8 BEFORE INSERT ON schema_migrations WHEN NEW.version=8 BEGIN SELECT RAISE(ABORT,'migration fault'); END");$pdo=null;
     $db=new Database($root.'/client.sqlite');$ledger=new Ledger($db);
-    check(Database::schemaVersion($db->pdo())===8 && $ledger->accountSnapshot($account)===$before,'schema-8 migration preserves financial history, checkpoints, annotations and revisions');
+    check(Database::schemaVersion($db->pdo())===Database::SCHEMA_VERSION && $ledger->accountSnapshot($account)===$before,'schema-8 migration preserves financial history, checkpoints, annotations and revisions');
     check((int)$db->pdo()->query('SELECT COUNT(*) FROM checkpoint_archive')->fetchColumn()===0,'migration is additive and leaves legacy backlog for bounded maintenance');
     check($db->pdo()->query('SELECT * FROM schema_migrations WHERE version<8 ORDER BY version')->fetchAll()===$migrations,'migration preserves previous migration timestamps');
     $backups=(new Backup($db,$root))->list('pre-migration');
@@ -56,7 +57,7 @@ try {
     check(!$restored->accountState($account)['reconciled'] && $recovered->integrityCheck()['ok'],'old hard-point restore requires fresh readiness checks and passes integrity checks');
     (new CheckpointArchive($db))->compact($account);
     $backup=(new Backup($db,$root))->create('manual');$pdo=raw($backup['path']);
-    check(CheckpointArchive::history($pdo,$account)===$before['checkpoints'] && Database::schemaVersion($pdo)===8,'whole-database backups include compacted payloads and full history');$pdo=null;
+    check(CheckpointArchive::history($pdo,$account)===$before['checkpoints'] && Database::schemaVersion($pdo)===Database::SCHEMA_VERSION,'whole-database backups include compacted payloads and full history');$pdo=null;
     unset($ledger,$db);gc_collect_cycles();$db=new Database($root.'/client.sqlite');
     check(count((new Backup($db,$root))->list('pre-migration'))===1 && (new Ledger($db))->checkpointHistory($account)===$before['checkpoints'],'restart neither repeats migration nor loses archived checkpoints');
 } finally {
