@@ -627,7 +627,18 @@ final class Ledger
             // be consumed by another pair. Keep those source rows reconstructible.
             $sourceKeys = array_fill_keys(array_column($this->marketLots($marketId, false), 'source_key'), true);
             foreach (['orders' => 'order_ids','operations' => 'operation_ids'] as $table => $ref) {
-                foreach ($this->rows('SELECT * FROM '.$table.' WHERE account_id=? ORDER BY id', [$account['id']]) as $row) {
+                $columns='id,metadata_json'.($table==='operations'?',lot_consumptions_json':'');
+                $select='SELECT '.$columns.' FROM '.$table;
+                $sql=$select." WHERE account_id=? AND json_extract(metadata_json,'$.m3.quote_inventory_market_id')=?"
+                    .' UNION '.$select." WHERE account_id=? AND json_type(metadata_json,'$.m3.inventory_debits') IS NOT NULL"
+                    ." AND EXISTS (SELECT 1 FROM json_each(metadata_json,'$.m3.inventory_debits') WHERE key=?)";
+                $parameters=[$account['id'],$marketId,$account['id'],$marketId];
+                if ($table==='operations' && $sourceKeys!==[]) {
+                    $sql.=' UNION '.$select." WHERE account_id=? AND lot_consumptions_json<>'{}' AND lot_consumptions_json<>'[]'"
+                        .' AND EXISTS (SELECT 1 FROM json_each(lot_consumptions_json) WHERE key IN (SELECT value FROM json_each(?)))';
+                    array_push($parameters,$account['id'],self::json(array_keys($sourceKeys)));
+                }
+                foreach ($this->rows($sql.' ORDER BY id',$parameters) as $row) {
                     $metadata = self::decode($row['metadata_json'])['m3'] ?? [];
                     if (($metadata['quote_inventory_market_id'] ?? null) === $marketId || !empty($metadata['inventory_debits'][$marketId])
                         || ($table === 'operations' && array_intersect_key(self::decode($row['lot_consumptions_json']), $sourceKeys) !== [])) {

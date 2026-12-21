@@ -11,7 +11,7 @@ use Throwable;
 /** SQLite is the durable authority; all financial writers serialize with BEGIN IMMEDIATE. */
 final class Database
 {
-    public const SCHEMA_VERSION = 10;
+    public const SCHEMA_VERSION = 11;
 
     private PDO $connection;
     private int $depth = 0;
@@ -50,7 +50,7 @@ final class Database
         $this->connection->exec('PRAGMA foreign_keys = ON');
         $this->connection->exec('PRAGMA busy_timeout = 5000');
         $this->connection->exec('PRAGMA journal_mode = WAL');
-        $this->connection->exec('PRAGMA synchronous = FULL');
+        SqliteMaintenance::configure($this->connection);
         $this->migrate();
         $this->transaction(fn()=>HistoryIndex::maintain($this->connection));
         $this->connection->exec("CREATE INDEX IF NOT EXISTS orders_uncertain_submission ON orders(account_id)
@@ -86,6 +86,11 @@ final class Database
         if ($version >= 8) { $expected[] = 'checkpoint_archive'; sort($expected); }
         if ($version >= 9) { $expected[] = 'transfer_label_archive'; $expected[] = 'movement_review_archive'; sort($expected); }
         if ($version >= 10) { array_push($expected,'order_history_index','order_history_fills','order_history_cursor');sort($expected); }
+        if ($version >= 11) {
+            $expected[] = 'checkpoint_nodes'; sort($expected);
+            $columns=array_column($connection->query('PRAGMA table_info(checkpoint_nodes)')->fetchAll(PDO::FETCH_ASSOC),'name');
+            if ($columns!==['account_id','digest','payload']) { throw new RuntimeException('Incomplete checkpoint tree schema.'); }
+        }
         if (($version >= 1 && $tables !== $expected) || ($version === 0 && $tables !== ['schema_migrations'])) { throw new RuntimeException('Unrecognized or incomplete client database schema.'); }
         if ($version >= 10) {
             foreach (['order_history_index'=>['order_id','account_id','created_ms','last_ms','side','market_id'],
@@ -416,6 +421,16 @@ SQL);
             if ($version < 10) {
                 HistoryIndex::install($this->connection);
                 $this->connection->prepare('INSERT INTO schema_migrations(version,applied_at) VALUES(10,?)')->execute([gmdate('c')]);
+            }
+            if ($version < 11) {
+                CheckpointTree::install($this->connection);
+                $this->connection->exec("CREATE INDEX checkpoint_archive_legacy ON checkpoint_archive(id) WHERE substr(payload,1,1)<>CAST('T' AS BLOB)");
+                foreach (['orders','operations'] as $table) {
+                    $this->connection->exec("CREATE INDEX ".$table."_checkpoint_quote ON ".$table."(account_id,json_extract(metadata_json,'$.m3.quote_inventory_market_id'));
+                        CREATE INDEX ".$table."_checkpoint_debits ON ".$table."(account_id) WHERE json_type(metadata_json,'$.m3.inventory_debits') IS NOT NULL");
+                }
+                $this->connection->exec("CREATE INDEX operations_checkpoint_lots ON operations(account_id) WHERE lot_consumptions_json<>'{}' AND lot_consumptions_json<>'[]'");
+                $this->connection->prepare('INSERT INTO schema_migrations(version,applied_at) VALUES(11,?)')->execute([gmdate('c')]);
             }
             if (!$this->integrityCheck()['ok']) { throw new RuntimeException('M3 migration failed database integrity checks.'); }
         });

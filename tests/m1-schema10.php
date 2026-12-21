@@ -15,7 +15,7 @@ try {
     $before=$l->accountSnapshot($id);unset($l,$db);
     $p=new PDO('sqlite:'.$root.'/client.sqlite',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
     $p->exec('DROP TRIGGER order_history_INSERT; DROP TRIGGER order_history_UPDATE; DROP TRIGGER order_history_DELETE;
-        DROP TABLE order_history_index; DROP TABLE order_history_fills; DROP TABLE order_history_cursor;DELETE FROM schema_migrations WHERE version=10');
+        DROP TABLE order_history_index; DROP TABLE order_history_fills; DROP TABLE order_history_cursor; DROP TABLE checkpoint_nodes; DROP INDEX IF EXISTS checkpoint_archive_legacy; DROP INDEX IF EXISTS orders_checkpoint_quote; DROP INDEX IF EXISTS orders_checkpoint_debits; DROP INDEX IF EXISTS operations_checkpoint_quote; DROP INDEX IF EXISTS operations_checkpoint_debits; DROP INDEX IF EXISTS operations_checkpoint_lots;DELETE FROM schema_migrations WHERE version>=10');
     check(Database::schemaVersion($p)===9,'migration starts from genuine schema nine');$p=null;
     mkdir($root.'/fault',0700);copy($root.'/client.sqlite',$root.'/fault/client.sqlite');
     $fault=new PDO('sqlite:'.$root.'/fault/client.sqlite');$fault->exec("CREATE TRIGGER fail_ten BEFORE INSERT ON schema_migrations WHEN NEW.version=10 BEGIN SELECT RAISE(ABORT,'fixture');END");$fault=null;
@@ -23,7 +23,7 @@ try {
     $fault=new PDO('sqlite:'.$root.'/fault/client.sqlite');
     check($failed && Database::schemaVersion($fault)===9,'failed migration rolls back reporting tables and version');$fault=null;
     $db=new Database($root.'/client.sqlite');$l=new Ledger($db);$p=$db->pdo();
-    check(Database::schemaVersion($p)===10 && $l->accountSnapshot($id)===$before,'schema ten preserves all financial evidence');
+    check(Database::schemaVersion($p)===Database::SCHEMA_VERSION && $l->accountSnapshot($id)===$before,'schema ten preserves all financial evidence');
     check((int)$p->query('SELECT COUNT(*) FROM order_history_index')->fetchColumn()===64 && !HistoryIndex::ready($p),'startup backfills at most 64 historical orders');
     check((int)$p->query('SELECT COUNT(*) FROM order_history_fills')->fetchColumn()===128,'text trade keys retain every distinct fill');
     $old=$p->query('SELECT after_row FROM order_history_cursor')->fetchColumn();

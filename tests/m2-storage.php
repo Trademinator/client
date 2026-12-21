@@ -63,7 +63,7 @@ SQL);
     $pdo->exec('ALTER TABLE markets DROP COLUMN state');
     $pdo->exec('ALTER TABLE markets DROP COLUMN subscription_id');
     $pdo->exec('ALTER TABLE markets DROP COLUMN checks_per_candle');
-    $pdo->exec('DROP TRIGGER IF EXISTS order_history_INSERT; DROP TRIGGER IF EXISTS order_history_UPDATE; DROP TRIGGER IF EXISTS order_history_DELETE; DROP TABLE order_history_fills; DROP TABLE order_history_index; DROP TABLE order_history_cursor; DELETE FROM schema_migrations WHERE version>=2');
+    $pdo->exec('DROP TRIGGER IF EXISTS order_history_INSERT; DROP TRIGGER IF EXISTS order_history_UPDATE; DROP TRIGGER IF EXISTS order_history_DELETE; DROP TABLE order_history_fills; DROP TABLE order_history_index; DROP TABLE order_history_cursor; DROP TABLE checkpoint_nodes; DROP INDEX IF EXISTS checkpoint_archive_legacy; DROP INDEX IF EXISTS orders_checkpoint_quote; DROP INDEX IF EXISTS orders_checkpoint_debits; DROP INDEX IF EXISTS operations_checkpoint_quote; DROP INDEX IF EXISTS operations_checkpoint_debits; DROP INDEX IF EXISTS operations_checkpoint_lots; DELETE FROM schema_migrations WHERE version>=2');
 };
 
 $root = sys_get_temp_dir() . '/trademinator-m2-storage-' . bin2hex(random_bytes(8));

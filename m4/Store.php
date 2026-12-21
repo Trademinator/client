@@ -65,7 +65,7 @@ final class Store
         }
         Archive::install($this->db);
         // The run state and event cursor are committed together. Bound the WAL independently.
-        $this->db->exec('PRAGMA wal_autocheckpoint=500');
+        \Trademinator\Client\M1\SqliteMaintenance::configure($this->db,500);
     }
 
     public function __destruct()

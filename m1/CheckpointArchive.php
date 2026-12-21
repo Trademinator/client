@@ -38,11 +38,32 @@ final class CheckpointArchive
             $save=$pdo->prepare('INSERT INTO checkpoint_archive(id,account_id,market_id,activity_revision,payload,digest) VALUES(?,?,?,?,?,?)');
             $delete=$pdo->prepare('DELETE FROM checkpoints WHERE id=? AND account_id=?');
             foreach ($rows as [$row,$json]) {
-                $packed=function_exists('gzdeflate')?gzdeflate($json,6):false;
-                $payload=$packed!==false && strlen($packed)<strlen($json)?'Z'.$packed:'J'.$json;
+                $payload=function_exists('gzdeflate')?CheckpointTree::save($pdo,$json,$row['account_id']):'J'.$json;
                 foreach ([$row['id'],$account,$row['market_id'],$row['activity_revision']] as $i=>$value) { $save->bindValue($i+1,$value); }
                 $save->bindValue(5,$payload,PDO::PARAM_LOB);$save->bindValue(6,hash('sha256',$json));$save->execute();
                 $delete->execute([$row['id'],$account]);
+            }
+            return count($rows);
+        });
+    }
+
+    public function repack(int $limit=32):int
+    {
+        if (!function_exists('gzdeflate')) { return 0; }
+        return $this->db->transaction(function()use($limit):int {
+            $db=$this->db->pdo();$limit=max(1,min(32,$limit));
+            $q=$db->query("SELECT id,account_id,payload,digest FROM checkpoint_archive WHERE substr(payload,1,1)<>CAST('T' AS BLOB) ORDER BY id LIMIT ".$limit);
+            $rows=[];$bytes=0;
+            while ($row=$q->fetch(PDO::FETCH_ASSOC)) {
+                $json=$row['payload'][0]==='J'?substr($row['payload'],1):@gzinflate(substr($row['payload'],1));
+                if (!is_string($json) || !hash_equals($row['digest'],hash('sha256',$json))) { throw new RuntimeException('Damaged legacy checkpoint.'); }
+                if ($rows && $bytes+strlen($json)>self::BYTES) { break; }
+                $rows[]=[$row['id'],$json,$row['account_id']];$bytes+=strlen($json);
+                if ($bytes>=self::BYTES) { break; }
+            }
+            $q->closeCursor();$update=$db->prepare('UPDATE checkpoint_archive SET payload=? WHERE id=?');
+            foreach ($rows as [$id,$json,$account]) {
+                $update->bindValue(1,CheckpointTree::save($db,$json,$account),PDO::PARAM_LOB);$update->bindValue(2,$id);$update->execute();
             }
             return count($rows);
         });
@@ -65,6 +86,7 @@ final class CheckpointArchive
                 if ($row['archive_payload']!==null) {
                     $payload=$row['archive_payload'];
                     $json=match($payload[0]??'') {
+                        'T'=>CheckpointTree::read($pdo,$payload,$account),
                         'J'=>substr($payload,1),
                         'Z'=>function_exists('gzinflate')?@gzinflate(substr($payload,1)):false,
                         default=>false,

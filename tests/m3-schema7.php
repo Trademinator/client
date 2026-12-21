@@ -62,7 +62,7 @@ try {
     unset($ledger, $db);
 
     $pdo = raw($root.'/client.sqlite');
-    $pdo->exec('DROP TRIGGER IF EXISTS order_history_INSERT; DROP TRIGGER IF EXISTS order_history_UPDATE; DROP TRIGGER IF EXISTS order_history_DELETE; DROP TABLE order_history_fills; DROP TABLE order_history_index; DROP TABLE order_history_cursor; DROP TABLE transfer_label_archive; DROP TABLE movement_review_archive; DROP INDEX transfer_labels_archivable; DROP INDEX movement_reviews_archivable');
+    $pdo->exec('DROP TRIGGER IF EXISTS order_history_INSERT; DROP TRIGGER IF EXISTS order_history_UPDATE; DROP TRIGGER IF EXISTS order_history_DELETE; DROP TABLE order_history_fills; DROP TABLE order_history_index; DROP TABLE order_history_cursor; DROP TABLE checkpoint_nodes; DROP INDEX IF EXISTS checkpoint_archive_legacy; DROP INDEX IF EXISTS orders_checkpoint_quote; DROP INDEX IF EXISTS orders_checkpoint_debits; DROP INDEX IF EXISTS operations_checkpoint_quote; DROP INDEX IF EXISTS operations_checkpoint_debits; DROP INDEX IF EXISTS operations_checkpoint_lots; DROP TABLE transfer_label_archive; DROP TABLE movement_review_archive; DROP INDEX transfer_labels_archivable; DROP INDEX movement_reviews_archivable');
     $pdo->exec('DROP TABLE checkpoint_archive');
     $pdo->exec('DROP TABLE movement_reviews');
     $pdo->exec('DELETE FROM schema_migrations WHERE version>=7');

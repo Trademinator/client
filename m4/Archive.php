@@ -28,7 +28,7 @@ final class Archive
 
     private static function pack(string $json):string
     {
-        $compressed=function_exists('gzdeflate')?gzdeflate($json,6):false;
+        $compressed=strlen($json)<=1048576 && function_exists('gzdeflate')?gzdeflate($json,6):false;
         return $compressed!==false && strlen($compressed)<strlen($json)?'Z'.$compressed:'J'.$json;
     }
 
@@ -43,6 +43,28 @@ final class Archive
             throw new RuntimeException('Paper archive is missing, damaged, or requires PHP zlib.');
         }
         return $json;
+    }
+
+    /** On-demand diagnostics only: never run whole-history counts in the event loop. */
+    public static function statistics(PDO $db,string $id):array
+    {
+        $own=!$db->inTransaction();if ($own) { $db->beginTransaction(); }
+        try {
+            $q=$db->prepare('SELECT length(CAST(state AS BLOB)) FROM runs WHERE id=?');$q->execute([$id]);$bytes=$q->fetchColumn();$q->closeCursor();
+            if ($bytes===false) { throw new RuntimeException('Unknown paper run.'); }
+            $state=self::read($db,$id,false)['state'];
+            $counts=[];$oversized=[];
+            foreach (self::KINDS as $kind) {
+                $counts[$kind]=count($state[$kind]);$oversized[$kind]=0;
+                foreach ($state[$kind] as $item) { if (strlen(json_encode($item,JSON_THROW_ON_ERROR))>1048576) { ++$oversized[$kind]; } }
+            }
+            $q=$db->prepare('SELECT COUNT(*) AS active_events, SUM(CASE WHEN sequence<=? THEN 1 ELSE 0 END) AS eligible_events, SUM(CASE WHEN length(CAST(payload AS BLOB))>1048576 THEN 1 ELSE 0 END) AS oversized_events FROM events WHERE run_id=?');
+            $q->execute([$state['sequence']-self::LIVE_EVENTS,$id]);$events=$q->fetch(PDO::FETCH_ASSOC);$q->closeCursor();
+            return ['active_state_bytes'=>(int)$bytes,'active_records'=>$counts,'oversized_records'=>$oversized,
+                'open_orders'=>count(array_filter($state['orders'],Engine::open(...))),
+                'nonempty_lots'=>count(array_filter($state['lots'],static fn($lot)=>Decimal::cmp($lot['remaining'],'0')!==0)),
+                'events'=>$events,'last_compaction_sequence'=>$state['_history']['last_sequence']??null];
+        } finally { if ($own) { $db->commit(); } }
     }
 
     /** Count includes archived records, so compaction never reuses an order/fill/lot identity. */
@@ -128,7 +150,13 @@ final class Archive
             if (isset($pin[$key])) { foreach ($order['allocations']??[] as $i=>$amount) { $lots[$i]=true; } }
         }
         $save=$db->prepare('INSERT INTO archived_state VALUES(?,?,?,?,?,?)');
-        foreach (self::KINDS as $kind) {
+        $totalBytes=0;
+        // Rotate the first claimant, including an events-only turn, so a busy kind
+        // cannot indefinitely starve oversized records in another kind.
+        $turn=($state['_history']['compact_turn']??0)%6;
+        $state['_history']['compact_turn']=($turn+1)%6;
+        $kinds=$turn===5?[]:array_merge(array_slice(self::KINDS,$turn),array_slice(self::KINDS,0,$turn));
+        foreach ($kinds as $kind) {
             $keep=[];
             if (in_array($kind,['fills','decisions','gaps'],true)) {
                 foreach (array_slice(array_keys($state[$kind]),-self::TAIL) as $key) { $keep[$key]=true; }
@@ -142,8 +170,8 @@ final class Archive
                 if (isset($keep[$key]) || ($kind==='orders' && isset($pin[$key]))
                     || ($kind==='lots' && (isset($lots[$key]) || Decimal::cmp($item['remaining'],'0')!==0))) { continue; }
                 $json=json_encode($item,JSON_THROW_ON_ERROR);
-                if (strlen($json)>1048576) { continue; }
-                if ($moved>=self::BATCH || $bytes+strlen($json)>4194304) { break; }
+                if ($moved>=self::BATCH || ($totalBytes>0 && $totalBytes+strlen($json)>4194304)) { break; }
+                $totalBytes+=strlen($json);
                 if ($kind==='orders' && !preg_match('/^order-[1-9][0-9]*$/D',(string)$key)) { throw new RuntimeException('Unknown paper order identity.'); }
                 $position=$kind==='orders'?$state['_history']['order_positions'][$key]:(int)$key;
                 $save->execute([$id,$kind,$position,(string)$key,hash('sha256',$json),self::pack($json)]);
@@ -152,10 +180,12 @@ final class Archive
                 if ($kind==='orders') { self::orderRemoved($state,$key); }
             }
         }
-        $read=$db->prepare('SELECT * FROM events WHERE run_id=? AND sequence<=? AND length(payload)<=1048576 ORDER BY sequence LIMIT '.self::BATCH);
+        $read=$db->prepare('SELECT * FROM events WHERE run_id=? AND sequence<=? ORDER BY sequence LIMIT '.self::BATCH);
         $read->execute([$id,$state['sequence']-self::LIVE_EVENTS]);$rows=[];$bytes=0;
         while ($row=$read->fetch(PDO::FETCH_ASSOC)) {
-            $bytes+=strlen($row['payload']);if ($bytes>4194304) { break; }$rows[]=$row;
+            $size=strlen($row['payload']);if ($totalBytes>0 && $totalBytes+$size>4194304) { break; }
+            $totalBytes+=$size;$rows[]=$row;
+            if ($totalBytes>=4194304) { break; }
         }
         $read->closeCursor();
         $save=$db->prepare('INSERT INTO archived_events VALUES(?,?,?,?,?)');

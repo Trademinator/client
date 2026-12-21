@@ -40,6 +40,7 @@ final class Performance
                 PRIMARY KEY(scope,ms)) WITHOUT ROWID;
                 CREATE INDEX IF NOT EXISTS valuation_rollup ON valuations(event,ms);
                 CREATE TABLE IF NOT EXISTS current(scope TEXT PRIMARY KEY,ms INTEGER,digest TEXT,payload TEXT) WITHOUT ROWID');
+            \Trademinator\Client\M1\SqliteMaintenance::configure($db);
             ValuationArchive::install($db);
         }
         return $db;

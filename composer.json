@@ -41,6 +41,18 @@
         ]
     },
     "scripts": {
+        "test:storage-maintenance": [
+            "@php tests/storage-maintenance.php",
+            "@test:performance-iteration",
+            "@php tests/m4-store.php",
+            "@php tests/m4-store-contention.php",
+            "@php tests/m1-simulation.php",
+            "@php tests/m3-schema4.php",
+            "@php tests/m3-schema5.php",
+            "@php tests/m3-schema7.php",
+            "@php tests/m3-transfer-labels.php",
+            "@php tests/m5-managed-archive.php"
+        ],
         "test:performance-iteration": [
             "@php tests/performance-iteration.php",
             "@php tests/m1-schema10.php",
@@ -96,6 +108,7 @@
         ],
         "test:m61a": ["@php tests/m61a.php", "@php tests/m61a-storage.php"],
         "test": [
+            "@php tests/storage-maintenance.php",
             "@php tests/performance-iteration.php",
             "@test:valuation-archive",
             "@test:review-archive",

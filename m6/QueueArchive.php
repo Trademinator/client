@@ -31,7 +31,7 @@ final class QueueArchive
         $db=new PDO('sqlite:'.$path,null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC,
             PDO::SQLITE_ATTR_OPEN_FLAGS=>$write?(PDO::SQLITE_OPEN_READWRITE|PDO::SQLITE_OPEN_CREATE):PDO::SQLITE_OPEN_READONLY]);
         $db->exec('PRAGMA busy_timeout=0; PRAGMA trusted_schema=OFF');
-        if ($write) { chmod($path,0600);$db->exec('PRAGMA journal_mode=WAL'); }
+        if ($write) { chmod($path,0600);$db->exec('PRAGMA journal_mode=WAL'); \Trademinator\Client\M1\SqliteMaintenance::configure($db); }
         return $db;
     }
     public static function install(PDO $db,string $kind):void

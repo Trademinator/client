@@ -22,6 +22,7 @@ final class Journal
         $this->db=new PDO('sqlite:'.$path,null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC]);
         chmod($path,0600);
         $this->db->exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL');
+        \Trademinator\Client\M1\SqliteMaintenance::configure($this->db);
         // M5.1 was never connected to real trading. Do not silently discard any experimental rows.
         if ($this->db->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='live_orders'")->fetchColumn()
             && (int)$this->db->query('SELECT COUNT(*) FROM live_orders')->fetchColumn()>0) {
