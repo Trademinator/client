@@ -40,9 +40,14 @@ try {
             'orders.scopes'=>['runs'=>OrderHistory::runs($dir)],
             'orders.estimate'=>\Trademinator\Client\M6\ChartProfit::estimate($db,$dir,$args),
             'orders.history'=>OrderHistory::page($db,$dir,$args,$owner),
+            'sales.read'=>OrderHistory::recentSales($db,$dir,$args,$owner),
             'performance.read'=>Performance::report($db,$dir,$args,$owner),
             default=>throw new RuntimeException('invalid_arguments')
         };
+    }
+    if ($command==='sales.read' && !empty($data['sales'])) {
+        require_once __DIR__.'/SaleDisplay.php';
+        $data=\Trademinator\Client\M6\SaleDisplay::enrich($data,$dir,$args['symbol']);
     }
     $encoded=json_encode(['data'=>$data],JSON_THROW_ON_ERROR|JSON_UNESCAPED_SLASHES|JSON_UNESCAPED_UNICODE);
     if (strlen($encoded)>500000) { throw new RuntimeException('visual_unavailable'); }

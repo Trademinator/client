@@ -16,7 +16,7 @@ final class VisualJobs
     private const LEASE = 10;
     private const TIMEOUT = 45;
     private const KIND = [
-        'chart.read'=>'chart','orders.scopes'=>'history','orders.estimate'=>'history','orders.history'=>'history',
+        'chart.read'=>'chart','orders.scopes'=>'history','orders.estimate'=>'history','orders.history'=>'history','sales.read'=>'history',
         'performance.read'=>'report','valuations.record'=>'valuation',
     ];
     private static array $waiting=[], $active=[], $done=[];

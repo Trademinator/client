@@ -201,11 +201,12 @@ final class Foundation
                 return ($this->commercialCommand)($command,[]);
             case 'chart.read':
             case 'orders.estimate':
+            case 'sales.read':
             case 'orders.history':
             case 'performance.read':
                 if (!$this->commercialCommand || !in_array($args['mode']??null,['paper','live'],true)
                     || ($command!=='performance.read' && empty($args['account']))
-                    || (in_array($command,['chart.read','orders.estimate'],true) && empty($args['symbol']))
+                    || (in_array($command,['chart.read','orders.estimate','sales.read'],true) && empty($args['symbol']))
                     || ($command==='orders.estimate' && !isset($args['quantity']))) { throw new RuntimeException('invalid_arguments'); }
                 return ($this->commercialCommand)($command,$args);
             case 'operations.snapshot':

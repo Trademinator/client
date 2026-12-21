@@ -118,6 +118,37 @@ try {
     historyCheck(OrderHistory::page($db,$dir,['simulation'=>'new-id']+$args,true)['orders']===[],'Simulation identity checked');
     historyCheck(OrderHistory::queue(['side'=>'buy','price'=>'50','remaining'=>'1'],$state['books']['ETH/USD'])['type']==='unavailable',
         'Truncated depth cannot establish queue position');
+    $matchArgs=['symbol'=>'ETH/USD']+$args;
+    $matches=OrderHistory::recentSales($db,$dir,$matchArgs,false)['sales'];
+    historyCheck(count($matches)===1 && $matches[0]['id']==='order-19'
+        && bccomp($matches[0]['cost'],'110',24)===0 && bccomp($matches[0]['profit'],'6',24)===0,
+        'Dedicated sales read preserves recorded costs and profits');
+    historyCheck($matches[0]['matches'][0]['price']==='117',
+        'Matched-sales price is the SELL execution price, not acquisition price');
+    historyCheck(OrderHistory::recentSales($db,$dir,['simulation'=>'different']+$matchArgs,false)['sales']===[]
+        && OrderHistory::recentSales($db,$dir,['account'=>'missing']+$matchArgs,false)['sales']===[]
+        && OrderHistory::recentSales($db,$dir,['symbol'=>'BTC/USD']+$matchArgs,false)['sales']===[],
+        'Dedicated sales read isolates simulation, account and market');
+    $state['fills'][0]['allocations']=[];
+    for ($i=0;$i<100;$i++) $state['fills'][0]['allocations'][]=[
+        'lot_id'=>'lot-'.str_pad((string)$i,40,'0',STR_PAD_LEFT),'quantity'=>'0.01','cost'=>'1'];
+    $stored=json_encode($state);
+    $paper->prepare('UPDATE runs SET state=? WHERE id=?')->execute([$stored,'run']);
+    $matches=OrderHistory::recentSales($db,$dir,$matchArgs,false);
+    historyCheck(strlen(json_encode($matches))>16000 && count($matches['sales'][0]['matches'])===100,
+        'Sales exceeding the dashboard per-market budget remain available separately');
+    historyCheck($paper->query("SELECT state FROM runs WHERE id='run'")->fetchColumn()===$stored,
+        'Dedicated sales read leaves stored paper history unchanged');
+    for ($i=0;$i<6;$i++) {
+        $id='later-'.$i;
+        $state['orders'][$id]=array_replace($state['orders']['order-19'],['id'=>$id,'created_at_ms'=>30000+$i]);
+        $state['fills'][]=array_replace($state['fills'][0],['order_id'=>$id,'time_ms'=>40000+$i]);
+    }
+    $paper->prepare('UPDATE runs SET state=? WHERE id=?')->execute([json_encode($state),'run']);
+    $matches=OrderHistory::recentSales($db,$dir,$matchArgs,false)['sales'];
+    historyCheck(count($matches)===5 && array_column($matches,'id')===['later-1','later-2','later-3','later-4','later-5'],
+        'Dedicated sales read returns the five most recently executed matched sales');
+
 } finally {
     unset($ledger,$db,$database,$paper);
     $tree=new RecursiveDirectoryIterator($dir,FilesystemIterator::SKIP_DOTS);

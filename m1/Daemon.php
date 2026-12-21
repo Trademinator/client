@@ -183,7 +183,7 @@ final class Daemon
 
     private function dispatch(string $command, array $arguments,bool $web=false): array
     {
-        if (in_array($command,['reviews.account','reviews.action','chart.read','orders.scopes','orders.estimate','orders.history','performance.read','operations.snapshot'],true)) {
+        if (in_array($command,['reviews.account','reviews.action','chart.read','orders.scopes','orders.estimate','orders.history','sales.read','performance.read','operations.snapshot'],true)) {
             if (!$web || !$this->commandHandler || $this->stopping) { throw new RuntimeException('review_unavailable'); }
             // Never relay private review payloads or exception details to activity logs.
             return ($this->commandHandler)($command,$arguments);

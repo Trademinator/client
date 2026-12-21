@@ -12,7 +12,7 @@ page.on('pageerror', e => errors.push(e.message));
 try {
     await page.route('**/*', route => route.fulfill({contentType:'text/html', body:'<html><body><main id="operations"></main></body></html>'}));
     await page.goto('http://127.0.0.1/');
-    await page.addStyleTag({content:source('app.css')});
+    for (const file of ['bootstrap.min.css','app.css']) await page.addStyleTag({content:source(file)});
     await page.addScriptTag({content:source('sales.js')});
     await page.evaluate(strings => {
         const row=(lot,quantity,price,cost,profit,remaining)=>({lot_id:lot,quantity,price,cost,profit,remaining,percent:'5'});
@@ -35,6 +35,7 @@ try {
     assert.ok((await page.locator('.sm-node.buy').filter({hasText:'B3'}).textContent()).includes('1.2 ETH'));
     assert.equal(await page.locator('.sm-edge title').filter({hasText:'Buy #B3 → Sell #S2: 0.7 ETH'}).count(),1);
     await select('Sell','S2');
+    assert.equal(await page.locator('.sm-node.buy').count(),2,'Selected SELL hides unrelated BUY lots');
     assert.equal(await page.locator('.sm-details details').count(),1);
     assert.equal(await page.locator('.sm-details .op-stack').count(),3,'Individual partial-fill matches retained');
     assert.equal(await page.locator('.sm-edge:not(.sm-muted)').count(),2);
@@ -51,8 +52,8 @@ try {
     assert.equal(await page.locator('.sm-details details[open]').count(),1,'Collapse state survives refresh');
     await select('Sell','S3');
     assert.ok((await page.locator('.sm-node.sell[aria-pressed=true]').textContent()).includes('Order unfilled 0.2 ETH'));
-    assert.equal(await page.locator('.sm-edge').count(),5,'No predicted edge for unfilled order remainder');
-    for (const width of [390,320]) {
+    assert.equal(await page.locator('.sm-edge:not(.sm-muted)').count(),2,'Selected SELL connects to both matched BUYs only');
+    for (const width of [1000,390,320]) {
         await page.setViewportSize({width,height:900});
         // A 390px viewport can still fit 144px squares. Wait for the resized
         // nodes to fit their graph, rather than requiring them to shrink.
@@ -69,6 +70,11 @@ try {
         assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
         const sizes=await page.locator('.sm-node').evaluateAll(nodes=>nodes.map(n=>[n.offsetWidth,n.offsetHeight,getComputedStyle(n).borderRadius]));
         assert.ok(sizes.every(([w,h,r])=>w===h && !r.includes('%')));
+        assert.ok(await page.locator('.sm-node.sell').evaluateAll(nodes=>nodes.every(n=>{
+            const rows=[...n.children].map(c=>c.getBoundingClientRect());
+            return rows.every((r,i)=>r.height>0 && (!i || r.top>=rows[i-1].bottom-0.5))
+                && rows[0].top>=n.getBoundingClientRect().top;
+        })), 'SELL text rows never overlap or clip the heading');
     }
     await page.evaluate(()=>mount('live/other-account/ETH/USD'));
     assert.equal(await page.locator('.sm-node[aria-pressed=true]').count(),0,'Scope changes clear selection');
@@ -88,6 +94,36 @@ try {
     await page.getByRole('button',{name:'Next BUY lots',exact:true}).click();
     assert.equal(await page.locator('.sm-node.buy').count(),4);
     assert.equal(await page.locator('.sm-edge').count(),4);
+    await select('Sell','many');
+    assert.equal(await page.locator('.sm-node.buy').count(),12,'Selected SELL shows all linked BUYs without pagination');
+    assert.equal(await page.locator('.sm-edge:not(.sm-muted)').count(),12);
+    assert.equal(await page.locator('.sm-paging button').count(),0);
+    await page.evaluate(()=>mount());
+    assert.equal(await page.locator('.sm-node.buy').count(),12,'Selection survives refresh');
+    await select('Buy','lot-0');
+    assert.equal(await page.locator('.sm-node.buy[aria-pressed=true]').count(),1,'A selected BUY stays visible when returning to pages');
+    await select('Sell','many');
+    await page.getByRole('button',{name:'All recent matches',exact:true}).click();
+    assert.equal(await page.locator('.sm-node.buy').count(),8);
+    assert.equal(await page.locator('.sm-paging button').count(),2);
+    await page.evaluate(()=>{
+        fixture.sales=[{id:'precision',quantity:'1',profit:'0.50899518596396396396396',profit_display:'0.50899519',percent:'0.209',
+            matches:[{lot_id:'one',quantity:'1',cost:'1',profit:'0.50899518596396396396396',remaining:'0'}]}];
+        mount();
+    });
+    const profit=page.locator('.sm-node.sell');
+    assert.ok((await profit.textContent()).includes('0.50899519 USD'),'Exchange quote precision is not capped to two places');
+    assert.equal(await profit.locator('.sm-return').textContent(),'Profit +0.21%');
+    assert.ok((await profit.getAttribute('title')).includes('0.50899518596396396396396'));
+    await profit.click();
+    assert.ok((await page.locator('.sm-details').textContent()).includes('0.50899518596396396396396'));
+    await page.evaluate(()=>{fixture.sales[0].profit='-0.00000123456';fixture.sales[0].profit_display='-0.00000123';fixture.sales[0].percent='-2.345';mount();});
+    assert.equal(await profit.locator('.sm-return').textContent(),'Profit -2.35%');
+    assert.ok((await profit.textContent()).includes('-0.00000123 USD'));
+    await page.evaluate(()=>{delete fixture.sales[0].profit_display;mount();});
+    assert.ok((await profit.textContent()).includes('-0.00000123456 USD'),'No invented precision when exchange metadata is unavailable');
+    await page.evaluate(()=>{fixture.sales[0].percent=null;mount();});
+    assert.equal(await profit.locator('.sm-return').textContent(),'Profit —');
     await page.evaluate(()=>{fixture.sales=[];mount();});
     assert.equal(await page.locator('.sm-node').count(),0);
     await page.evaluate(()=>{SaleMatches.reset();document.querySelector('main').replaceChildren();});

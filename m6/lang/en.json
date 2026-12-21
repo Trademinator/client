@@ -1,4 +1,7 @@
 {
+    "ops.matches_loading": "Loading confirmed sales from order history…",
+    "ops.matches_unavailable": "Matched sales could not be loaded. Your history has not been reset. Retry or inspect Order history.",
+    "ops.match_return": "Profit",
     "ops.match_graph": "BUY / SELL relationships",
     "ops.match_all": "All recent matches",
     "ops.match_scope": "Confirmed matches from the recent sales shown here. BUY quantities cover this view only; inventory remaining is separate. Select a square to inspect its links and details.",

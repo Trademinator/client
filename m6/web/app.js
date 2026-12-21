@@ -724,6 +724,7 @@ const operations = (() => {
     const pages = [...document.querySelectorAll('#nav [data-page]')];
     let page, selected, snapshot, generation = 0, pendingRead = false, timer, wake, lastRead = 0;
     let offset = 0, failed = false, liveDetail = null, detailRead = 0;
+    let salesDetail = null, salesPending = null;
     const label = key => messages['ops.' + key] || String(key || '—').replaceAll('_', ' ');
     const stateName = key => messages['ops.state_' + key] || String(key || '—').replaceAll('_',' ');
     const num = value => value == null || value === '' ? '—' : String(value).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
@@ -1031,6 +1032,28 @@ const operations = (() => {
         }
         return out;
     }
+    function detailedSales(a,m,report) {
+        const key=marketKey(a,m), stamp=JSON.stringify([report.cost,report.profit]);
+        if (salesDetail?.key===key && salesDetail.stamp===stamp && Date.now()-salesDetail.at<30000) return salesDetail;
+        if (salesPending?.key===key && salesPending.stamp===stamp) return null;
+        const request={key,stamp,generation,owner};
+        salesPending=request;
+        const current=()=>active && selected===key && generation===request.generation && owner===request.owner;
+        rpc('sales.read',{mode:a.mode,account:a.id,symbol:m.symbol,
+            ...(a.mode==='paper' && a.simulation?{simulation:a.simulation}:{})},()=>current() && tab==='sales')
+            .then(data=>{
+                if (!current() || salesPending!==request) return;
+                if (!Array.isArray(data.sales)) throw new Error('invalid_sales');
+                salesDetail={key,stamp,at:Date.now(),sales:data.sales};
+            }).catch(()=>{
+                if (current() && salesPending===request) salesDetail={key,stamp,at:Date.now(),error:true};
+            }).finally(()=>{
+                if (salesPending!==request) return;
+                salesPending=null;
+                if (current() && tab==='sales') render();
+            });
+        return null;
+    }
     function details(a,m) {
         const cached = liveDetail?.key===selected ? liveDetail.data : null;
         const d = m.decision, review = cached?.decision || d, f = review.forecast || {};
@@ -1103,9 +1126,18 @@ const operations = (() => {
         if(tab==='history'){ Inspector.mount(body,a,m,owner);return; }
         if(tab==='performance'){ PerformanceView.market(body,a,m,owner);return; }
         if(tab==='trace'){body.append(group);return;}
-        const report = cached || m;
+        let report = cached || m;
         body.append(text('h2',label('sales')));
-        if (!report.sales?.length) body.append(text('p',label(m.sales_omitted?'omitted':'no_match'),'subtle'));
+        // The reporting worker also supplies exchange-precision display amounts.
+        if (report.sales?.length || report.sales_omitted || m.sales_omitted) {
+            const result=detailedSales(a,m,report);
+            if (!result || result.error) {
+                body.append(text('p',label(result?.error?'matches_unavailable':'matches_loading'),'subtle'));
+                if (result?.error) body.append(button(label('reload_view'),()=>{salesDetail=null;render();},'btn btn-sm btn-outline-secondary'));
+                if (!Array.isArray(report.sales)) return;
+            } else report={...report,sales:result.sales};
+        }
+        if (!report.sales?.length) body.append(text('p',label(!Array.isArray(report.sales) && m.sales_omitted?'omitted':'no_match'),'subtle'));
         else {
             body.append(text('p',label('total_profit')+' · '+num(report.profit)+' '+quote+' ('+pct(report.percent)+')','subtle'));
             SaleMatches.mount(body, report, m, marketKey(a,m), {label, num, pct});
@@ -1284,6 +1316,7 @@ const operations = (() => {
     }
     function hide() {
         SaleMatches.reset();
+        salesDetail=salesPending=null;
         generation++;
         clearInterval(timer);
         clearTimeout(wake);

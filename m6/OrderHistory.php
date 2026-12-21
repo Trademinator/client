@@ -91,6 +91,42 @@ final class OrderHistory
         return $runs;
     }
 
+    /** Load recent confirmed matches independently of the dashboard snapshot budget. */
+    public static function recentSales(PDO $db,string $dir,array $args,bool $owner):array
+    {
+        $symbol=$args['symbol']??'';
+        if (!is_string($symbol) || !preg_match('/^[A-Z0-9]{1,16}\/[A-Z0-9]{1,16}$/D',$symbol)) {
+            throw new RuntimeException('invalid_arguments');
+        }
+        $recent=[];$exchange=null;
+        $args['_details']=true;
+        foreach (self::stream($db,$dir,$args,$owner) as $order) {
+            if ($order['side']!=='sell' || !empty($order['archive'])) { continue; }
+            if (!empty($order['fills_incomplete'])) { throw new RuntimeException('history_unavailable'); }
+            $exchange=$order['exchange'];
+            $sale=['id'=>$order['id'],'quantity'=>'0','cost'=>'0','profit'=>'0','matches'=>[]];
+            $time=0;
+            foreach ($order['fills']??[] as $fill) {
+                if (empty($fill['matches']) || !isset($fill['profit'],$fill['cost'])) { continue; }
+                $time=max($time,$fill['time_ms']??0);
+                foreach (['quantity','cost','profit'] as $field) { $sale[$field]=D::add($sale[$field],$fill[$field]); }
+                foreach ($fill['matches'] as $match) {
+                    // History exposes acquisition price; this view labels the execution's sale price.
+                    $match['price']=$fill['price'];
+                    $sale['matches'][]=$match;
+                }
+            }
+            if (!$sale['matches']) { continue; }
+            $sale['percent']=D::cmp($sale['cost'],'0')>0?D::mul(D::div($sale['profit'],$sale['cost']),'100'):null;
+            $recent[]=compact('time','sale');
+            usort($recent,static fn($a,$b)=>[$a['time'],(string)$a['sale']['id']]<=>[$b['time'],(string)$b['sale']['id']]);
+            if (count($recent)>5) { array_shift($recent); }
+        }
+        $result=['sales'=>array_column($recent,'sale'),'exchange'=>$exchange];
+        if (strlen(json_encode($result,JSON_THROW_ON_ERROR))>400000) { throw new RuntimeException('history_unavailable'); }
+        return $result;
+    }
+
     public static function page(PDO $db,string $dir,array $args,bool $owner):array
     {
         $page=$args['page']??0;

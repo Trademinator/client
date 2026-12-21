@@ -80,9 +80,12 @@ window.SaleMatches = (() => {
         function select(value) {
             selection = value;
             expanded = null;
-            update();
+            const chosen = value ? JSON.parse(value) : null;
+            if (chosen?.[0] === 'buy') page = Math.floor(buyList.findIndex(b => b.id === chosen[1]) / pageSize);
+            build();
+            buttons.find(b => b.dataset.key === value)?.focus({preventScroll: true});
         }
-        function square(side, id, quantity, extra) {
+        function square(side, id, quantity, extra, sale = null, order = null) {
             const b = node('button', '', 'sm-node ' + side);
             b.type = 'button';
             b.dataset.key = key(side, id);
@@ -90,7 +93,14 @@ window.SaleMatches = (() => {
             const title = node('strong', label(side) + ' #' + id);
             title.title = title.textContent;
             b.append(title, node('span', label('match_quantity')), node('span', num(quantity) + ' ' + base), node('small', extra));
-            b.setAttribute('aria-label', title.textContent + ' · ' + label('match_quantity') + ' ' + num(quantity) + ' ' + base + ' · ' + extra);
+            if (sale) {
+                const percent = sale.percent == null || !Number.isFinite(Number(sale.percent)) ? '—'
+                    : (Number(sale.percent) > 0 ? '+' : '') + pct(sale.percent);
+                b.append(node('small', label('match_return') + ' ' + percent, 'sm-return'));
+                if (order) b.append(node('small', label('match_unfilled') + ' ' + num(order.remaining) + ' ' + base));
+                b.title = label('profit') + ' ' + num(sale.profit) + ' ' + quote + ' · ' + label('match_return') + ' ' + percent;
+            }
+            b.setAttribute('aria-label', [...b.children].map(child => child.textContent).join(' · '));
             b.onclick = () => select(b.dataset.key);
             graph.append(b);
             buttons.push(b);
@@ -98,15 +108,20 @@ window.SaleMatches = (() => {
         function build() {
             for (const b of buttons) b.remove();
             buttons = [];
-            for (const b of buyList.slice(page * pageSize, (page + 1) * pageSize)) {
+            const chosen = selection ? JSON.parse(selection) : null;
+            const sellSelected = chosen?.[0] === 'sell';
+            const linked = sellSelected ? new Set(links.filter(l => l.sell === chosen[1]).map(l => l.buy)) : null;
+            const visibleBuys = sellSelected ? buyList.filter(b => linked.has(b.id))
+                : buyList.slice(page * pageSize, (page + 1) * pageSize);
+            for (const b of visibleBuys) {
                 square('buy', b.id, sum(b.rows.map(r => r.quantity)), label('match_inventory') + ' ' + remaining(b) + ' ' + base);
             }
             for (const sale of sales) {
                 const order = (market.orders || []).find(o => String(o.id) === String(sale.id) && o.side === 'sell');
-                square('sell', sale.id, sale.quantity, order ? label('match_unfilled') + ' ' + num(order.remaining) + ' ' + base : label('profit') + ' ' + num(sale.profit) + ' ' + quote);
+                square('sell', sale.id, sale.quantity, label('profit') + ' ' + num(sale.profit_display ?? sale.profit) + ' ' + quote, sale, order);
             }
             paging.replaceChildren();
-            if (buyList.length > pageSize) {
+            if (!sellSelected && buyList.length > pageSize) {
                 const prev = node('button', '←', 'btn btn-sm btn-outline-secondary');
                 const next = node('button', '→', 'btn btn-sm btn-outline-secondary');
                 prev.type = next.type = 'button';

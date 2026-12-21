@@ -31,6 +31,7 @@ final class Registry
         'chart.preferences'    => ['read',['key','value'],'status'],
         'orders.scopes'        => ['read',[],'status'],
         'orders.estimate'      => ['read',['mode','account','simulation','symbol','quantity','order'],'status'],
+        'sales.read'           => ['read',['mode','account','simulation','symbol'],'status'],
         'orders.history'       => ['read',['mode','account','simulation','symbol','page','order'],'status'],
         'performance.read'     => ['read',['mode','account','simulation','exchange','symbol','asset','base','quote','role','model',
             'currency','from','to','compareFrom','compareTo','timezone','resolution'],'status'],
