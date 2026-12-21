@@ -18,6 +18,7 @@ final class Worker
         $keepRunning = static fn(): bool => $leaseGuard->active();
         $status = ['state' => 'starting', 'updated_at_ms' => (int) floor(microtime(true) * 1000), 'events' => []];
         $publish = static function () use (&$status, $statusFile): void {
+            \Trademinator\Client\M1\Diagnostics::sample();
             $status['updated_at_ms'] = (int) floor(microtime(true) * 1000);
             $started = Timing::start();
             try { Paths::atomicStatusJson($statusFile, $status); }
@@ -33,6 +34,8 @@ final class Worker
         };
         try {
             $config = Config::load($snapshot);
+            \Trademinator\Client\M1\Diagnostics::start($config->dataDir,
+                isset($config->paperTrading['markets']) ? 'paper_worker' : 'paper_discovery');
             $status['run_id'] = $config->paperTrading['run_id'] ?? 'automatic';
             $publish();
             if (!$keepRunning()) { return $stop(); }
@@ -103,6 +106,7 @@ final class Worker
             Live::run($store, $status['run_id'], $server, 0, $emit, $feedFactory, $keepRunning, $requests);
             return $stop();
         } catch (\Throwable $error) {
+            \Trademinator\Client\M1\Diagnostics::failure($error);
             $status['state'] = 'failed'; $status['error'] = EventRecord::safeText($error->getMessage());
             $publish(); return 1;
         }

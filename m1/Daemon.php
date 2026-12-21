@@ -57,6 +57,7 @@ final class Daemon
         if ($seconds < 0) { throw new RuntimeException('Run duration cannot be negative.'); }
         if ($this->state !== 'created') { throw new RuntimeException('A daemon instance can run only once.'); }
         $lock = $this->paths->acquireLock();
+        Diagnostics::start($this->config->dataDir, 'daemon');
         $exitCode = 0;
         $this->started = hrtime(true) / 1e9;
         $this->state = 'starting';
@@ -122,6 +123,7 @@ final class Daemon
             }
         } catch (Throwable $error) {
             $exitCode = 1;
+            Diagnostics::failure($error);
             $this->lastError = EventRecord::safeText($error->getMessage());
             $this->state = 'failed';
             if ($this->eventSink === null) { fwrite(STDERR, json_encode(['ok' => false, 'milestone' => 'M3', 'error' => $this->lastError], JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE).PHP_EOL); }
@@ -148,6 +150,7 @@ final class Daemon
 
     private function tick(): void
     {
+        Diagnostics::sample();
         $started = \Trademinator\Client\M4\Timing::start();
         try {
             if ($this->onTick !== null) { ($this->onTick)($this, $this->config); }

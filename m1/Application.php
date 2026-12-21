@@ -46,6 +46,11 @@ final class Application
             } elseif (isset($options['output']) || isset($options['color']) || isset($options['verbose'])) {
                 throw new RuntimeException('Output, color and verbose options apply to run only.');
             }
+            if ($command === 'diagnostics') {
+                self::output(Diagnostics::report(Diagnostics::dataDirectory(
+                    $options['config'] ?? null, $options['data-dir'] ?? null)));
+                return 0;
+            }
             self::requirements();
             $config = Config::load($options['config'] ?? null, $options['data-dir'] ?? null);
             if (in_array($command,['movement-review','movement-confirm','movement-reject','movement-history'],true)) {
@@ -341,6 +346,7 @@ Trademinator Client M6 — local Web UI and activity
   php bin/client.php languages [--config=PATH] [--template=LOCALE | --install=PATH [--sha256=HASH] | --remove=LOCALE]
   php bin/client.php ui [--config=PATH] [--command=commands|status|activity.history|instances.list] [--args=JSON]
   php bin/client.php doctor
+  php bin/client.php diagnostics [--config=PATH] [--data-dir=PATH] > trademinator-diagnostics.json
   php bin/client.php init [--config=PATH] [--data-dir=PATH]
   php bin/client.php run [--config=PATH] [--data-dir=PATH] [--seconds=60]
                          [--output=human|json] [--color=auto|always|never] [--verbose|-v]

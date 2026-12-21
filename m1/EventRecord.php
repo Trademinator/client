@@ -25,6 +25,7 @@ final class EventRecord
     public static function create(string $level, string $event, array $context, string $runId, string $message = ''): array
     {
         if (!isset(self::LEVELS[$level])) { throw new RuntimeException('Unknown event level.'); }
+        Diagnostics::event($level, $event, $context);
         $nodes = 128;
         $bytes = 16384;
         return [

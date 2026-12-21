@@ -13,3 +13,6 @@ spl_autoload_register(static function (string $class): void {
         return;
     }
 });
+
+// All CLI entry points and children use the same finite default budget.
+\Trademinator\Client\M1\Diagnostics::memoryDefault();
