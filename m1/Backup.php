@@ -53,7 +53,7 @@ final class Backup
                 $result['trades'] = $this->createLocked('trades', $nowMs, $completedTrades);
             }
             return $result;
-        });
+        }, false) ?? [];
     }
 
     public function dailyIfDue(?int $nowMs = null): ?array
@@ -121,7 +121,13 @@ final class Backup
         $lock = $paths->acquireLock();
         $root = $paths->dataDir . '/backups';
         self::ensureDirectory($root);
+        $backupLock = null;
         try {
+            // An orphaned verifier must not prune a candidate while recovery copies it.
+            $backupLock = fopen($root . '/.lock', 'c');
+            if ($backupLock === false || !flock($backupLock, LOCK_EX)) {
+                throw new RuntimeException('Cannot acquire backup recovery lock.');
+            }
             $candidates = [];
             foreach (glob($root . '/*/*/manifest.json') ?: [] as $manifestPath) {
                 try {
@@ -213,6 +219,7 @@ final class Backup
             return ['status' => 'restored', 'source' => $chosen['path'], 'quarantine' => $quarantine,
                 'reconciliation_required' => true, 'skipped' => $skipped];
         } finally {
+            if (is_resource($backupLock)) { flock($backupLock, LOCK_UN); fclose($backupLock); }
             flock($lock, LOCK_UN);
             fclose($lock);
         }
@@ -223,10 +230,13 @@ final class Backup
         if (!is_file($path) || filesize($path) === 0) {
             throw new RuntimeException('SQLite snapshot is missing or empty: ' . $path);
         }
-        if ($expectedHash !== null && !hash_equals($expectedHash, hash_file('sha256', $path))) {
+        $hash = hash_file('sha256', $path);
+        if (!is_string($hash)) { throw new RuntimeException('Cannot hash SQLite snapshot.'); }
+        if ($expectedHash !== null && !hash_equals($expectedHash, $hash)) {
             throw new RuntimeException('SQLite snapshot SHA-256 mismatch.');
         }
-        $pdo = new PDO('sqlite:' . $path, null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+        $pdo = new PDO('sqlite:' . $path, null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+            PDO::SQLITE_ATTR_OPEN_FLAGS => PDO::SQLITE_OPEN_READONLY]);
         $schemaVersion = Database::schemaVersion($pdo);
         if ($schemaVersion < 1) { throw new RuntimeException('SQLite snapshot has no completed client schema.'); }
         $results = $pdo->query('PRAGMA integrity_check')->fetchAll(PDO::FETCH_COLUMN);
@@ -238,7 +248,7 @@ final class Backup
             throw new RuntimeException('SQLite snapshot failed foreign_key_check.');
         }
         $pdo = null;
-        return ['sha256' => hash_file('sha256', $path), 'bytes' => filesize($path), 'integrity_check' => 'ok', 'schema_version' => $schemaVersion];
+        return ['sha256' => $hash, 'bytes' => filesize($path), 'integrity_check' => 'ok', 'schema_version' => $schemaVersion];
     }
 
     /** VACUUM INTO includes committed WAL content and never copies a live main file alone. */
@@ -346,13 +356,8 @@ final class Backup
                 throw new RuntimeException('Cannot publish verified backup.');
             }
             self::syncDirectory($parent);
-            // Retention only runs after the new verified snapshot is safely published.
-            if (in_array($reason, ['daily', 'trades'], true)) {
-                $rows = $this->list($reason);
-                foreach (array_slice($rows, 0, max(0, count($rows) - 7)) as $row) {
-                    self::removeTree(dirname($row['path']));
-                }
-            }
+            // The verifier prunes only after checking the retained copies, outside the daemon.
+            self::atomicJson($this->root . '/verification-request.json', ['id' => $id]);
             return $manifest + ['path' => $target . '/database.sqlite'];
         } catch (Throwable $e) {
             self::removeTree($stage);
@@ -362,8 +367,90 @@ final class Backup
 
     private function latest(string $reason): ?array
     {
-        $rows = $this->list($reason);
-        return $rows === [] ? null : $rows[count($rows) - 1];
+        $paths = glob($this->root . '/' . $reason . '/*/manifest.json') ?: [];
+        rsort($paths, SORT_STRING);
+        foreach ($paths as $path) {
+            try {
+                $manifest = self::scheduledManifest($path, $reason);
+                $health = dirname($path) . '/verification.json';
+                if (is_file($health) && (self::readJson($health)['ok'] ?? false) !== true) { continue; }
+                return $manifest;
+            } catch (Throwable) { /* Missing/invalid metadata cannot satisfy a schedule. */ }
+        }
+        return null;
+    }
+
+    /** Scheduling evidence only. Recovery and audits always verify the actual bytes. */
+    private static function scheduledManifest(string $path, string $reason): array
+    {
+        $manifest = self::readJson($path);
+        $id = basename(dirname($path));
+        $database = dirname($path) . '/database.sqlite';
+        clearstatcache(true, $database);
+        if (($manifest['format'] ?? '') !== 'trademinator-m1-backup-v1'
+            || ($manifest['id'] ?? null) !== $id || !preg_match('/^\d{13}-[a-f0-9]{8}$/D', $id)
+            || ($manifest['reason'] ?? null) !== $reason
+            || !is_int($manifest['created_at_ms'] ?? null) || $manifest['created_at_ms'] < 0
+            || ($manifest['utc_day'] ?? null) !== gmdate('Y-m-d', intdiv($manifest['created_at_ms'], 1000))
+            || !is_string($manifest['database']['sha256'] ?? null)
+            || !preg_match('/^[a-f0-9]{64}$/D', $manifest['database']['sha256'])
+            || !is_int($manifest['database']['bytes'] ?? null) || $manifest['database']['bytes'] <= 0
+            || !is_file($database) || filesize($database) !== $manifest['database']['bytes']
+            || (isset($manifest['completed_trades']) && (!is_int($manifest['completed_trades']) || $manifest['completed_trades'] < 0))
+            || ($reason === 'trades' && !isset($manifest['completed_trades']))) {
+            throw new RuntimeException('Invalid backup scheduling metadata or missing/truncated snapshot.');
+        }
+        $manifest['path'] = $database;
+        return $manifest;
+    }
+
+    /** Background/explicit maintenance only. Never opens the live ledger or trusts an earlier check. */
+    public static function verifyRetained(string $dataDir): array
+    {
+        $root = rtrim($dataDir, '/\\') . '/backups';
+        self::ensureDirectory($root);
+        $lock = fopen($root . '/.lock', 'c');
+        if ($lock === false) { throw new RuntimeException('Cannot open backup verification lock.'); }
+        try {
+            if (!flock($lock, LOCK_EX | LOCK_NB)) { return ['status' => 'busy']; }
+            $request = is_file($root . '/verification-request.json') ? self::readJson($root . '/verification-request.json') : [];
+            $result = ['status' => 'complete', 'checked' => 0, 'failed' => 0, 'pruned' => 0, 'failures' => [],
+                'request_id' => $request['id'] ?? null];
+            foreach (['daily', 'trades', 'manual', 'pre-migration'] as $reason) {
+                $verified = [];
+                foreach (glob($root . '/' . $reason . '/*/manifest.json') ?: [] as $path) {
+                    ++$result['checked'];
+                    $error = null;
+                    try {
+                        $manifest = self::scheduledManifest($path, $reason);
+                        self::verifySnapshot($manifest['path'], $manifest['database']['sha256']);
+                        $verified[] = dirname($path);
+                    } catch (Throwable $e) {
+                        ++$result['failed'];
+                        $error = substr($e->getMessage(), 0, 512);
+                        if (count($result['failures']) < 20) {
+                            $result['failures'][] = ['reason' => $reason, 'id' => basename(dirname($path)), 'error' => $error];
+                        }
+                    }
+                    self::atomicJson(dirname($path) . '/verification.json', ['ok' => $error === null,
+                        'checked_at_ms' => (int) floor(microtime(true) * 1000), 'error' => $error]);
+                }
+                // Keep seven freshly verified copies, not seven paths. Preserve damaged files for inspection.
+                if (in_array($reason, ['daily', 'trades'], true)) {
+                    sort($verified, SORT_STRING);
+                    foreach (array_slice($verified, 0, max(0, count($verified) - 7)) as $directory) {
+                        self::removeTree($directory);
+                        ++$result['pruned'];
+                    }
+                }
+            }
+            $result['completed_at_ms'] = (int) floor(microtime(true) * 1000);
+            self::atomicJson($root . '/verification-status.json', $result);
+            return $result;
+        } finally {
+            flock($lock, LOCK_UN);
+            fclose($lock);
+        }
     }
 
     private function completedTrades(): int
@@ -376,13 +463,15 @@ final class Backup
         return $total;
     }
 
-    private function locked(callable $callback): mixed
+    private function locked(callable $callback, bool $wait = true): mixed
     {
         $fh = fopen($this->root . '/.lock', 'c');
-        if ($fh === false || !flock($fh, LOCK_EX)) {
-            throw new RuntimeException('Cannot acquire backup lock.');
-        }
+        if ($fh === false) { throw new RuntimeException('Cannot open backup lock.'); }
         try {
+            if (!flock($fh, LOCK_EX | ($wait ? 0 : LOCK_NB))) {
+                if (!$wait) { return null; }
+                throw new RuntimeException('Cannot acquire backup lock.');
+            }
             return $callback();
         } finally {
             flock($fh, LOCK_UN);

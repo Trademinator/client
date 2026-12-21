@@ -139,6 +139,9 @@ function m1FixtureLoad(string $directory, int $orders, array &$checks): array
         m1FixtureCheck(!$marketState['dust'] && bccomp((string) $marketState['unmatched_sell_quantity'], '0', 24) === 0,
             $marketState['symbol'].' has no dust or unmatched SELL quantity', $checks);
     }
+    // This offline fixture has no daemon to launch the background retention worker.
+    $verification = Backup::verifyRetained($directory);
+    m1FixtureCheck($verification['failed'] === 0, 'Retained snapshots pass full background verification', $checks);
     $daily = count($backup->list('daily'));
     $trades = count($backup->list('trades'));
     m1FixtureCheck($daily === min(7, min(10, $pairs)), 'Daily backups retain the latest seven independently', $checks);

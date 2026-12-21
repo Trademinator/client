@@ -111,6 +111,8 @@ $day = 1_800_000_000_000;
 for ($i = 0; $i < 10; ++$i) {
     $backup->tick($day + $i * 86_400_000, $i * 1000);
 }
+$verification = Backup::verifyRetained($root);
+$assert($verification['failed'] === 0, 'Background backup verification failed');
 $assert(count($backup->list('daily')) === 7, 'Daily backups did not retain exactly seven');
 $assert(count($backup->list('trades')) === 7, 'Trade backups did not retain exactly seven independently');
 $assert($backup->tick($day + 9 * 86_400_000, 9000) === [], 'Idle tick created duplicate backup');

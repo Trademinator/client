@@ -135,6 +135,12 @@ Expected: restart succeeds without manually deleting `daemon.lock`, SQLite integ
 
 Backups are distinct from hard points: daily snapshots and each additional 1,000 completed trades retain seven snapshots independently. Check the two backup groups in `load/backups/` from the simulation. The test's virtual clock validates day changes, 1,000-trade boundaries, retention and no duplicate idle backups. A manual `backup` is available only while the daemon is stopped. Hard-point history is under `hard-points/`. Do not restore by copying a database over an active process.
 
+The daemon now performs periodic verification and retention in a separate worker;
+extra snapshots can remain until that worker completes. The offline simulator
+explicitly runs the same maintenance before checking retention. See
+[backup scheduling and verification](BACKUP-VERIFICATION.md) for the daily audit,
+failure reports and focused `backups` test suite.
+
 For recovery from a corrupt active database, stop the daemon and use `php bin/client.php recover-backup --data-dir=TEST_DIRECTORY --approve=yes` **only on a disposable copy during testing**. This explicitly replaces the active database with the newest verified usable backup, skipping corrupt candidates and quarantining the replaced database. Restored account reconciliation is invalidated; recovery must not imply that old balances are current exchange truth. Preserve the reported quarantine and recovery output for inspection.
 
 ## 6. OS service acceptance
