@@ -236,7 +236,8 @@
             "@test:m61g",
             "node tests/webui/charts.mjs",
             "node tests/webui/inspector.mjs",
-            "node tests/webui/performance.mjs"
+            "node tests/webui/performance.mjs",
+            "node tests/webui/sales.mjs"
         ],
         "test:m61g": "@php tests/m61g.php",
         "test:m61f": ["@php tests/m61f.php", "@php tests/m3-exchange-events.php", "@php tests/m6-protocol.php"],

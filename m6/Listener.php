@@ -21,6 +21,7 @@ final class Listener
         '/charts.css' => 'text/css',
         '/inspector.css' => 'text/css',
         '/performance.css' => 'text/css',
+        '/sales.js' => 'text/javascript',
         '/app.js' => 'text/javascript',
         '/app.css' => 'text/css',
         '/bootstrap.min.css' => 'text/css',

@@ -1108,22 +1108,14 @@ const operations = (() => {
         if (!report.sales?.length) body.append(text('p',label(m.sales_omitted?'omitted':'no_match'),'subtle'));
         else {
             body.append(text('p',label('total_profit')+' · '+num(report.profit)+' '+quote+' ('+pct(report.percent)+')','subtle'));
-            for (const sale of [...report.sales].reverse()) {
-                const card = document.createElement('details');
-                card.dataset.sale=sale.id;
-                card.className='op-sale panel';
-                card.append(text('summary',label('sell')+' #'+sale.id+' · '+num(sale.quantity)+' '+base+
-                    (new Set(sale.matches.map(l=>num(l.price))).size===1?' × '+num(sale.matches[0].price)+' '+quote:'')+' · '+num(sale.profit)+' '+quote+' ('+pct(sale.percent)+')'));
-                for (const lot of sale.matches) card.append(stack(label('buy')+' #'+lot.lot_id+' → '+num(lot.quantity)+' '+base+' × '+num(lot.price)+' '+quote,
-                    label('remaining')+' '+num(lot.remaining)+' · '+label('cost')+' '+num(lot.cost)+' · '+label('profit')+' '+num(lot.profit)+' '+quote+' ('+pct(lot.percent)+')'));
-                body.append(card);
-            }
+            SaleMatches.mount(body, report, m, marketKey(a,m), {label, num, pct});
         }
     }
     function render() {
         if (!active || !page) return;
         if (document.fullscreenElement || (body.contains(document.activeElement) && document.activeElement.matches('input,select,textarea'))) return;
         const focus = document.activeElement?.dataset.focus;
+        SaleMatches.unmount();
         const expanded = new Set([...body.querySelectorAll('details[data-sale][open]')].map(n=>n.dataset.sale));
         body.replaceChildren();
         el('ops-title').textContent = label(page);
@@ -1163,7 +1155,9 @@ const operations = (() => {
         if (chosen) {
             el('ops-title').textContent = chosen[1].symbol;
             details(...chosen);
-            for (const d of body.querySelectorAll('details[data-sale]')) d.open=expanded.has(d.dataset.sale);
+            for (const d of body.querySelectorAll('details[data-sale]')) {
+                if (!d.closest('.sm-view')) d.open=expanded.has(d.dataset.sale);
+            }
         } else {
             selected=null;
             if(!inline || !markets.some(([a,m])=>marketKey(a,m)===inline)) Charts.hide();
@@ -1289,6 +1283,7 @@ const operations = (() => {
         wake=setTimeout(()=>{ wake=null; refresh(); },Math.max(50,450-(Date.now()-lastRead)));
     }
     function hide() {
+        SaleMatches.reset();
         generation++;
         clearInterval(timer);
         clearTimeout(wake);
