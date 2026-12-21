@@ -17,6 +17,7 @@ final class Archive
 
     public static function install(PDO $db):void
     {
+        HistoryReader::install($db);
         $db->exec('CREATE TABLE IF NOT EXISTS archived_events (
             run_id TEXT NOT NULL,sequence INTEGER NOT NULL,id TEXT NOT NULL,digest TEXT NOT NULL,payload BLOB NOT NULL,
             PRIMARY KEY(run_id,id),UNIQUE(run_id,sequence));
@@ -101,6 +102,7 @@ final class Archive
     /** Caller owns Store's writer gate and SQL transaction. Never changes financial values. */
     public static function compact(PDO $db,string $id,array $state):array
     {
+        HistoryReader::backfill($db,$id);
         if (!isset($state['_history'])) {
             $positions=[];foreach (array_keys($state['orders']) as $i=>$key) { $positions[$key]=$i; }
             $state['_history']=['removed'=>array_fill_keys(self::KINDS,0),'last_sequence'=>0,
@@ -145,6 +147,7 @@ final class Archive
                 if ($kind==='orders' && !preg_match('/^order-[1-9][0-9]*$/D',(string)$key)) { throw new RuntimeException('Unknown paper order identity.'); }
                 $position=$kind==='orders'?$state['_history']['order_positions'][$key]:(int)$key;
                 $save->execute([$id,$kind,$position,(string)$key,hash('sha256',$json),self::pack($json)]);
+                HistoryReader::index($db,$id,$kind,$position,$item);
                 unset($state[$kind][$key]);++$state['_history']['removed'][$kind];++$moved;$bytes+=strlen($json);
                 if ($kind==='orders') { self::orderRemoved($state,$key); }
             }

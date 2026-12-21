@@ -20,7 +20,7 @@ try {
         ->execute([$id,$account,'deposit:fixture',gmdate('c'),gmdate('c'),gmdate('c')]);
     $before=$ledger->accountSnapshot($account,true);unset($ledger,$db);gc_collect_cycles();
     $pdo=raw($root.'/client.sqlite');
-    $pdo->exec('DROP TABLE transfer_label_archive; DROP TABLE movement_review_archive; DROP INDEX transfer_labels_archivable; DROP INDEX movement_reviews_archivable; DELETE FROM schema_migrations WHERE version=9; PRAGMA wal_checkpoint(TRUNCATE)');
+    $pdo->exec('DROP TRIGGER IF EXISTS order_history_INSERT; DROP TRIGGER IF EXISTS order_history_UPDATE; DROP TRIGGER IF EXISTS order_history_DELETE; DROP TABLE order_history_fills; DROP TABLE order_history_index; DROP TABLE order_history_cursor; DROP TABLE transfer_label_archive; DROP TABLE movement_review_archive; DROP INDEX transfer_labels_archivable; DROP INDEX movement_reviews_archivable; DELETE FROM schema_migrations WHERE version>=9; PRAGMA wal_checkpoint(TRUNCATE)');
     $migrations=$pdo->query('SELECT * FROM schema_migrations ORDER BY version')->fetchAll();
     check(Database::schemaVersion($pdo)===8,'fixture has the exact prior schema');
     check(ReviewArchive::history($pdo,'transfer_labels',$account)===$before['transfer_labels'],'legacy immutable review history reads without migration');
@@ -31,7 +31,7 @@ try {
     $pdo=null;Backup::ensureDirectory($root.'/fault');copy($root.'/client.sqlite',$root.'/fault/client.sqlite');
     $pdo=raw($root.'/fault/client.sqlite');$pdo->exec("CREATE TRIGGER fail_v9 BEFORE INSERT ON schema_migrations WHEN NEW.version=9 BEGIN SELECT RAISE(ABORT,'migration fault'); END");$pdo=null;
     $db=new Database($root.'/client.sqlite');$ledger=new Ledger($db);
-    check(Database::schemaVersion($db->pdo())===9 && $ledger->accountSnapshot($account,true)===$before,'schema-9 migration preserves financial and review evidence exactly');
+    check(Database::schemaVersion($db->pdo())===Database::SCHEMA_VERSION && $ledger->accountSnapshot($account,true)===$before,'schema-9 migration preserves financial and review evidence exactly');
     check($db->pdo()->query('SELECT * FROM schema_migrations WHERE version<9 ORDER BY version')->fetchAll()===$migrations,'original migration timestamps remain intact');
     check((int)$db->pdo()->query('SELECT COUNT(*) FROM transfer_label_archive')->fetchColumn()===0,'migration leaves backlog for bounded maintenance');
     $copies=(new Backup($db,$root))->list('pre-migration');

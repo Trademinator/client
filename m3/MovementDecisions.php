@@ -32,6 +32,9 @@ final class MovementDecisions
 
     private function records(string $account,string $exchange): array
     {
+        $cache=new WorkCache($this->db,'movement_decisions',['movement_reviews']);
+        $token=$cache->token([$account,$exchange]);
+        if (($saved=$cache->get($account,$token))!==null) { return $saved; }
         $records=$seen=[];
         foreach ($this->sql->rows("SELECT * FROM movement_reviews WHERE account_id=?
             AND source_kind='ledger_movement' AND evidence_json LIKE '%\"exchange_event\"%'",[$account]) as $row) {
@@ -63,6 +66,7 @@ final class MovementDecisions
             }
         }
         self::requireValid(!$seen);
+        $cache->put($account,$token,$records);
         return $records;
     }
 

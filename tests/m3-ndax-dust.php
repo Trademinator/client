@@ -79,6 +79,7 @@ $btc=$accounting->market($id,'BTC/CAD');
 $costs=array_column($ledger->marketLots($btc['id']),'cost_amount');
 sort($costs,SORT_STRING);
 dustAssert($costs===['0.0684','0.62322'],'Combined LIFO costs carried into net proceeds');
+dustAssert((new \Trademinator\Client\M3\ReplayScope($db))->markets($id,[$btc['id']])===null,'Dust conversion dependencies require full replay even when only the credited market changes');
 dustAssert($review->acknowledgeNdax($id,$ref)['origin']==='unknown','Acknowledge without inventing origin');
 $review->observe($id,$batch);
 dustAssert($review->pending($id)['count']===0 && $db->revision($id)===$rev,'Decision survives observation without financial changes');

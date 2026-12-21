@@ -21,7 +21,7 @@ final class History
             }
         }return false;
     }
-    public function expand(): Database
+    public function expand(bool $rebuild = true): Database
     {
         $out = new Database(':memory:');
         $target = new Ledger($out);
@@ -123,7 +123,7 @@ final class History
                 }unset($op);
             }
             $target->restoreAccountSnapshot($merged);
-            (new Accounting($out))->rebuild($account);
+            if ($rebuild) { (new Accounting($out))->rebuild($account); }
         }
         return $out;
     }

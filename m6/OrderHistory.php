@@ -35,7 +35,7 @@ final class OrderHistory
     }
 
     /** Only active ancestors are authoritative. Exclude rolled-back and orphaned checkpoints. */
-    public static function archives(string $dir,string $account):iterable
+    public static function archives(string $dir,string $account,?ArchiveSession $session=null):iterable
     {
         if (!preg_match('/^[A-Za-z0-9_-]{1,128}$/D',$account)) { throw new RuntimeException('invalid_arguments'); }
         $root=$dir.'/hard-points/'.$account;
@@ -54,26 +54,32 @@ final class OrderHistory
             if (is_link($path)) { throw new RuntimeException('history_unavailable'); }
             $manifest=self::safeJson($path.'/manifest.json');
             $file=$path.'/archive.sqlite';
+            $verified=$session?->get($file,$manifest['archive']['sha256']??'',$manifest['hard_json_sha256']??'');
             if (($manifest['account_id']??null)!==$account || ($manifest['id']??null)!==$id
                 || is_link($file) || !is_file($file) || (is_file($file.'-wal') && filesize($file.'-wal')>0) || is_link($path.'/hard.json')
                 || !is_file($path.'/hard.json')
-                || !hash_equals($manifest['archive']['sha256']??'',hash_file('sha256',$file))
-                || !hash_equals($manifest['hard_json_sha256']??'',hash_file('sha256',$path.'/hard.json'))) {
+                || ($verified===null && !hash_equals($manifest['archive']['sha256']??'',hash_file('sha256',$file)))
+                || ($verified===null && !hash_equals($manifest['hard_json_sha256']??'',hash_file('sha256',$path.'/hard.json')))) {
                 throw new RuntimeException('history_unavailable');
             }
             // Both hard-point writers serialize the identity and parent before state.
             // Keep large embedded ledger snapshots out of memory when traversing ancestry.
-            $header=file_get_contents($path.'/hard.json',false,null,0,4096);
-            $hard=preg_match('/,\s*"state"\s*:/',$header,$delimiter,PREG_OFFSET_CAPTURE)
-                ? Numbers::decode(substr($header,0,$delimiter[0][1]).'}')
-                : self::safeJson($path.'/hard.json');
-            if (($hard['account_id']??null)!==$account || ($hard['id']??null)!==$id) {
-                throw new RuntimeException('history_unavailable');
+            if ($verified!==null) {
+                $parent=$session->parent($file,$manifest['archive']['sha256'],$manifest['hard_json_sha256']);
+            } else {
+                $header=file_get_contents($path.'/hard.json',false,null,0,4096);
+                $hard=preg_match('/,\s*"state"\s*:/',$header,$delimiter,PREG_OFFSET_CAPTURE)
+                    ? Numbers::decode(substr($header,0,$delimiter[0][1]).'}')
+                    : self::safeJson($path.'/hard.json');
+                if (($hard['account_id']??null)!==$account || ($hard['id']??null)!==$id) {
+                    throw new RuntimeException('history_unavailable');
+                }
+                $parent=$hard['parent_hardpoint']??null;
+                unset($hard);
             }
-            $parent=$hard['parent_hardpoint']??null;
-            unset($hard);
-            $reader=self::reader($file);
+            $reader=$verified??self::reader($file);
             if (!$reader || Database::schemaVersion($reader)<1) { throw new RuntimeException('history_unavailable'); }
+            if ($verified===null && $session) { $reader=$session->keep($file,$manifest['archive']['sha256'],$reader,$parent,$manifest['hard_json_sha256']); }
             yield $id=>$reader;
             $id=$parent;
         }
@@ -101,9 +107,11 @@ final class OrderHistory
         }
         $recent=[];$exchange=null;
         $args['_details']=true;
-        $args['_cycles']=false;
+        $args['_cycles']=false;$args['_recent']=true;
         foreach (self::stream($db,$dir,$args,$owner) as $order) {
             if ($order['side']!=='sell' || !empty($order['archive'])) { continue; }
+            if (($args['mode']??'')==='live' && count($recent)===5
+                && max(array_column($order['fills'],'time_ms')?:[0])<$recent[0]['time']) { break; }
             if (!empty($order['fills_incomplete'])) { throw new RuntimeException('history_unavailable'); }
             $exchange=$order['exchange'];
             $sale=['id'=>$order['id'],'quantity'=>'0','cost'=>'0','profit'=>'0','matches'=>[]];
@@ -205,11 +213,45 @@ final class OrderHistory
         $seen=[];
         yield from self::live($db,$journal,$args,$exchange,null,$seen);
         if (($args['order']??'')!=='' && $seen) { return; }
-        foreach (self::archives($dir,$account) as $archive=>$reader) {
+        if ($args['_recent']??false) { return; }
+        $newer=[$db];
+        foreach (self::archives($dir,$account,$args['_archive_session']??null) as $archive=>$reader) {
+            $args['_newer']=$newer;
             yield from self::live($reader,$journal,$args,$exchange,(string)$archive,$seen);
             if (($args['order']??'')!=='' && $seen) { return; }
+            $newer[]=$reader;
         }
         } finally { if ($ownTransaction) { $journal->rollBack(); } }
+    }
+
+    public static function acquiredAt(PDO $db,string $dir,array $account,string $lot,ArchiveSession $session):?int
+    {
+        if ($account['mode']==='paper') {
+            if (!preg_match('/^fill-([1-9][0-9]*)$/D',$lot,$match)) { return null; }
+            $p=self::reader($dir.'/paper/paper.sqlite');if (!$p) { return null; }
+            $p->beginTransaction();
+            try {
+                $run=\Trademinator\Client\M4\Archive::read($p,$account['id'],false);if (!$run) { return null; }
+                $index=(int)$match[1]-1;
+                $fill=$run['state']['fills'][$index]??null;
+                if ($fill===null) {
+                    $q=$p->prepare("SELECT payload,digest FROM archived_state WHERE run_id=? AND kind='fills' AND item_key=?");$q->execute([$account['id'],(string)$index]);$r=$q->fetch();
+                    if ($r) { $fill=json_decode(\Trademinator\Client\M4\Archive::unpack($r['payload'],$r['digest']),true,512,JSON_THROW_ON_ERROR); }
+                }
+                return ($fill['side']??'')==='buy'?(int)$fill['time_ms']:null;
+            } finally { $p->rollBack(); }
+        }
+        $parts=explode(':',$lot,3);
+        if (count($parts)!==3 || $parts[0]!=='order') { return null; }
+        $sources=static function()use($db,$dir,$account,$session):iterable { yield $db;yield from self::archives($dir,$account['id'],$session); };
+        foreach ($sources() as $source) {
+            $q=$source->prepare('SELECT metadata_json,side FROM orders WHERE account_id=? AND id=?');$q->execute([$account['id'],$parts[1]]);$row=$q->fetch();$q->closeCursor();
+            if (!$row) { continue; }
+            if ($row['side']!=='BUY') { return null; }
+            foreach (Numbers::decode($row['metadata_json'])['m3']['fills']??[] as $fill) { if ((string)$fill['id']===$parts[2]) { return (int)$fill['timestamp']; } }
+            return null;
+        }
+        return null;
     }
 
     /** Never infer queue position from aggregate quantity at the same price. */
@@ -364,10 +406,13 @@ final class OrderHistory
     {
         $db=self::reader($dir.'/paper/paper.sqlite');
         if (!$db || str_starts_with($args['account'],'damaged-')) { return; }
-        $row=\Trademinator\Client\M4\Archive::read($db,$args['account']);
+        $db->beginTransaction();
+        try {
+        $row=\Trademinator\Client\M4\Archive::read($db,$args['account'],false);
         if (!$row || (!empty($args['simulation']) && $row['simulation_uuid']!==$args['simulation'])) { return; }
         $config=$row['config'];
         $state=$row['state'];
+        $history=new \Trademinator\Client\M4\HistoryReader($db,$args['account'],$state);
         $simulation=$row['simulation_uuid'];
         unset($row);
         $origin=null;
@@ -386,11 +431,29 @@ final class OrderHistory
             $inventory[$lot['symbol']][]=['lot_id'=>$lot['id'],'unit_cost'=>$lot['unit_cost'],
                 'quantity'=>$lot['remaining'],'available'=>D::max('0',D::sub($lot['remaining'],$reserved[$index]??'0'))];
         }
-        foreach ($state['fills'] as $i=>$fill) { $fills[$fill['order_id']][]=$i; }
-        foreach ($state['decisions'] as $i=>$decision) {
-            foreach ($decision['orders']??[] as $id) { $decisions[$id][]=$i; }
-        }
-        foreach (array_reverse($state['orders'],true) as $id=>$raw) {
+        $recent=($args['_recent']??false)?$history->recent($args['symbol']):null;
+        $orders=static function()use($history,$args,$recent):iterable {
+            if ($recent!==null) {
+                foreach ($recent as $id) { yield from $history->items('orders',null,$args['symbol'],$id); }
+            } else { yield from $history->items('orders',null,($args['symbol']??'')?:null,($args['order']??'')?:null,true,$args['_range']??null); }
+        };
+        foreach ($orders() as $id=>$raw) {
+            $selectedFills=iterator_to_array($history->items('fills',(string)$id));
+            if (isset($args['_range'])) {
+                [$from,$to]=$args['_range'];$inRange=$raw['created_at_ms']>=$from && $raw['created_at_ms']<$to;
+                foreach ($selectedFills as $fill) { $inRange=$inRange || ($fill['time_ms']>=$from && $fill['time_ms']<$to); }
+                if (!$inRange) { continue; }
+            }
+            $selectedDecisions=iterator_to_array($history->items('decisions',(string)$id));
+            $selectedLots=$lots;
+            foreach ($selectedFills as $index=>$fill) {
+                $refs=['fill-'.($index+1)];
+                foreach ($fill['allocations']??[] as $allocation) { if (isset($allocation['lot_id'])) { $refs[]=$allocation['lot_id']; } }
+                foreach (array_unique($refs) as $ref) {
+                    if (isset($selectedLots[$ref])) { continue; }
+                    foreach ($history->items('lots',$ref) as $lot) { $selectedLots[$lot['id']]=$lot; }
+                }
+            }
             $symbol=$raw['symbol'];
             if ((!empty($args['symbol']) && $args['symbol']!==$symbol)
                 || (($args['order']??'')!=='' && $args['order']!==(string)$id)) { continue; }
@@ -409,8 +472,7 @@ final class OrderHistory
             if ($raw['accept_at_ms']<=min($state['time_ms'],$raw['closed_at_ms']??PHP_INT_MAX)) {
                 $events[]=['type'=>'open','time_ms'=>$raw['accept_at_ms'],'origin'=>'simulation'];
             }
-            foreach ($decisions[$id]??[] as $index) {
-                $d=$state['decisions'][$index];
+            foreach ($selectedDecisions as $d) {
                 $signal=$d['intelligence']['signal']??[];
                 $order['decision']??=$owner ? Operations::decision($signal,$d)+self::pick($d,'action reason')+self::pick($spec,'period')
                     : self::pick($signal,'confidence action')+self::pick($d,'action time_ms');
@@ -432,8 +494,7 @@ final class OrderHistory
             }
             $estimate=$origin?$origin([$simulation,(string)$id]):null;
             if ($estimate!==null) { $order['queue']=($order['queue']??[])+self::pick($estimate,'original_eta original_ahead'); }
-            foreach ($fills[$id]??[] as $index) {
-                $f=$state['fills'][$index];
+            foreach ($selectedFills as $index=>$f) {
                 $fillId='fill-'.($index+1);
                 $fill=['id'=>$fillId,'fees'=>[self::pick($f['fee'],'amount currency liquidity rate')]]+
                     self::pick($f,'quantity price time_ms');
@@ -441,13 +502,13 @@ final class OrderHistory
                     $fill['conversion']=self::pick($f['conversion'],'rate observed_at_ms');
                     $fill['reporting_currency']=$config['reporting_currency'];
                 }
-                if ($f['side']==='buy' && isset($lots[$fillId])) {
-                    $fill+=['lot_id'=>$fillId,'unit_cost'=>$lots[$fillId]['unit_cost'],
-                        'remaining_inventory'=>$lots[$fillId]['remaining']];
+                if ($f['side']==='buy' && isset($selectedLots[$fillId])) {
+                    $fill+=['lot_id'=>$fillId,'unit_cost'=>$selectedLots[$fillId]['unit_cost'],
+                        'remaining_inventory'=>$selectedLots[$fillId]['remaining']];
                 } elseif ($f['side']==='sell') {
                     $fill=self::sale($fill,$f['allocations'],$f['realized_profit']);
                     foreach ($fill['matches']??[] as $i=>$match) {
-                        $fill['matches'][$i]['remaining']=$lots[$match['lot_id']]['remaining']??null;
+                        $fill['matches'][$i]['remaining']=$selectedLots[$match['lot_id']]['remaining']??null;
                     }
                 }
                 $order['fills'][]=$fill;
@@ -458,6 +519,7 @@ final class OrderHistory
             unset($events);
             yield self::finish($order);
         }
+        } finally { $db->rollBack(); }
     }
 
     /** A provisional funding basis must never count as verified profit. */
@@ -506,16 +568,50 @@ final class OrderHistory
             JOIN exchange_accounts a ON a.id=o.account_id WHERE o.account_id=? AND a.exchange=?';
         if (!empty($args['symbol'])) { $sql.=' AND m.symbol=?';$params[]=$args['symbol']; }
         if (($args['order']??'')!=='') { $sql.=' AND o.exchange_order_id=?';$params[]=$args['order']; }
-        $query=$db->prepare($sql.' ORDER BY o.occurred_at DESC,o.id DESC');
-        $query->execute($params);
+        $indexed=\Trademinator\Client\M1\HistoryIndex::ready($db);
+        if (isset($args['_range'])) {
+            [$from,$to]=$args['_range'];
+            if ($indexed) {
+                $sql.=' AND o.id IN (SELECT order_id FROM order_history_index WHERE account_id=? AND created_ms>=? AND created_ms<?
+                    UNION SELECT order_id FROM order_history_fills WHERE account_id=? AND at_ms>=? AND at_ms<?)';
+                array_push($params,$account,max(0,$from-1),$to+1,$account,$from,$to);
+            } else {
+                $sql.=" AND ((o.occurred_at>=? AND o.occurred_at<?) OR EXISTS(SELECT 1 FROM json_each(o.metadata_json,'$.m3.fills') f
+                    WHERE CAST(json_extract(f.value,'$.timestamp') AS INTEGER)>=? AND CAST(json_extract(f.value,'$.timestamp') AS INTEGER)<?))";
+                array_push($params,Numbers::iso(max(0,$from-1)),Numbers::iso($to+1),$from,$to);
+            }
+        }
+        $sort='o.occurred_at DESC,o.id DESC';
+        if ($args['_recent']??false) {
+            $sql.=" AND o.side='SELL'";
+            if ($indexed) {
+                $sql=str_replace('FROM orders o','FROM order_history_index h JOIN orders o ON o.id=h.order_id',$sql);
+                $sql.=" AND h.account_id=? AND h.side='SELL'";$params[]=$account;
+                if (!empty($args['symbol'])) {
+                    $market=$db->prepare('SELECT id FROM markets WHERE account_id=? AND symbol=?');$market->execute([$account,$args['symbol']]);$marketId=$market->fetchColumn();$market->closeCursor();
+                    if ($marketId===false) { return; }
+                    $sql.=' AND h.market_id=?';$params[]=$marketId;
+                }
+                $sort='h.last_ms DESC,h.order_id DESC';
+            } else {
+                $sort="(SELECT MAX(CAST(json_extract(value,'$.timestamp') AS INTEGER)) FROM json_each(o.metadata_json,'$.m3.fills')) DESC,o.id DESC";
+            }
+        }
+        $query=$db->prepare($sql.' ORDER BY '.$sort);$query->execute($params);
         $verified=[];
         $remaining=$archive===null?($args['_remaining']??null):null;
         $identity=$journal?ManagedArchive::reader($journal):null;
         while ($row=$query->fetch(PDO::FETCH_ASSOC)) {
             $id=$row['exchange_order_id'];
             $symbol=$row['symbol'];
-            if (isset($seen[$symbol][$id])) { continue; }
-            $seen[$symbol][$id]=true;
+            $superseded=false;
+            foreach ($args['_newer']??[] as $newer) {
+                $exists=$newer->prepare('SELECT 1 FROM orders o JOIN markets m ON m.id=o.market_id WHERE o.account_id=? AND o.exchange_order_id=? AND m.symbol=? LIMIT 1');
+                $exists->execute([$account,$id,$symbol]);
+                if ($exists->fetchColumn()) { $superseded=true;break; }
+            }
+            if ($superseded) { continue; }
+            if (($args['order']??'')!=='') { $seen[$symbol][$id]=true; }
             $managed=null;$cycles=[];$cycle=null;
             if ($journal) {
                 $managed=$identity(['account_id'=>$account,'exchange'=>$exchange,'symbol'=>$symbol],$id);

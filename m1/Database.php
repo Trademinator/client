@@ -11,7 +11,7 @@ use Throwable;
 /** SQLite is the durable authority; all financial writers serialize with BEGIN IMMEDIATE. */
 final class Database
 {
-    public const SCHEMA_VERSION = 9;
+    public const SCHEMA_VERSION = 10;
 
     private PDO $connection;
     private int $depth = 0;
@@ -52,6 +52,11 @@ final class Database
         $this->connection->exec('PRAGMA journal_mode = WAL');
         $this->connection->exec('PRAGMA synchronous = FULL');
         $this->migrate();
+        $this->transaction(fn()=>HistoryIndex::maintain($this->connection));
+        $this->connection->exec("CREATE INDEX IF NOT EXISTS orders_uncertain_submission ON orders(account_id)
+            WHERE json_extract(metadata_json,'$.m3.submission')='uncertain';
+            CREATE INDEX IF NOT EXISTS operations_account_time ON operations(account_id,occurred_at,id);
+            CREATE INDEX IF NOT EXISTS transfer_candidate_window ON operations(kind,currency,occurred_at,id)");
         if ($filename !== ':memory:') {
             @chmod($filename, 0600);
         }
@@ -80,7 +85,16 @@ final class Database
         if ($version >= 7) { $expected[] = 'movement_reviews'; sort($expected); }
         if ($version >= 8) { $expected[] = 'checkpoint_archive'; sort($expected); }
         if ($version >= 9) { $expected[] = 'transfer_label_archive'; $expected[] = 'movement_review_archive'; sort($expected); }
+        if ($version >= 10) { array_push($expected,'order_history_index','order_history_fills','order_history_cursor');sort($expected); }
         if (($version >= 1 && $tables !== $expected) || ($version === 0 && $tables !== ['schema_migrations'])) { throw new RuntimeException('Unrecognized or incomplete client database schema.'); }
+        if ($version >= 10) {
+            foreach (['order_history_index'=>['order_id','account_id','created_ms','last_ms','side','market_id'],
+                'order_history_fills'=>['order_id','position','account_id','at_ms'],
+                'order_history_cursor'=>['id','after_row','complete']] as $table=>$required) {
+                $columns=array_column($connection->query('PRAGMA table_info('.$table.')')->fetchAll(PDO::FETCH_ASSOC),'name');
+                if (array_diff($required,$columns)!==[]) { throw new RuntimeException('Incomplete reporting index schema.'); }
+            }
+        }
         if ($version >= 2) {
             $columns = array_column($connection->query('PRAGMA table_info(markets)')->fetchAll(PDO::FETCH_ASSOC), 'name');
             if (array_diff(['state', 'subscription_id', 'checks_per_candle'], $columns) !== []) {
@@ -398,6 +412,10 @@ SQL);
                 $this->connection->exec('CREATE INDEX movement_reviews_archivable ON movement_reviews(account_id,id) WHERE '
                     .\Trademinator\Client\M3\ReviewArchive::MOVEMENTS);
                 $this->connection->prepare('INSERT INTO schema_migrations(version,applied_at) VALUES(9,?)')->execute([gmdate('c')]);
+            }
+            if ($version < 10) {
+                HistoryIndex::install($this->connection);
+                $this->connection->prepare('INSERT INTO schema_migrations(version,applied_at) VALUES(10,?)')->execute([gmdate('c')]);
             }
             if (!$this->integrityCheck()['ok']) { throw new RuntimeException('M3 migration failed database integrity checks.'); }
         });

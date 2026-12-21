@@ -15,47 +15,54 @@ final class Transfers
     {
         $this->accounting = new Accounting($db);
     }
-    private function operations(): array
+    private function source(): Database
     {
-        if ($this->dataDir !== null) {
-            $history = new History($this->db, $this->dataDir);
-            if ($history->hasArchives()) {
-                return (new Accounting($history->expand()))->rows('SELECT * FROM operations ORDER BY occurred_at,id');
-            }
+        if ($this->dataDir!==null && (new History($this->db,$this->dataDir))->hasArchives()) {
+            // Matching needs immutable operation evidence, not a new accounting projection.
+            return (new History($this->db,$this->dataDir))->expand(false);
         }
-        return $this->accounting->rows('SELECT * FROM operations ORDER BY occurred_at,id');
+        return $this->db;
+    }
+    private function operations(): iterable
+    {
+        $source=$this->source();
+        yield from $source->pdo()->query('SELECT * FROM operations ORDER BY occurred_at,id');
+    }
+    private function cache():WorkCache
+    {
+        return new WorkCache($this->db,'transfers',['operations','markets','exchange_accounts']);
     }
     public function candidates(): array
     {
-        $rows = $this->operations();
-        $pairs = [];
-        foreach ($rows as $w) {
-            if ($w['kind'] !== 'withdrawal') { continue; }
-            $wm=Numbers::decode($w['metadata_json'])['m3']??[];
-            if (isset($wm['transfer']) || isset($wm['evidence']['ndax_dust'])
-                || isset($wm['evidence']['ndax_transfer']) || isset($wm['evidence']['exchange_event'])) {
-                continue;
-            }
-            foreach ($rows as $d) {
-                if ($d['kind'] !== 'deposit' || $d['account_id'] === $w['account_id'] || $d['currency'] !== $w['currency'] || isset(Numbers::decode($d['metadata_json'])['m3']['transfer'])) {
-                    continue;
+        return $this->db->transaction(function():array {
+            $cache=$this->cache();$token=$cache->token([$this->settings,$this->dataDir,Profit::identity()]);
+            if (($saved=$cache->get('candidates',$token))!==null) { return $saved; }
+            $source=$this->source();$p=$source->pdo();
+            $p->exec('CREATE INDEX IF NOT EXISTS transfer_candidate_window ON operations(kind,currency,occurred_at,id)');
+            $withdrawals=$p->query("SELECT * FROM operations WHERE kind='withdrawal' ORDER BY occurred_at,id");
+            $deposits=$p->prepare("SELECT * FROM operations WHERE kind='deposit' AND currency=? AND occurred_at>=? AND occurred_at<=? ORDER BY occurred_at,id");
+            $pairs=[];$counts=[];
+            foreach ($withdrawals as $w) {
+                $wm=Numbers::decode($w['metadata_json'])['m3']??[];
+                if (isset($wm['transfer']) || isset($wm['evidence']['ndax_dust']) || isset($wm['evidence']['ndax_transfer']) || isset($wm['evidence']['exchange_event'])) { continue; }
+                $at=Numbers::ms($w['occurred_at']);$window=$this->settings['transfer_window_ms'];
+                $deposits->execute([$w['currency'],Numbers::iso(max(0,$at-$window-1)),Numbers::iso($at+$window+1)]);
+                foreach ($deposits as $d) {
+                    $dm=Numbers::decode($d['metadata_json'])['m3']??[];$e=$dm['evidence']??[];
+                    if ($d['account_id']===$w['account_id'] || isset($dm['transfer']) || isset($e['ndax_dust']) || isset($e['ndax_transfer']) || isset($e['income']) || isset($e['exchange_event'])) { continue; }
+                    $score=$this->score($w,$d);
+                    if ($score<$this->settings['transfer_medium_score']) { continue; }
+                    $pairs[]=['withdrawal'=>$w['id'],'deposit'=>$d['id'],'score'=>$score];
+                    $counts[$w['id']]=($counts[$w['id']]??0)+1;$counts[$d['id']]=($counts[$d['id']]??0)+1;
                 }
-                $evidence=Numbers::decode($d['metadata_json'])['m3']['evidence']??[];
-                if (isset($evidence['ndax_dust']) || isset($evidence['ndax_transfer'])) { continue; }
-                if (isset(Numbers::decode($d['metadata_json'])['m3']['evidence']['income'])) { continue; }
-                if (isset(Numbers::decode($d['metadata_json'])['m3']['evidence']['exchange_event'])) { continue; }
-                $score = $this->score($w, $d);
-                if ($score >= $this->settings['transfer_medium_score']) {
-                    $pairs[] = ['withdrawal' => $w['id'],'deposit' => $d['id'],'score' => $score];
-                }
+                $deposits->closeCursor();
             }
-        }
-        foreach ($pairs as &$p) {
-            $conflicts = array_filter($pairs, static fn ($q) => $q['withdrawal'] === $p['withdrawal'] || $q['deposit'] === $p['deposit']);
-            $p['confidence'] = $p['score'] >= $this->settings['transfer_high_score'] && count($conflicts) === 1 ? 'high' : 'medium';
-        }
-        unset($p);
-        return $pairs;
+            foreach ($pairs as &$pair) {
+                $pair['confidence']=$pair['score']>=$this->settings['transfer_high_score'] && $counts[$pair['withdrawal']]===1 && $counts[$pair['deposit']]===1?'high':'medium';
+            }unset($pair);
+            $cache->put('candidates',$token,$pairs);
+            return $pairs;
+        });
     }
     private function score(array $w, array $d): int
     {
@@ -110,12 +117,15 @@ final class Transfers
     }
     public function upgradeLinked(): void
     {
-        foreach ($this->operations() as $operation) {
-            $m=Numbers::decode($operation['metadata_json'])['m3']??[];
-            if (isset($m['transfer']) && ($m['transfer']['profit']??null)!=Profit::identity()) {
-                $this->refreshLinked();break;
+        $this->db->transaction(function():void {
+            $cache=$this->cache();$context=[$this->dataDir,Profit::identity()];$token=$cache->token($context);
+            if ($cache->get('upgraded',$token)!==null) { return; }
+            foreach ($this->operations() as $operation) {
+                $m=Numbers::decode($operation['metadata_json'])['m3']??[];
+                if (isset($m['transfer']) && ($m['transfer']['profit']??null)!=Profit::identity()) { $this->refreshLinked();break; }
             }
-        }
+            $cache->put('upgraded',$cache->token($context),[]);
+        });
     }
 
     private function refreshLinked(): void

@@ -34,6 +34,7 @@ $downgradeFixture = static function (PDO $pdo): void {
             $pdo->prepare('INSERT OR IGNORE INTO checkpoints('.implode(',', array_keys($row)).') VALUES('.implode(',', array_fill(0, count($row), '?')).')')->execute(array_values($row));
         }
     }
+    $pdo->exec('DROP TABLE transfer_label_archive; DROP TABLE movement_review_archive; DROP INDEX transfer_labels_archivable; DROP INDEX movement_reviews_archivable');
     $pdo->exec('DROP TABLE checkpoint_archive');
     $pdo->exec('DROP TABLE movement_reviews');
     $pdo->exec('DROP TABLE transfer_labels');
@@ -62,7 +63,7 @@ SQL);
     $pdo->exec('ALTER TABLE markets DROP COLUMN state');
     $pdo->exec('ALTER TABLE markets DROP COLUMN subscription_id');
     $pdo->exec('ALTER TABLE markets DROP COLUMN checks_per_candle');
-    $pdo->exec('DELETE FROM schema_migrations WHERE version>=2');
+    $pdo->exec('DROP TRIGGER IF EXISTS order_history_INSERT; DROP TRIGGER IF EXISTS order_history_UPDATE; DROP TRIGGER IF EXISTS order_history_DELETE; DROP TABLE order_history_fills; DROP TABLE order_history_index; DROP TABLE order_history_cursor; DELETE FROM schema_migrations WHERE version>=2');
 };
 
 $root = sys_get_temp_dir() . '/trademinator-m2-storage-' . bin2hex(random_bytes(8));

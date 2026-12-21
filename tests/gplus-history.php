@@ -73,6 +73,31 @@ try {
     historyCheck(count($page['orders'])===1 && $page['orders'][0]['id']==='first'
         && isset($page['orders'][0]['archive']),'Hard-point order history survives ledger rebase');
     historyCheck($ledger->accountSnapshot($account)===$after,'Archive access cannot restore historical balances');
+    $archiveReader=iterator_to_array(OrderHistory::archives($dir,$account));
+    $archived=$archiveReader[array_key_first($archiveReader)]->query("SELECT * FROM orders WHERE exchange_order_id='first'")->fetch(PDO::FETCH_ASSOC);
+    $oldAt=\Trademinator\Client\M3\Numbers::ms($archived['occurred_at']);
+    $ledger->recordOrder(['account_id'=>$account,'market_id'=>$market,'exchange_order_id'=>'first','side'=>'BUY',
+        'quantity'=>'1','price'=>'100','filled_quantity'=>'0','status'=>'cancelled',
+        'occurred_at'=>\Trademinator\Client\M3\Numbers::iso($oldAt+172800000)]);
+    historyCheck(iterator_to_array(OrderHistory::stream($db,$dir,['_range'=>[$oldAt,$oldAt+1]]+$args,false),false)===[],
+        'range filtering never resurrects an archive version superseded outside the selected dates');
+    $db->prepare('DELETE FROM orders WHERE account_id=?')->execute([$account]);unset($archiveReader);
+    $session=new \Trademinator\Client\M6\ArchiveSession();
+    $readers=iterator_to_array(OrderHistory::archives($dir,$account,$session));
+    $active=\Trademinator\Client\M1\Backup::readJson($dir.'/hard-points/'.$account.'/active.json');
+    $archiveFile=$dir.'/hard-points/'.$account.'/'.$active['id'].'/archive.sqlite';
+    $original=file_get_contents($archiveFile);
+    file_put_contents($archiveFile,'damaged');
+    try {
+        $again=iterator_to_array(OrderHistory::archives($dir,$account,$session));
+        historyCheck($readers[array_key_first($readers)]===$again[array_key_first($again)]
+            && (int)$again[array_key_first($again)]->query('SELECT COUNT(*) FROM orders')->fetchColumn()>0,
+            'one report reuses an immutable verified copy instead of rereading mutable source bytes');
+        $rejected=false;
+        try { iterator_to_array(OrderHistory::archives($dir,$account,new \Trademinator\Client\M6\ArchiveSession())); }
+        catch (RuntimeException) { $rejected=true; }
+        historyCheck($rejected,'a new report re-verifies source archives and rejects damage');
+    } finally { file_put_contents($archiveFile,$original);unset($readers,$again,$session); }
     mkdir($dir.'/paper',0700);
     $paper=new PDO('sqlite:'.$dir.'/paper/paper.sqlite');
     $paper->exec('CREATE TABLE runs(id TEXT,config TEXT,state TEXT,simulation_uuid TEXT)');
@@ -148,6 +173,50 @@ try {
     $matches=OrderHistory::recentSales($db,$dir,$matchArgs,false)['sales'];
     historyCheck(count($matches)===5 && array_column($matches,'id')===['later-1','later-2','later-3','later-4','later-5'],
         'Dedicated sales read returns the five most recently executed matched sales');
+
+    // Build an indexed lossless archive of the fixture, preserving sparse fill IDs.
+    $beforePages=[OrderHistory::page($db,$dir,$args,false),OrderHistory::page($db,$dir,['page'=>1]+$args,false)];
+    $beforeSales=OrderHistory::recentSales($db,$dir,$matchArgs,false);
+    \Trademinator\Client\M4\Archive::install($paper);
+    $originalOrders=$state['orders'];$positions=array_flip(array_keys($state['orders']));
+    $state['_history']=['order_positions'=>$positions,'removed'=>array_fill_keys(['orders','fills','decisions','gaps','lots'],0)];
+    $save=$paper->prepare('INSERT INTO archived_state VALUES(?,?,?,?,?,?)');
+    foreach (['orders','fills','decisions','lots'] as $kind) {
+        foreach ($state[$kind] as $key=>$item) {
+            if ($kind==='orders' && $item['status']==='open') { continue; }
+            $position=$kind==='orders'?$positions[$key]:(int)$key;$json=json_encode($item,JSON_THROW_ON_ERROR);
+            $save->execute(['run',$kind,$position,(string)$key,hash('sha256',$json),'J'.$json]);
+            $projection=$item;
+            if ($kind==='fills') { $projection['symbol']=$originalOrders[$item['order_id']]['symbol']; }
+            \Trademinator\Client\M4\HistoryReader::index($paper,'run',$kind,$position,$projection);
+            unset($state[$kind][$key]);++$state['_history']['removed'][$kind];
+            if ($kind==='orders') { unset($state['_history']['order_positions'][$key]); }
+        }
+    }
+    $paper->prepare('INSERT OR REPLACE INTO paper_history_state VALUES(?,?,?,1)')->execute(['run','lots',999]);
+    $paper->prepare('UPDATE runs SET state=? WHERE id=?')->execute([json_encode($state),'run']);
+    historyCheck(OrderHistory::page($db,$dir,$args,false)===$beforePages[0]
+        && OrderHistory::page($db,$dir,['page'=>1]+$args,false)===$beforePages[1],
+        'indexed paper history preserves pages, sparse fill IDs and linked lots');
+    historyCheck(OrderHistory::recentSales($db,$dir,$matchArgs,false)===$beforeSales,
+        'indexed five-sale selection preserves all amounts and execution ordering');
+    $ranged=iterator_to_array(OrderHistory::stream($db,$dir,['_range'=>[40002,40004]]+$args,false),false);
+    historyCheck(array_column($ranged,'id')===['later-3','later-2'],
+        'indexed date selection includes old orders with fills inside the requested period');
+    $tail=json_decode(\Trademinator\Client\M4\Archive::unpack(
+        $paper->query("SELECT payload FROM archived_state WHERE kind='fills' AND item_key='1'")->fetchColumn(),
+        $paper->query("SELECT digest FROM archived_state WHERE kind='fills' AND item_key='1'")->fetchColumn()),true);
+    $state['fills'][7]=array_replace($tail,['order_id'=>'later-0','time_ms'=>40003]);
+    $paper->prepare('UPDATE runs SET state=? WHERE id=?')->execute([json_encode($state),'run']);
+    $ranged=iterator_to_array(OrderHistory::stream($db,$dir,['_range'=>[40002,40004]]+$args,false),false);
+    historyCheck(array_column($ranged,'id')===['later-3','later-2','later-0'],
+        'archived orders retain date visibility for fills in the active tail');
+    unset($state['fills'][7]);$paper->prepare('UPDATE runs SET state=? WHERE id=?')->execute([json_encode($state),'run']);
+    $unrelated=$paper->query("SELECT * FROM archived_state WHERE kind='fills' AND item_key='1'")->fetch(PDO::FETCH_ASSOC);
+    $paper->exec("UPDATE archived_state SET payload='damaged' WHERE kind='fills' AND item_key='1'");
+    historyCheck(count(OrderHistory::page($db,$dir,['order'=>'order-19']+$args,false)['orders'])===1,
+        'one-order history does not decode an unrelated archived fill');
+    $paper->prepare("UPDATE archived_state SET payload=? WHERE kind='fills' AND item_key='1'")->execute([$unrelated['payload']]);
 
 } finally {
     unset($ledger,$db,$database,$paper);

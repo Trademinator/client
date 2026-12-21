@@ -69,6 +69,26 @@ final class Reconciler
             'client_order_id'=>$meta['client_order_id'] ?? null];
     }
 
+    /** Disposable validation excludes historical checkpoints and unrelated, proven
+     * independent currency components. Recovery snapshots remain unchanged. */
+    private function inventorySnapshot(string $account,array $batch):array
+    {
+        return $this->db->transaction(function()use($account,$batch):array {
+            $ids=(new ReplayScope($this->db))->previewMarkets($account,$batch);
+            if ($ids===null) { return $this->ledger->accountSnapshot($account,isset($batch['movement_input'])); }
+            $quoted=implode(',',array_map($this->db->pdo()->quote(...),$ids));
+            $snapshot=['account'=>$this->accounting->rows('SELECT * FROM exchange_accounts WHERE id=?',[$account])[0]];
+            foreach (['markets','orders','operations','buys_vs_sells','signal_decisions','checkpoints'] as $table) {
+                if (in_array($table,['signal_decisions','checkpoints'],true)) { $snapshot[$table]=[];continue; }
+                $scope=$table==='markets'?'id': 'market_id';
+                $filter=$scope.' IN ('.$quoted.')';
+                if ($table==='operations') { $filter='currency IN (SELECT base_currency FROM markets WHERE id IN ('.$quoted.') UNION SELECT quote_currency FROM markets WHERE id IN ('.$quoted.'))'; }
+                $snapshot[$table]=$this->accounting->rows('SELECT * FROM '.$table.' WHERE account_id=? AND '.$filter.' ORDER BY id',[$account]);
+            }
+            return $snapshot;
+        });
+    }
+
     /** Quantity attribution is independent of prices; reject it before expensive public lookups. */
     public function validateInventory(string $account, array $batch, array $settings): void
     {
@@ -96,7 +116,7 @@ final class Reconciler
             $this->inventoryPreviews[$account]['path'] = $preview->path;
             $this->inventoryPreviews[$account]['stage'] = 'copy_account';
             $copy = $preview->database();
-            (new Ledger($copy))->restoreAccountSnapshot($this->ledger->accountSnapshot($account,isset($batch['movement_input'])));
+            (new Ledger($copy))->restoreAccountSnapshot($this->inventorySnapshot($account,$batch));
             $accounting = new Accounting($copy);
             $this->inventoryPreviews[$account]['stage'] = 'ingest';
             $accounting->ingest($account, $batch, $settings);
@@ -145,7 +165,7 @@ final class Reconciler
                 }
                 $this->accounting->rebuildIfChanged($account);
                 // Resolve only a unique explicit clientOrderId match. Silence is never evidence of rejection.
-                foreach ($this->accounting->rows('SELECT * FROM orders WHERE account_id=?', [$account]) as $intent) {
+                foreach ($this->accounting->rows("SELECT * FROM orders WHERE account_id=? AND json_extract(metadata_json,'$.m3.submission')='uncertain'", [$account]) as $intent) {
                     $meta = Numbers::decode($intent['metadata_json']);
                     if (($meta['m3']['submission'] ?? '') !== 'uncertain') {
                         continue;

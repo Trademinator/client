@@ -16,7 +16,7 @@ function legacy(string $path,string $account):void {
     foreach ($rows as $row) {
         $pdo->prepare('INSERT INTO checkpoints('.implode(',',array_keys($row)).') VALUES('.implode(',',array_fill(0,count($row),'?')).')')->execute(array_values($row));
     }
-    $pdo->exec('DROP TABLE transfer_label_archive; DROP TABLE movement_review_archive; DROP INDEX transfer_labels_archivable; DROP INDEX movement_reviews_archivable');
+    $pdo->exec('DROP TRIGGER IF EXISTS order_history_INSERT; DROP TRIGGER IF EXISTS order_history_UPDATE; DROP TRIGGER IF EXISTS order_history_DELETE; DROP TABLE order_history_fills; DROP TABLE order_history_index; DROP TABLE order_history_cursor; DROP TABLE transfer_label_archive; DROP TABLE movement_review_archive; DROP INDEX transfer_labels_archivable; DROP INDEX movement_reviews_archivable');
     $pdo->exec('DROP TABLE checkpoint_archive');$pdo->exec('DELETE FROM schema_migrations WHERE version>=8');$pdo->commit();
     $pdo->exec('PRAGMA wal_checkpoint(TRUNCATE)');
 }

@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 namespace Trademinator\Client\M6;
+use Trademinator\Client\M3\Numbers;
 
 use DateTimeImmutable;
 use DateTimeZone;
@@ -303,6 +304,7 @@ final class Performance
 
     private function calculate(PDO $db,string $dir,?PDO $store,array $accounts,array $args,bool $owner,int $from,int $to):array
     {
+        $archiveSession=new ArchiveSession();
         $orders=$filled=$partial=$cancelled=$expired=$rejected=$incomplete=$wins=$losses=$flat=$excluded=0;
         $profit=$cost=$fees=$expenses=$contributions=$gains=$lost=$traded='0';
         $feeComplete=$flowComplete=$ratesComplete=$tradeComplete=true;
@@ -327,7 +329,7 @@ final class Performance
             $venue=$a['exchange'];$id=$a['id'];
             $this->scope=self::scope($a);
             $profitByQuote=[];
-            $query=['mode'=>$a['mode'],'account'=>$id,'symbol'=>$args['symbol']??'','_cycles'=>false];
+            $query=['mode'=>$a['mode'],'account'=>$id,'symbol'=>$args['symbol']??'','_cycles'=>false,'_range'=>[$from,$to],'_archive_session'=>$archiveSession];
             if (isset($a['simulation'])) { $query['simulation']=$a['simulation']; }
             $lots=[];$matches=[];
             foreach (OrderHistory::stream($db,$dir,$query,$owner) as $o) {
@@ -394,10 +396,11 @@ final class Performance
                 }
             }
             foreach ($matches as [$lot,$sold]) {
+                if (!array_key_exists($lot,$lots)) { $lots[$lot]=OrderHistory::acquiredAt($db,$dir,$a,$lot,$archiveSession); }
                 if (isset($lots[$lot]) && $lots[$lot]<=$sold) { $ages[]=($sold-$lots[$lot])/86400000; }
             }
             if ($a['mode']==='live' && !$tradeFilter) {
-                foreach (self::movements($db,$dir,$id,$from,$to) as $row) {
+                foreach (self::movements($db,$dir,$id,$from,$to,$archiveSession) as $row) {
                     $asset=$row['currency'];$at=$row['ms'];
                     if (!self::matches($args,['asset'=>$asset]) || (!empty($args['symbol']) && !in_array($asset,explode('/',$args['symbol']),true))
                         || (!empty($args['base']) && $asset!==$args['base']) || (!empty($args['quote']) && $asset!==$args['quote'])) { continue; }
@@ -508,22 +511,25 @@ final class Performance
     }
 
     /** Return only the latest version of each operation across the active archive chain. */
-    private static function movements(PDO $db,string $dir,string $account,int $from,int $to):iterable
+    private static function movements(PDO $db,string $dir,string $account,int $from,int $to,ArchiveSession $session):iterable
     {
-        $sources=static function()use($db,$dir,$account):iterable {
-            yield $db;
-            yield from OrderHistory::archives($dir,$account);
+        $sources=static function()use($db,$dir,$account,$session):iterable {
+            yield $db;yield from OrderHistory::archives($dir,$account,$session);
         };
-        $seen=[];
+        $newer=[];
         foreach ($sources() as $source) {
-            $query=$source->prepare('SELECT * FROM operations WHERE account_id=? ORDER BY occurred_at,id');
-            $query->execute([$account]);
+            $query=$source->prepare('SELECT * FROM operations WHERE account_id=? AND occurred_at>=? AND occurred_at<? ORDER BY occurred_at,id');
+            $query->execute([$account,Numbers::iso($from),Numbers::iso($to)]);
             foreach ($query as $row) {
-                if (isset($seen[$row['exchange_operation_id']])) { continue; }
-                $seen[$row['exchange_operation_id']]=true;
-                $ms=self::ms($row['occurred_at']);
-                if ($ms>=$from && $ms<$to) { yield $row+['ms'=>$ms]; }
+                $superseded=false;
+                foreach ($newer as $prior) {
+                    $q=$prior->prepare('SELECT 1 FROM operations WHERE account_id=? AND exchange_operation_id=? LIMIT 1');
+                    $q->execute([$account,$row['exchange_operation_id']]);
+                    if ($q->fetchColumn()) { $superseded=true;break; }
+                }
+                if (!$superseded) { yield $row+['ms'=>self::ms($row['occurred_at'])]; }
             }
+            $newer[]=$source;
         }
     }
 
@@ -628,7 +634,7 @@ final class Performance
         if ($account['mode']==='paper') {
             $db=self::database($dir.'/paper/paper.sqlite');
             if (!$db) { return; }
-            $run=\Trademinator\Client\M4\Archive::read($db,$account['id']);
+            $run=\Trademinator\Client\M4\Archive::read($db,$account['id'],false);
             if (!$run || $run['simulation_uuid']!==$account['simulation']) { return; }
             $state=$run['state'];
             $config=$run['config']['markets'];
@@ -639,7 +645,11 @@ final class Performance
                 $cost=$lot['remaining_cost']??($price===null?null:D::mul($price,$lot['remaining']));
                 $at=null;
                 if (preg_match('/^fill-(\d+)$/D',$lot['id'],$m)) {
-                    $at=$state['fills'][(int)$m[1]-1]['time_ms']??null;
+                    $index=(int)$m[1]-1;$at=$state['fills'][$index]['time_ms']??null;
+                    if ($at===null && isset($state['_history'])) {
+                        $q=$db->prepare("SELECT payload,digest FROM archived_state WHERE run_id=? AND kind='fills' AND item_key=?");$q->execute([$account['id'],(string)$index]);$fill=$q->fetch(PDO::FETCH_ASSOC);$q->closeCursor();
+                        if ($fill) { $at=json_decode(\Trademinator\Client\M4\Archive::unpack($fill['payload'],$fill['digest']),true,512,JSON_THROW_ON_ERROR)['time_ms']; }
+                    }
                 }
                 $lots[$lot['symbol']][]=[$lot['remaining'],$cost,$at];
             }

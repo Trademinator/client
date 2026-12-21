@@ -66,14 +66,43 @@ final class FinancialPreparation
             $prices=new Prices($publicClient,$account,$this->settings['timeout_ms'],$this->mappings);
             $this->priceTasks[$id]=$prices;
             try {
-                $storedDeposits=array_column($this->accounting->rows(
-                    "SELECT * FROM operations WHERE account_id=? AND kind='deposit'",[$id]),null,'exchange_operation_id');
-                $deposits=[];
-                foreach ($batch['operations'] as $op) {
-                    if ($op['kind']==='deposit' && !isset($op['ndax_dust'])) { $deposits[$op['id']]=$op; }
+                $cache=new WorkCache($this->db,'deposit_pricing',['operations','markets','exchange_accounts']);
+                $token=$cache->token([$id,$this->settings['accounts']]);
+                $storedDeposits=$cache->get($id,$token);
+                if ($storedDeposits===null) {
+                    $quotes=[];
+                    foreach ($this->settings['accounts'] as $other) {
+                        if ($other['account_id']!==$id) { $quotes[]=$other['valuation_quote']; }
+                    }
+                    $sourceQuotes="SELECT quote_currency AS quote FROM markets WHERE base_currency=o.currency AND account_id<>o.account_id";
+                    $params=[];
+                    foreach (array_unique($quotes) as $quote) { $sourceQuotes.=' UNION SELECT ?';$params[]=$quote; }
+                    $sql="SELECT o.* FROM operations o LEFT JOIN markets m ON m.id=o.market_id
+                        WHERE o.account_id=? AND o.kind='deposit'
+                        AND json_extract(o.metadata_json,'$.m3.transfer') IS NULL
+                        AND json_extract(o.metadata_json,'$.m3.evidence.ndax_dust') IS NULL
+                        AND (o.market_id IS NULL OR
+                            ((json_extract(o.metadata_json,'$.m3.evidence.income') IS NOT NULL
+                                OR json_extract(o.metadata_json,'$.m3.evidence.exchange_event') IS NOT NULL) AND o.price_basis IS NULL)
+                            OR (json_extract(o.metadata_json,'$.m3.evidence.income') IS NULL
+                                AND json_extract(o.metadata_json,'$.m3.evidence.exchange_event') IS NULL
+                                AND EXISTS(SELECT 1 FROM ($sourceQuotes) q WHERE q.quote<>m.quote_currency
+                                    AND json_extract(o.metadata_json,'$.m3.fx_rates.' || q.quote) IS NULL)))";
+                    $storedDeposits=array_column($this->accounting->rows($sql,[$id,...$params]),null,'exchange_operation_id');
+                    $cache->put($id,$token,$storedDeposits);
                 }
-                // A sender can reveal its cost denomination after the deposit
-                // leaves the REST overlap. Retry only missing transfer rates.
+                $deposits=[];
+                $lookup=$this->db->pdo()->prepare("SELECT * FROM operations WHERE account_id=? AND exchange_operation_id=? AND kind='deposit'");
+                foreach ($batch['operations'] as $op) {
+                    if ($op['kind']!=='deposit' || isset($op['ndax_dust'])) { continue; }
+                    $deposits[$op['id']]=$op;
+                    if (!isset($storedDeposits[$op['id']])) {
+                        $lookup->execute([$id,$op['id']]);$existing=$lookup->fetch();$lookup->closeCursor();
+                        if ($existing) { $storedDeposits[$op['id']]=$existing; }
+                    }
+                }
+                // Missing rates remain pending even outside the exchange overlap.
+                // A newly discovered sender denomination invalidates this work set.
                 foreach ($storedDeposits as $operationId=>$row) {
                     $deposits[$operationId]??=['id'=>$operationId,'currency'=>$row['currency'],
                         'timestamp'=>Numbers::ms($row['occurred_at'])];

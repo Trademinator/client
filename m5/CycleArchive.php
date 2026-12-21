@@ -15,6 +15,10 @@ final class CycleArchive
     {
         $version=(int)$db->query('PRAGMA user_version')->fetchColumn();
         if ($version>2) { throw new RuntimeException('Live journal schema is newer than this Client.'); }
+        $db->exec('CREATE TABLE IF NOT EXISTS cycle_scan_cursors(
+            account_id TEXT NOT NULL,exchange TEXT NOT NULL,symbol TEXT NOT NULL,after_sequence INTEGER NOT NULL,
+            PRIMARY KEY(account_id,exchange,symbol)) WITHOUT ROWID;
+            CREATE INDEX IF NOT EXISTS market_cycle_events_sequence_scope ON market_cycle_events(account_id,exchange,symbol,sequence)');
         if ($version>=1) { return; }
         $db->beginTransaction();
         try {
@@ -87,16 +91,39 @@ final class CycleArchive
         if ($backfill) { $db->prepare('UPDATE cycle_archive_state SET indexed_through=? WHERE id=1')->execute([$through]); }
         $indexed=count($backfill);unset($backfill,$row);
 
-        // Keep every event of the current slot. Older slots must end with an explicit
-        // completed/awaiting phase; unresolved or orphaned evidence is never eligible.
-        $q=$db->prepare("SELECT e.* FROM market_cycle_events e JOIN market_cycles c
-            ON c.account_id=e.account_id AND c.exchange=e.exchange AND c.symbol=e.symbol
-            WHERE e.slot<c.slot".($market===null?'':' AND e.account_id=? AND e.exchange=? AND e.symbol=?')."
-            AND (SELECT last.phase FROM market_cycle_events last WHERE last.account_id=e.account_id
-                AND last.exchange=e.exchange AND last.symbol=e.symbol AND last.slot=e.slot
-                ORDER BY last.sequence DESC LIMIT 1) IN ('complete','awaiting_evaluation')
-            ORDER BY e.sequence LIMIT ".self::BATCH);
-        $q->execute($market===null?[]:self::key($market));$rows=self::batch($q);
+        // Scan at most BATCH source rows, including protected rows. The cursor
+        // wraps so a previously unresolved slot can become eligible later.
+        $scope=$market===null?['','','']:self::key($market);
+        $cursor=$db->prepare('SELECT after_sequence FROM cycle_scan_cursors WHERE account_id=? AND exchange=? AND symbol=?');
+        $cursor->execute($scope);$after=(int)$cursor->fetchColumn();$cursor->closeCursor();
+        $q=$db->prepare('SELECT sequence,account_id,exchange,symbol,slot FROM market_cycle_events WHERE sequence>?'.
+            ($market===null?'':' AND account_id=? AND exchange=? AND symbol=?').' ORDER BY sequence LIMIT '.self::BATCH);
+        $q->execute($market===null?[$after]:[$after,...$scope]);$candidates=$q->fetchAll(PDO::FETCH_ASSOC);$q->closeCursor();
+        $eligible=$db->prepare("SELECT 1 FROM market_cycles c WHERE c.account_id=? AND c.exchange=? AND c.symbol=? AND c.slot>?
+            AND (SELECT phase FROM market_cycle_events WHERE account_id=? AND exchange=? AND symbol=? AND slot=?
+                 ORDER BY sequence DESC LIMIT 1) IN ('complete','awaiting_evaluation')");
+        $rows=[];$bytes=0;
+        $payload=$db->prepare('SELECT * FROM market_cycle_events WHERE sequence=?');
+        foreach ($candidates as $row) {
+            $key=[...self::key($row),$row['slot']];$eligible->execute([...$key,...$key]);
+            $ok=(bool)$eligible->fetchColumn();$eligible->closeCursor();
+            if ($ok) {
+                $payload->execute([$row['sequence']]);$row=$payload->fetch(PDO::FETCH_ASSOC);$payload->closeCursor();
+                $size=strlen(json_encode($row,JSON_THROW_ON_ERROR));
+                if ($rows && $bytes+$size>self::BYTES) { break; }
+                $rows[]=$row;$bytes+=$size;
+            }
+            $after=(int)$row['sequence'];
+            if ($bytes>=self::BYTES) { break; }
+        }
+        $end=$db->prepare('SELECT MAX(sequence) FROM market_cycle_events'.
+            ($market===null?'':' WHERE account_id=? AND exchange=? AND symbol=?'));
+        $end->execute($market===null?[]:$scope);
+        if (!$candidates || $after>=(int)$end->fetchColumn()) { $after=0; }
+        $end->closeCursor();
+        $db->prepare('INSERT INTO cycle_scan_cursors VALUES(?,?,?,?) ON CONFLICT(account_id,exchange,symbol)
+            DO UPDATE SET after_sequence=excluded.after_sequence')->execute([...$scope,$after]);
+        unset($candidates,$row);
         if (!$rows) { return ['indexed'=>$indexed,'archived'=>0]; }
         $json=json_encode($rows,JSON_THROW_ON_ERROR);
         $packed=function_exists('gzdeflate')?gzdeflate($json,6):false;

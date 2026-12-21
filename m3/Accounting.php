@@ -15,6 +15,7 @@ final class Accounting
     public function __construct(private Database $db)
     {
         $this->ledger = new Ledger($db);
+        if (!$db->readOnly()) { new ReplayScope($db); }
     }
     public function rows(string $sql, array $args = []): array
     {
@@ -384,8 +385,9 @@ final class Accounting
     public function rebuildIfChanged(string $account): bool
     {
         return $this->db->transaction(function () use ($account): bool {
+            \Trademinator\Client\M1\HistoryIndex::maintain($this->db->pdo());
             if ((new AccountingReplay($this->db))->rebuilt($account)) { return false; }
-            $this->rebuild($account);
+            $this->replay($account,null,(new ReplayScope($this->db))->markets($account));
             return true;
         });
     }
@@ -393,28 +395,38 @@ final class Accounting
     /** Explicit full replay: recovery, hard-point and weekly verification must never skip it. */
     public function rebuild(string $account, ?callable $cooperate=null): void
     {
+        $this->replay($account,$cooperate,null);
+    }
+
+    private function replay(string $account,?callable $cooperate,?array $marketIds):void
+    {
         // Only an isolated replay may yield while holding a write transaction.
         if ($cooperate!==null && $this->db->path()!==':memory:') {
             throw new RuntimeException('Cannot yield while rebuilding a persistent ledger.');
         }
-        $this->db->transaction(function () use ($account,$cooperate): void {
+        $this->db->transaction(function () use ($account,$cooperate,$marketIds): void {
             \Trademinator\Client\M1\LedgerCache::forget($this->db, $account);
             $replay = new AccountingReplay($this->db);
             $replay->forgetRebuild($account);
-            $this->bindCashOperations($account);
-            $this->bindQuoteMarkets($account);
-            $markets = $this->rows('SELECT * FROM markets WHERE account_id=? ORDER BY symbol', [$account]);
+            if ($marketIds===null) { $this->bindCashOperations($account);$this->bindQuoteMarkets($account); }
+            $scope='';$opScope='';
+            if ($marketIds!==null) {
+                $quoted=implode(',',array_map($this->db->pdo()->quote(...),$marketIds));
+                $scope=' AND market_id IN ('.$quoted.')';
+                $opScope=' AND currency IN (SELECT base_currency FROM markets WHERE id IN ('.$quoted.') UNION SELECT quote_currency FROM markets WHERE id IN ('.$quoted.'))';
+            }
+            $markets = $this->rows('SELECT * FROM markets WHERE account_id=?'.($marketIds===null?'':' AND id IN ('.$quoted.')').' ORDER BY symbol', [$account]);
             $marketMap = array_column($markets, null, 'id');
             $byCurrency = [];
             foreach ($markets as $market) { $byCurrency[$market['base_currency']][] = $market['id']; }
-            $old = $this->rows('SELECT * FROM buys_vs_sells WHERE account_id=? ORDER BY allocation_key', [$account]);
+            $old = $this->rows('SELECT * FROM buys_vs_sells WHERE account_id=?'.$scope.' ORDER BY allocation_key', [$account]);
             $previousDebits = [];
             $previousWithdrawals = [];
             $previousProfit = [];
             $profitEvents = [];
-            $this->execute('DELETE FROM buys_vs_sells WHERE account_id=?', [$account]);
+            $this->execute('DELETE FROM buys_vs_sells WHERE account_id=?'.$scope, [$account]);
             foreach (['orders','operations'] as $table) {
-                foreach ($this->rows('SELECT * FROM '.$table.' WHERE account_id=?', [$account]) as $row) {
+                foreach ($this->rows('SELECT * FROM '.$table.' WHERE account_id=?'.($table==='orders'?$scope:$opScope), [$account]) as $row) {
                     $meta = Numbers::decode($row['metadata_json']);
                     if (isset($meta['m3']['profit_accounting'])) {
                         $previousProfit[$table.':'.$row['id']]=$meta['m3']['profit_accounting'];
@@ -431,7 +443,7 @@ final class Accounting
                     }
                 }
             }
-            $this->execute("UPDATE operations SET lot_consumptions_json='{}' WHERE account_id=? AND kind='withdrawal'", [$account]);
+            $this->execute("UPDATE operations SET lot_consumptions_json='{}' WHERE account_id=? AND kind='withdrawal'".$opScope, [$account]);
             $pool = [];
             foreach ($markets as $market) {
                 foreach ($this->ledger->marketLots($market['id'], false) as $lot) {
@@ -452,7 +464,7 @@ final class Accounting
             }
             $dust = new NdaxDustBasis();
             $events = [];
-            foreach ($this->rows('SELECT * FROM orders WHERE account_id=?', [$account]) as $order) {
+            foreach ($this->rows('SELECT * FROM orders WHERE account_id=?'.$scope, [$account]) as $order) {
                 if ($cooperate) { $cooperate(); }
                 $market = $marketMap[$order['market_id']];
                 $meta = Numbers::decode($order['metadata_json']);
@@ -485,7 +497,7 @@ final class Accounting
                     }
                 }
             }
-            foreach ($this->rows('SELECT * FROM operations WHERE account_id=?', [$account]) as $op) {
+            foreach ($this->rows('SELECT * FROM operations WHERE account_id=?'.$opScope, [$account]) as $op) {
                 $conversion=Numbers::decode($op['metadata_json'])['m3']['evidence']['ndax_dust']??null;
                 if ($conversion && $op['kind']==='deposit') { $dust->register($op,$conversion,$marketMap); }
                 $event = ['at' => $op['occurred_at'], 'sequence' => [$op['exchange_operation_id']],
@@ -507,9 +519,9 @@ final class Accounting
             // Each currency has its own inventory; unrelated currencies cannot
             // create an ambiguous same-timestamp key group for one another.
             $ordered=[];
-            foreach ($byCurrency as $currency=>$marketIds) {
+            foreach ($byCurrency as $currency=>$currencyMarkets) {
                 $inventory=array_filter($pool,static fn(array $lot):bool=>$lot['currency']===$currency);
-                $ordered+=Profit::ordered($inventory,$account,$currency,$marketMap[$marketIds[0]]['quote_currency']);
+                $ordered+=Profit::ordered($inventory,$account,$currency,$marketMap[$currencyMarkets[0]]['quote_currency']);
             }
             $pool=$ordered;
             $allocations = []; $withdrawals = []; $debits = [];
@@ -648,7 +660,7 @@ final class Accounting
                 || $nonempty($previousWithdrawals) != $nonempty($withdrawals) || $previousProfit != $profitEvents) {
                 foreach ($markets as $market) { $this->touch($account, $market['id']); }
             }
-            if ($cooperate === null) { $replay->rememberRebuild($account); }
+            if ($cooperate === null) { (new ReplayScope($this->db))->remember($account,$marketIds!==null);$replay->rememberRebuild($account); }
         });
     }
 }
