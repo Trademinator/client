@@ -39,6 +39,7 @@ final class Performance
                 PRIMARY KEY(scope,ms)) WITHOUT ROWID;
                 CREATE INDEX IF NOT EXISTS valuation_rollup ON valuations(event,ms);
                 CREATE TABLE IF NOT EXISTS current(scope TEXT PRIMARY KEY,ms INTEGER,digest TEXT,payload TEXT) WITHOUT ROWID');
+            ValuationArchive::install($db);
         }
         return $db;
     }
@@ -57,7 +58,6 @@ final class Performance
             $store=self::database($dir.'/valuations.sqlite',true);
             if (!$store) { return; }
             $read=$store->prepare('SELECT * FROM current WHERE scope=?');
-            $record=$store->prepare('INSERT OR REPLACE INTO valuations VALUES(?,?,?,?,?,?)');
             $latest=$store->prepare('INSERT OR REPLACE INTO current VALUES(?,?,?,?)');
             $store->beginTransaction();
             foreach ($operations['accounts'] as $a) {
@@ -83,11 +83,11 @@ final class Performance
                 if ($event) {
                     // Preserve the last observation before a wallet change, even inside one 15-minute bucket.
                     $old=self::value(json_decode($prev['payload'],true,32,JSON_THROW_ON_ERROR),'USD',(int)$prev['ms']);
-                    $record->execute([$scope,$prev['ms'],$prev['digest'],1,$old['total'],$prev['payload']]);
+                    ValuationArchive::write($store,[$scope,$prev['ms'],$prev['digest'],1,$old['total'],$prev['payload']]);
                 }
                 if ($due || $event) {
                     $v=self::value(compact('wallet','markets'),'USD',$now);
-                    $record->execute([$scope,$now,$digest,(int)$event,$v['total'],$payload]);
+                    ValuationArchive::write($store,[$scope,$now,$digest,(int)$event,$v['total'],$payload]);
                 }
                 $latest->execute([$scope,$now,$digest,$payload]);
             }
@@ -98,26 +98,12 @@ final class Performance
         }
     }
 
-    /** Run outside the trading loop. Keep daily OHLC, interval closes, gaps and every event pair. */
-    public static function compact(string $dir,int $now):void
+    /** One bounded lossless pass in the existing background valuation worker. */
+    public static function compact(string $dir,int $now):array
     {
-        if (!is_file($dir.'/valuations.sqlite')) { return; }
+        if (!is_file($dir.'/valuations.sqlite')) { return ['archived'=>0,'scanned'=>0]; }
         $db=self::database($dir.'/valuations.sqlite',true);
-        if (!$db) { return; }
-        foreach ([[1,30,3600000],[30,365,21600000],[365,100000,self::DAY]] as [$age,$limit,$width]) {
-            $stmt=$db->prepare("WITH buckets AS (
-                SELECT scope,ms,event,
-                    row_number() OVER (PARTITION BY scope,ms/86400000 ORDER BY ms) AS first,
-                    row_number() OVER (PARTITION BY scope,ms/$width ORDER BY ms DESC) AS last,
-                    row_number() OVER (PARTITION BY scope,ms/86400000 ORDER BY usd IS NULL,usd,ms) AS low,
-                    row_number() OVER (PARTITION BY scope,ms/86400000 ORDER BY usd DESC,ms) AS high,
-                    CASE WHEN usd IS NULL THEN row_number() OVER
-                        (PARTITION BY scope,ms/$width,usd IS NULL ORDER BY ms) ELSE 2 END AS gap
-                FROM valuations WHERE ms>=? AND ms<?)
-                DELETE FROM valuations WHERE (scope,ms) IN
-                (SELECT scope,ms FROM buckets WHERE event=0 AND first>1 AND last>1 AND low>1 AND high>1 AND gap>1 LIMIT 2048)");
-            $stmt->execute([$now-$limit*self::DAY,$now-$age*self::DAY]);
-        }
+        return $db?ValuationArchive::compact($db,$now):['archived'=>0,'scanned'=>0];
     }
 
     private static function period(string $period):int
@@ -174,9 +160,7 @@ final class Performance
         if (array_key_exists($key,$this->fx)) { return $this->fx[$key]; }
         if (count($this->fx)>4096) { $this->fx=[]; }
         if ($this->store!==null) {
-            $q=$this->store->prepare('SELECT payload FROM valuations WHERE scope=? AND ms<=? AND ms>=? ORDER BY ms DESC LIMIT 1');
-            $q->execute([$this->scope,$ms,$ms-self::DAY]);
-            $record=$q->fetchColumn();
+            $record=ValuationArchive::latest($this->store,$this->scope,$ms-self::DAY,$ms)['payload']??null;
             if (is_string($record)) {
                 $r=self::rate(json_decode($record,true,32,JSON_THROW_ON_ERROR)['markets'],$asset,$this->currency,$ms);
                 if ($r!==null) { return $this->fx[$key]=$r; }
@@ -548,11 +532,9 @@ final class Performance
         $points=[];$last=null;
         if ($store) {
             $scope=self::scope($account);
-            $q=$store->prepare('SELECT ms,payload FROM valuations WHERE scope=? AND ms>=? AND ms<?
-                UNION SELECT ms,payload FROM current WHERE scope=? AND ms>=? AND ms<? ORDER BY ms');
-            $q->execute([$scope,$start,$end,$scope,$start,$end]);
+            $rows=ValuationArchive::range($store,$scope,$start,$end,true);
             $now=(int)(microtime(true)*1000);
-            foreach ($q as $row) {
+            foreach ($rows as $row) {
                 $at=(int)$row['ms'];
                 $s=json_decode($row['payload'],true,32,JSON_THROW_ON_ERROR);
                 $last=self::value($s,$this->currency,$at)+['ms'=>$at,'markets'=>$s['markets']];

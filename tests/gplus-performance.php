@@ -4,6 +4,7 @@ require dirname(__DIR__).'/vendor/autoload.php';
 require dirname(__DIR__).'/m1/bootstrap.php';
 
 use Trademinator\Client\M6\Performance as P;
+use Trademinator\Client\M6\ValuationArchive as V;
 
 $checks=0;
 function perfAssert(bool $condition,string $label):void
@@ -40,8 +41,10 @@ try {
     perfAssert((int)$snap->query('SELECT count(*) FROM valuations WHERE event=1')->fetchColumn()===2,
         'Retain the evidence before and after a wallet change');
     P::compact($dir,$at+400*86400000);
-    perfAssert((int)$snap->query('SELECT count(*) FROM valuations WHERE event=1')->fetchColumn()===2,
-        'Long-term consolidation never evicts event snapshots');
+    $scope=json_encode(['paper','one','sample']);
+    $history=iterator_to_array(V::range($snap,$scope,0,PHP_INT_MAX));
+    perfAssert(count(array_filter($history,fn($row)=>$row['event']===1))===2,
+        'Lossless archival retains both wallet-change event snapshots');
     $paper=new PDO('sqlite:'.$dir.'/paper/paper.sqlite');
     $paper->exec('CREATE TABLE runs(id TEXT PRIMARY KEY,simulation_uuid TEXT,config TEXT,state TEXT)');
     $config=['execution_exchange'=>'kraken','markets'=>['ETH/USD'=>['tick_size'=>'0.01']]];
@@ -81,8 +84,8 @@ try {
         P::observe($dir,['accounts'=>[$roll],'time'=>$ms]);
     }
     P::compact($dir,$at+400*86400000);
-    $rows=$snap->query('SELECT usd FROM valuations WHERE ms>='.$next.' ORDER BY ms')->fetchAll(PDO::FETCH_COLUMN);
-    perfAssert(array_map('intval',$rows)===[5,11,4,9],'Long-term rollup preserves first, last, high and low USD values');
+    $rows=array_column(iterator_to_array(V::range($snap,$scope,$next,PHP_INT_MAX)),'usd');
+    perfAssert(array_map('intval',$rows)===array_map('intval',$prices),'Lossless archival preserves every price sample, including daily extrema');
     $roll['markets']=[];
     P::observe($dir,['accounts'=>[$roll],'time'=>$next+12*900000]);
     $roll['markets']=[['symbol'=>'ETH/USD','current'=>'11','period'=>'4h','at'=>$next+13*900000]];

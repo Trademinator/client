@@ -41,6 +41,7 @@
         ]
     },
     "scripts": {
+        "test:valuation-archive": "@php tests/m6-valuation-archive.php",
         "test:review-archive": ["@php tests/m3-review-archive.php", "@php tests/m1-schema9.php"],
         "test:queue-archive": "@php tests/m6-queue-archive.php",
         "test:managed-archive": "@php tests/m5-managed-archive.php",
@@ -61,6 +62,7 @@
         ],
         "test:m61a": ["@php tests/m61a.php", "@php tests/m61a-storage.php"],
         "test": [
+            "@test:valuation-archive",
             "@test:review-archive",
             "@test:queue-archive",
             "@test:managed-archive",
@@ -243,6 +245,7 @@
         ],
         "test:m5-qualification": "@php tests/m5-qualification.php",
         "test:m61g-plus": [
+            "@test:valuation-archive",
             "@php tests/gplus-visibility.php",
             "@php tests/gplus-charts.php",
             "@php tests/gplus-history.php",
@@ -261,6 +264,7 @@
         "test:m61e": ["@php tests/m61e.php", "@php tests/m61a.php"],
         "test:m61b": ["@php tests/m61b.php"],
         "test:m6": [
+            "@test:valuation-archive",
             "@test:queue-archive",
             "@test:m61b",
             "@php tests/m6-auth.php",

@@ -20,8 +20,10 @@ try {
     $owner=$packet['owner']===true;
     if ($command==='valuations.record') {
         Performance::observe($dir,$args);
-        if ($compact && Resources::allow($dir,'maintenance')) {
+        if (Resources::allow($dir,'maintenance')) {
             Performance::compact($dir,(int)$args['time']);
+        }
+        if ($compact && Resources::allow($dir,'maintenance')) {
             QueueArchive::maintain($dir);
             \Trademinator\Client\M3\ReviewArchive::maintain($dir);
         }

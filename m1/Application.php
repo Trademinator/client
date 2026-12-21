@@ -269,12 +269,16 @@ final class Application
                 });
                 try { return $daemon->run((int)$seconds); } finally { $live?->close(); $paper?->close(); $exchange?->close(); }
             }
-            if (!in_array($command,['init','check','backup','review-compact','checkpoint-compact','cycle-compact','managed-compact','queue-compact','hard-t0','hard-t1-propose','hard-restore','recover'],true)) {
+            if (!in_array($command,['init','check','backup','review-compact','valuation-compact','checkpoint-compact','cycle-compact','managed-compact','queue-compact','hard-t0','hard-t1-propose','hard-restore','recover'],true)) {
                 throw new RuntimeException('Unknown command. See help.');
             }
             $paths = new Paths($config);
             $lock = $paths->acquireLock();
             try {
+                if ($command === 'valuation-compact') {
+                    self::output(\Trademinator\Client\M6\Performance::compact($config->dataDir,(int)floor(microtime(true)*1000)));
+                    return 0;
+                }
                 if ($command === 'queue-compact') {
                     self::output(\Trademinator\Client\M6\QueueArchive::maintain($config->dataDir));
                     return 0;
@@ -383,6 +387,7 @@ Trademinator Client M6 — local Web UI and activity
   php bin/client.php review-compact [--account=UUID] [--config=PATH]
   php bin/client.php checkpoint-compact --account=UUID [--config=PATH]
   php bin/client.php cycle-compact [--config=PATH]
+  php bin/client.php valuation-compact [--config=PATH]
   php bin/client.php queue-compact [--config=PATH]
   php bin/client.php managed-compact --account=UUID --exchange=ID --symbol=BASE/QUOTE [--config=PATH]
   php bin/client.php account-add --exchange=bitso --label=paper [--config=PATH]
