@@ -2,7 +2,7 @@
 declare(strict_types=1);
 
 use Trademinator\Client\M1\Config;
-use Trademinator\Client\M6\{ChartStore,OrderHistory,Performance,Resources};
+use Trademinator\Client\M6\{ChartStore,OrderHistory,Performance,QueueArchive,Resources};
 
 if (PHP_SAPI!=='cli') { exit(1); }
 umask(0077);
@@ -22,6 +22,7 @@ try {
         Performance::observe($dir,$args);
         if ($compact && Resources::allow($dir,'maintenance')) {
             Performance::compact($dir,(int)$args['time']);
+            QueueArchive::maintain($dir);
         }
         exit(0);
     }

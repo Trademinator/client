@@ -41,6 +41,7 @@
         ]
     },
     "scripts": {
+        "test:queue-archive": "@php tests/m6-queue-archive.php",
         "test:managed-archive": "@php tests/m5-managed-archive.php",
         "test:cycle-archive": [
             "@php tests/m5-cycle-archive.php",
@@ -59,6 +60,7 @@
         ],
         "test:m61a": ["@php tests/m61a.php", "@php tests/m61a-storage.php"],
         "test": [
+            "@test:queue-archive",
             "@test:managed-archive",
             "@test:cycle-archive",
             "@test:profit",
@@ -256,6 +258,7 @@
         "test:m61e": ["@php tests/m61e.php", "@php tests/m61a.php"],
         "test:m61b": ["@php tests/m61b.php"],
         "test:m6": [
+            "@test:queue-archive",
             "@test:m61b",
             "@php tests/m6-auth.php",
             "@php tests/m6-refresh.php",

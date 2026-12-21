@@ -269,28 +269,21 @@ final class OrderHistory
         $file=$dir.'/live/queue-estimates.sqlite';
         if (is_link(dirname($file)) || !is_dir(dirname($file))) { return; }
         foreach (['','-journal','-wal','-shm'] as $suffix) { if (is_link($file.$suffix)) { return; } }
-        $cache=new PDO('sqlite:'.$file);
-        chmod($file,0600);
-        $cache->exec('PRAGMA busy_timeout=0; PRAGMA trusted_schema=OFF;
-            CREATE TABLE IF NOT EXISTS positions(account TEXT, symbol TEXT, id TEXT, at_ms INTEGER, initial TEXT,
-            current_json TEXT, PRIMARY KEY(account,symbol,id))');
-        $save=$cache->prepare('INSERT INTO positions VALUES(?,?,?,?,?,?) ON CONFLICT(account,symbol,id)
-            DO UPDATE SET current_json=excluded.current_json,at_ms=excluded.at_ms WHERE excluded.at_ms>positions.at_ms');
+        $cache=QueueArchive::open($file,true);if (!$cache) { return; }
+        QueueArchive::install($cache,'positions');
         foreach ($orders as $id=>$order) {
             $position=$strategy->orderPosition($order,isset($placed[$id]));
             if (!isset($position['at_ms'])) { continue; }
             $original=array_intersect_key($position,array_flip(['original_eta','original_ahead','decision']));
             unset($position['decision']);
-            $save->execute([$market['account_id'],$market['symbol'],$id,$position['at_ms'],
-                Numbers::json($original),Numbers::json($position)]);
+            QueueArchive::write($cache,'positions',['account'=>$market['account_id'],'symbol'=>$market['symbol'],'id'=>(string)$id,
+                'at_ms'=>$position['at_ms'],'initial'=>Numbers::json($original),'current_json'=>Numbers::json($position)]);
         }
     }
 
     private static function position(PDO $db,string $account,string $symbol,string $id,bool $owner):array
     {
-        $q=$db->prepare('SELECT initial,current_json FROM positions WHERE account=? AND symbol=? AND id=?');
-        $q->execute([$account,$symbol,$id]);
-        $row=$q->fetch();
+        $row=(QueueArchive::reader($db,'positions'))([$account,$symbol,$id]);
         if (!$row) { return []; }
         $initial=Numbers::decode($row['initial']);
         $current=Numbers::decode($row['current_json']);
@@ -359,14 +352,11 @@ final class OrderHistory
         $file=$dir.'/paper/queue-estimates.sqlite';
         if (is_link(dirname($file))) { return; }
         foreach (['','-journal','-wal','-shm'] as $suffix) { if (is_link($file.$suffix)) { return; } }
-        $db=new PDO('sqlite:'.$file);
-        chmod($file,0600);
-        $db->exec('PRAGMA busy_timeout=0; PRAGMA trusted_schema=OFF;
-            CREATE TABLE IF NOT EXISTS origins(simulation TEXT, order_id TEXT, original_eta INTEGER,
-            original_ahead TEXT, PRIMARY KEY(simulation,order_id))');
-        $q=$db->prepare('INSERT OR IGNORE INTO origins VALUES(?,?,?,?)');
+        $db=QueueArchive::open($file,true);if (!$db) { return; }
+        QueueArchive::install($db,'origins');
         foreach ($origins as $id=>$values) {
-            $q->execute([$simulation,$id,$values['original_eta'],$values['original_ahead']]);
+            QueueArchive::write($db,'origins',['simulation'=>$simulation,'order_id'=>(string)$id,
+                'original_eta'=>$values['original_eta'],'original_ahead'=>$values['original_ahead']]);
         }
     }
 
@@ -380,16 +370,10 @@ final class OrderHistory
         $state=$row['state'];
         $simulation=$row['simulation_uuid'];
         unset($row);
-        $origins=[];
+        $origin=null;
         try {
             $queue=self::reader($dir.'/paper/queue-estimates.sqlite');
-            if ($queue) {
-                $q=$queue->prepare('SELECT * FROM origins WHERE simulation=?');
-                $q->execute([$simulation]);
-                foreach ($q as $origin) {
-                    $origins[$origin['order_id']]=self::pick($origin,'original_eta original_ahead');
-                }
-            }
+            if ($queue) { $origin=QueueArchive::reader($queue,'origins'); }
         } catch (\Throwable) { /* Original estimate absent. */ }
         $fills=$decisions=$reserved=$lots=$inventory=$shown=[];
         foreach ($state['orders'] as $o) {
@@ -446,7 +430,8 @@ final class OrderHistory
                 $order['reserved']=D::mul($raw['remaining'],$raw['reserve_unit']);
                 $order['queue']=self::queue($raw,$state['books'][$symbol]??[],$state['candles'][$symbol]??[],true);
             }
-            if (isset($origins[$id])) { $order['queue']=($order['queue']??[])+$origins[$id]; }
+            $estimate=$origin?$origin([$simulation,(string)$id]):null;
+            if ($estimate!==null) { $order['queue']=($order['queue']??[])+self::pick($estimate,'original_eta original_ahead'); }
             foreach ($fills[$id]??[] as $index) {
                 $f=$state['fills'][$index];
                 $fillId='fill-'.($index+1);
@@ -550,6 +535,7 @@ final class OrderHistory
                 'events'=>$cycles,'fills'=>[]];
             if ($args['_positions']) {
                 try { $order+=self::position($args['_positions'],$account,$symbol,$id,$args['_owner']); }
+                catch (QueueArchiveException $error) { throw $error; }
                 catch (\Throwable) { /* Position unavailable. */ }
             }
             if (isset($managed['expires_at_ms'])) { $order['evaluation_at_ms']=(int)$managed['expires_at_ms']; }

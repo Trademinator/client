@@ -190,6 +190,7 @@ bounded offline maintenance.
 
 Live execution cycle events also support [lossless archival](docs/CYCLE-ARCHIVAL.md).
 Managed order identities and Backup cluster markers support [reconciliation-backed archival](docs/MANAGED-ORDER-ARCHIVAL.md).
+Live and paper queue estimates also support [lossless archival and order-scoped reads](docs/QUEUE-ARCHIVAL.md).
 Current cycles and unresolved recovery evidence remain active, while order-history
 pages load client timelines through an order-scoped index.
 
