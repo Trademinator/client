@@ -27,6 +27,7 @@ final class AccountingReplay
         $this->db->transaction(function () use ($pdo): void {
             $pdo->exec('CREATE TEMP TABLE ' . self::TABLE . ' (
                 account_id TEXT PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 0,
+                nonce TEXT NOT NULL DEFAULT (hex(randomblob(16))),
                 built_key TEXT, preview_key TEXT, preview_state TEXT
             )');
             foreach (['exchange_accounts', 'markets', 'orders', 'operations', 'buys_vs_sells'] as $table) {
@@ -40,7 +41,7 @@ final class AccountingReplay
                     'NEW."' . $column . '" IS NOT OLD."' . $column . '"', $columns));
                 $bump = static fn(string $row): string => 'INSERT INTO ' . self::TABLE . '(account_id,revision)
                     VALUES(' . $row . '.' . $account . ',1)
-                    ON CONFLICT(account_id) DO UPDATE SET revision=revision+1;';
+                    ON CONFLICT(account_id) DO UPDATE SET revision=revision+1,nonce=hex(randomblob(16));';
                 $pdo->exec('CREATE TEMP TRIGGER ' . self::TABLE . '_' . $table . '_insert AFTER INSERT ON main.' . $table . '
                     BEGIN ' . $bump('NEW') . ' END');
                 $pdo->exec('CREATE TEMP TRIGGER ' . self::TABLE . '_' . $table . '_update AFTER UPDATE ON main.' . $table . '
@@ -66,7 +67,9 @@ final class AccountingReplay
         if (!$row) { throw new RuntimeException('Unknown accounting replay account.'); }
         // Another connection cannot fire our TEMP triggers. Its commit invalidates
         // these proofs even if it did not advance the application's financial revision.
-        $row['key'] = Numbers::json([(int) $row['revision'],
+        // PHP caches outlive a SQL rollback. A later, different write can reuse
+        // the same revision number, but must never reuse that abandoned key.
+        $row['key'] = Numbers::json([(int) $row['revision'], $row['nonce'],
             (int) $pdo->query('PRAGMA main.data_version')->fetchColumn(), Profit::identity()]);
         return $row;
     }

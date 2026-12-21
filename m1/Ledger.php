@@ -374,18 +374,25 @@ final class Ledger
 
     public function expectedBalances(string $accountId): array
     {
+        return LedgerCache::remember($this->database, $accountId, 'balances',
+            fn(): array => $this->calculateBalances($accountId));
+    }
+
+    private function calculateBalances(string $accountId): array
+    {
         $account = $this->account($accountId);
         $balances = self::decode($account['opening_balances_json']);
         $add = static function (string $currency, string $amount) use (&$balances): void {
             $balances[$currency] = self::trimDecimal(bcadd($balances[$currency] ?? '0', $amount, self::SCALE));
         };
-        foreach ($this->rows('SELECT orders.*,markets.base_currency,markets.quote_currency FROM orders JOIN markets ON markets.id=orders.market_id WHERE orders.account_id=?', [$accountId]) as $order) {
+        foreach ($this->rows('SELECT orders.side,orders.filled_quantity,orders.cost_amount,orders.fee_currency,orders.fee_amount,orders.metadata_json,
+            markets.base_currency,markets.quote_currency FROM orders JOIN markets ON markets.id=orders.market_id WHERE orders.account_id=?', [$accountId]) as $order) {
             $buy = $order['side'] === 'BUY';
             $add($order['base_currency'], ($buy ? '' : '-') . $order['filled_quantity']);
             $add($order['quote_currency'], ($buy ? '-' : '') . $order['cost_amount']);
             foreach (\Trademinator\Client\M3\Lots::fees($order) as $fee) { $add($fee['currency'], '-' . $fee['cost']); }
         }
-        foreach ($this->rows('SELECT * FROM operations WHERE account_id=?', [$accountId]) as $operation) {
+        foreach ($this->rows('SELECT currency,kind,amount,fee_currency,fee_amount,metadata_json FROM operations WHERE account_id=?', [$accountId]) as $operation) {
             $add($operation['currency'], ($operation['kind'] === 'deposit' ? '' : '-') . $operation['amount']);
             foreach (\Trademinator\Client\M3\Lots::fees($operation) as $fee) { $add($fee['currency'], '-' . $fee['cost']); }
         }
@@ -409,6 +416,13 @@ final class Ledger
 
     /** Remaining inventory with its acquisition basis and exact source references. */
     public function marketLots(string $marketId, bool $includeConsumptions = true): array
+    {
+        $market = $this->market($marketId);
+        return LedgerCache::remember($this->database, $market['account_id'], 'lots:' . $marketId . ':' . (int) $includeConsumptions,
+            fn(): array => $this->calculateLots($marketId, $includeConsumptions));
+    }
+
+    private function calculateLots(string $marketId, bool $includeConsumptions): array
     {
         $market = $this->market($marketId);
         $lots = [];
@@ -537,13 +551,8 @@ final class Ledger
         $lots = $this->marketLots($marketId);
         $holdings = '0'; $known = true;
         foreach ($lots as $lot) { $holdings = bcadd($holdings, $lot['quantity'], self::SCALE); $known = $known && $lot['acquisition_cost'] !== null; }
-        $unmatched = '0';
-        foreach ($this->rows('SELECT * FROM orders WHERE market_id=? AND side=\'SELL\'', [$marketId]) as $sell) {
-            $remaining = bcadd($sell['filled_quantity'], \Trademinator\Client\M3\Lots::fee($sell, $market['base_currency']), self::SCALE);
-            foreach ($this->rows('SELECT quantity FROM buys_vs_sells WHERE sell_order_id=?', [$sell['id']]) as $allocation) { $remaining = bcsub($remaining, $allocation['quantity'], self::SCALE); }
-            if (bccomp($remaining, '0', self::SCALE) < 0) { throw new RuntimeException('SELL is overallocated.'); }
-            $unmatched = bcadd($unmatched, $remaining, self::SCALE);
-        }
+        $unmatched = LedgerCache::remember($this->database, $market['account_id'], 'unmatched:' . $marketId,
+            fn(): array => $this->unmatchedSells($marketId))['quantity'];
         $reference = $market['reference_price'];
         $latest = $this->one('SELECT average_price FROM orders WHERE market_id=? AND filled_quantity<>\'0\' ORDER BY occurred_at DESC,id DESC LIMIT 1', [$marketId]);
         if ($latest) { $reference = $latest['average_price']; }
@@ -557,6 +566,19 @@ final class Ledger
             'dust' => $dust, 'dust_valuation_unknown' => $unknownNotional, 'unmatched_sell_quantity' => self::trimDecimal($unmatched),
             'holdings' => self::trimDecimal($holdings), 'acquisition_cost_known' => $known, 'lots' => $lots,
             'open_orders' => $this->openOrdersCount($market['account_id'], $marketId)];
+    }
+
+    private function unmatchedSells(string $marketId): array
+    {
+        $market = $this->market($marketId);
+        $unmatched = '0';
+        foreach ($this->rows('SELECT id,filled_quantity,fee_currency,fee_amount,metadata_json FROM orders WHERE market_id=? AND side=\'SELL\'', [$marketId]) as $sell) {
+            $remaining = bcadd($sell['filled_quantity'], \Trademinator\Client\M3\Lots::fee($sell, $market['base_currency']), self::SCALE);
+            foreach ($this->rows('SELECT quantity FROM buys_vs_sells WHERE sell_order_id=?', [$sell['id']]) as $allocation) { $remaining = bcsub($remaining, $allocation['quantity'], self::SCALE); }
+            if (bccomp($remaining, '0', self::SCALE) < 0) { throw new RuntimeException('SELL is overallocated.'); }
+            $unmatched = bcadd($unmatched, $remaining, self::SCALE);
+        }
+        return ['quantity' => self::trimDecimal($unmatched)];
     }
 
     private function inventoryBalanced(string $accountId, array $expected, ?array $states = null): bool

@@ -2,11 +2,11 @@
 declare(strict_types=1);
 
 // Run suites in separate processes: no fixture state or test helpers are shared.
-$allowed = ['ledger', 'hardpoints', 'backups', 'daemon', 'simulation'];
+$allowed = ['ledger', 'ledger-cache', 'hardpoints', 'backups', 'daemon', 'simulation'];
 $selected = $allowed;
 foreach (array_slice($argv, 1) as $argument) {
     if ($argument === '--help' || $argument === '-h') {
-        echo "Usage: php tests/m1.php [--suite=ledger,hardpoints,backups,daemon,simulation]\n";
+        echo "Usage: php tests/m1.php [--suite=ledger,ledger-cache,hardpoints,backups,daemon,simulation]\n";
         exit(0);
     }
     if (!str_starts_with($argument, '--suite=')) {

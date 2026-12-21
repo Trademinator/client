@@ -398,6 +398,7 @@ final class Accounting
             throw new RuntimeException('Cannot yield while rebuilding a persistent ledger.');
         }
         $this->db->transaction(function () use ($account,$cooperate): void {
+            \Trademinator\Client\M1\LedgerCache::forget($this->db, $account);
             $replay = new AccountingReplay($this->db);
             $replay->forgetRebuild($account);
             $this->bindCashOperations($account);

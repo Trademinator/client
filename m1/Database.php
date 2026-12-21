@@ -16,7 +16,7 @@ final class Database
     private PDO $connection;
     private int $depth = 0;
 
-    public function __construct(private readonly string $filename, bool $readOnly = false)
+    public function __construct(private readonly string $filename, private readonly bool $readOnly = false)
     {
         if (!extension_loaded('pdo_sqlite') || !extension_loaded('bcmath')) {
             throw new RuntimeException('M1 requires PDO SQLite and BCMath.');
@@ -59,6 +59,7 @@ final class Database
 
     public function pdo(): PDO { return $this->connection; }
     public function path(): string { return $this->filename; }
+    public function readOnly(): bool { return $this->readOnly; }
     public function inTransaction(): bool { return $this->depth > 0; }
 
     private function assertSupportedSchema(): void
