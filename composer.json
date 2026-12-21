@@ -136,6 +136,7 @@
         "test:m2": "@php tests/m2.php",
         "test:m3": [
             "@php tests/m3.php",
+            "@php tests/m3-accounting-replay.php",
             "@php tests/m3-runtime.php",
             "@php tests/m3-transfer-labels.php",
             "@php tests/m3-unclassified-movements.php",

@@ -380,7 +380,17 @@ final class Accounting
             'reserved_base'=>$reservedBase,'competing_spend'=>$competing]);
     }
 
-    /** Recompute currency outflows from real evidence; never fabricate wallet entries. */
+    /** Reuse only a completed projection whose inputs and output rows have not changed. */
+    public function rebuildIfChanged(string $account): bool
+    {
+        return $this->db->transaction(function () use ($account): bool {
+            if ((new AccountingReplay($this->db))->rebuilt($account)) { return false; }
+            $this->rebuild($account);
+            return true;
+        });
+    }
+
+    /** Explicit full replay: recovery, hard-point and weekly verification must never skip it. */
     public function rebuild(string $account, ?callable $cooperate=null): void
     {
         // Only an isolated replay may yield while holding a write transaction.
@@ -388,6 +398,8 @@ final class Accounting
             throw new RuntimeException('Cannot yield while rebuilding a persistent ledger.');
         }
         $this->db->transaction(function () use ($account,$cooperate): void {
+            $replay = new AccountingReplay($this->db);
+            $replay->forgetRebuild($account);
             $this->bindCashOperations($account);
             $this->bindQuoteMarkets($account);
             $markets = $this->rows('SELECT * FROM markets WHERE account_id=? ORDER BY symbol', [$account]);
@@ -635,6 +647,7 @@ final class Accounting
                 || $nonempty($previousWithdrawals) != $nonempty($withdrawals) || $previousProfit != $profitEvents) {
                 foreach ($markets as $market) { $this->touch($account, $market['id']); }
             }
+            if ($cooperate === null) { $replay->rememberRebuild($account); }
         });
     }
 }

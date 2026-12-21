@@ -13,10 +13,12 @@ final class Reconciler
     private Accounting $accounting;
     private Ledger $ledger;
     private array $inventoryPreviews = [];
+    private string $previewScope;
     public function __construct(private Database $db)
     {
         $this->accounting = new Accounting($db);
         $this->ledger = new Ledger($db);
+        $this->previewScope = bin2hex(random_bytes(16));
     }
     public function assertScope(Database $database): void
     {
@@ -73,6 +75,17 @@ final class Reconciler
         if (($batch['complete'] ?? false) !== true) { throw new RuntimeException('Incomplete exchange snapshot.'); }
         $batch=(new MovementDecisions($this->db))->prepare($account,$batch);
         $this->reviewUnclassifiedMovements($account, $batch);
+        $replay = new AccountingReplay($this->db);
+        $key = AccountingReplay::previewKey($this->previewScope, $batch, $settings);
+        $before = $replay->current($account);
+        if ($replay->previewMatches($account, $key)) {
+            (new MovementReviews($this->db))->resolveInventoryGaps($account);
+            $this->inventoryPreviews[$account] = [
+                'path' => $this->inventoryPreviews[$account]['path'] ?? null, 'status' => 'passed',
+                'stage' => 'unchanged', 'reused' => true, 'started_at_ms' => (int) floor(microtime(true) * 1000),
+                'finished_at_ms' => (int) floor(microtime(true) * 1000)];
+            return;
+        }
         $preview = null;
         $this->inventoryPreviews[$account] = ['path' => null, 'status' => 'running',
             'stage' => 'open', 'started_at_ms' => (int)floor(microtime(true) * 1000),
@@ -93,6 +106,7 @@ final class Reconciler
             (new MovementReviews($this->db))->resolveInventoryGaps($account);
             $passed = true;
             $this->inventoryPreviews[$account]['stage'] = 'complete';
+            $replay->rememberPreview($account, $key, $before);
         } catch (InventoryEvidenceError $error) {
             // Keep the unresolved source for review outside the disposable ledger.
             (new MovementReviews($this->db))->observeInventoryGap($account, $error);
@@ -129,7 +143,7 @@ final class Reconciler
                         }
                     }
                 }
-                $this->accounting->rebuild($account);
+                $this->accounting->rebuildIfChanged($account);
                 // Resolve only a unique explicit clientOrderId match. Silence is never evidence of rejection.
                 foreach ($this->accounting->rows('SELECT * FROM orders WHERE account_id=?', [$account]) as $intent) {
                     $meta = Numbers::decode($intent['metadata_json']);
