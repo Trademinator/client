@@ -7,6 +7,7 @@ use RuntimeException;
 use Trademinator\Client\M1\{Database,Ledger};
 use Trademinator\Client\M3\{Lots,Numbers};
 use Trademinator\Client\M4\{Decimal as D,Engine,FillEstimate};
+use Trademinator\Client\M5\CycleArchive;
 
 /**
  * Read-only, account-scoped projections for the reporting worker.
@@ -100,6 +101,7 @@ final class OrderHistory
         }
         $recent=[];$exchange=null;
         $args['_details']=true;
+        $args['_cycles']=false;
         foreach (self::stream($db,$dir,$args,$owner) as $order) {
             if ($order['side']!=='sell' || !empty($order['archive'])) { continue; }
             if (!empty($order['fills_incomplete'])) { throw new RuntimeException('history_unavailable'); }
@@ -134,8 +136,13 @@ final class OrderHistory
         $orders=[];
         $size=$index=$count=0;
         $args['_details']=true;
-        foreach (self::stream($db,$dir,$args,$owner) as $order) {
+        $journal=($args['mode']??null)==='live'?self::reader($dir.'/live/live-orders.sqlite'):null;
+        if ($journal) { $journal->beginTransaction(); }
+        $args['_journal']=$journal;$args['_defer_cycles']=true;$args['_cycles']=true;
+        try { foreach (self::stream($db,$dir,$args,$owner) as $order) {
+            $cycle=$order['_cycle_meta']??['events'=>0,'bytes'=>0,'last_ms'=>0];unset($order['_cycle_meta']);
             $bytes=strlen(json_encode($order,JSON_THROW_ON_ERROR))+1;
+            if ($cycle['events']) { $bytes+=$cycle['bytes']-($order['events']?0:1); }
             if ($bytes>400000) { throw new RuntimeException('history_order_too_large'); }
             if ($size+$bytes>400000 || $count>=20) {
                 if ($index===$page) { return ['orders'=>$orders,'more'=>true,'page'=>$page]; }
@@ -143,9 +150,19 @@ final class OrderHistory
             }
             $size+=$bytes;
             $count++;
-            if ($index===$page) { $orders[]=$order; }
+            if ($index===$page) {
+                if ($journal && $cycle['events']) {
+                    $events=CycleArchive::timeline($journal,['account_id'=>$order['account'],'exchange'=>$order['exchange'],'symbol'=>$order['symbol']],$order['id']);
+                    $eventBytes=array_sum(array_map(static fn($e)=>strlen(json_encode($e,JSON_THROW_ON_ERROR))+1,$events));
+                    if (count($events)!==$cycle['events'] || $eventBytes!==$cycle['bytes']) { throw new RuntimeException('history_unavailable'); }
+                    $order['events']=array_merge($events,$order['events']);
+                    usort($order['events'],static fn($a,$b)=>$a['time_ms']<=>$b['time_ms']);
+                }
+                $orders[]=$order;
+            }
         }
         return ['orders'=>$orders,'more'=>false,'page'=>$page];
+        } finally { if ($journal) { $journal->rollBack(); } }
     }
 
     public static function stream(PDO $db,string $dir,array $args,bool $owner):iterable
@@ -181,7 +198,10 @@ final class OrderHistory
         try { $args['_positions']=self::reader($dir.'/live/queue-estimates.sqlite'); }
         catch (\Throwable) { /* Missing or damaged telemetry never hides a financial record. */ }
         $args['_owner']=$owner;
-        $journal=self::reader($dir.'/live/live-orders.sqlite');
+        $journal=array_key_exists('_journal',$args)?$args['_journal']:self::reader($dir.'/live/live-orders.sqlite');
+        $ownTransaction=$journal && !$journal->inTransaction();
+        if ($ownTransaction) { $journal->beginTransaction(); }
+        try {
         $seen=[];
         yield from self::live($db,$journal,$args,$exchange,null,$seen);
         if (($args['order']??'')!=='' && $seen) { return; }
@@ -189,6 +209,7 @@ final class OrderHistory
             yield from self::live($reader,$journal,$args,$exchange,(string)$archive,$seen);
             if (($args['order']??'')!=='' && $seen) { return; }
         }
+        } finally { if ($ownTransaction) { $journal->rollBack(); } }
     }
 
     /** Never infer queue position from aggregate quantity at the same price. */
@@ -502,31 +523,24 @@ final class OrderHistory
         if (($args['order']??'')!=='') { $sql.=' AND o.exchange_order_id=?';$params[]=$args['order']; }
         $query=$db->prepare($sql.' ORDER BY o.occurred_at DESC,o.id DESC');
         $query->execute($params);
-        $cycles=$identity=$verified=[];
+        $verified=[];
         $remaining=$archive===null?($args['_remaining']??null):null;
-        if ($journal) {
-            $keys=[$account,$exchange];
-            $where=' WHERE account_id=? AND exchange=?';
-            if (!empty($args['symbol'])) { $where.=' AND symbol=?';$keys[]=$args['symbol']; }
-            $q=$journal->prepare('SELECT symbol,order_id,role,parent_id,expires_at_ms FROM managed_orders'.$where);
-            $q->execute($keys);
-            foreach ($q as $o) { $identity[$o['symbol']][$o['order_id']]=$o; }
-            $q=$journal->prepare('SELECT symbol,phase,exchange_ids,updated_at_ms FROM market_cycle_events'.$where.' ORDER BY sequence');
-            $q->execute($keys);
-            foreach ($q as $event) {
-                foreach (Numbers::decode($event['exchange_ids']) as $orderId) {
-                    if (($args['order']??'')!=='' && $args['order']!==$orderId) { continue; }
-                    $cycles[$event['symbol']][$orderId][]=['time_ms'=>(int)$event['updated_at_ms'],
-                        'type'=>$event['phase'],'origin'=>'client'];
-                }
-            }
-        }
+        $identity=$journal?->prepare('SELECT role,parent_id,expires_at_ms FROM managed_orders
+            WHERE account_id=? AND exchange=? AND symbol=? AND order_id=?');
         while ($row=$query->fetch(PDO::FETCH_ASSOC)) {
             $id=$row['exchange_order_id'];
             $symbol=$row['symbol'];
             if (isset($seen[$symbol][$id])) { continue; }
             $seen[$symbol][$id]=true;
-            $managed=$identity[$symbol][$id]??null;
+            $managed=null;$cycles=[];$cycle=null;
+            if ($journal) {
+                $identity->execute([$account,$exchange,$symbol,$id]);$managed=$identity->fetch(PDO::FETCH_ASSOC)?:null;$identity->closeCursor();
+                if ($args['_cycles']??true) {
+                    $scope=['account_id'=>$account,'exchange'=>$exchange,'symbol'=>$symbol];
+                    if ($args['_defer_cycles']??false) { $cycle=CycleArchive::summary($journal,$scope,$id); }
+                    else { $cycles=CycleArchive::timeline($journal,$scope,$id); }
+                }
+            }
             $meta=Numbers::decode($row['metadata_json'])['m3']??[];
             $order=['id'=>$id,'mode'=>'live','simulation'=>null,'exchange'=>$exchange,'account'=>$account,'symbol'=>$symbol,
                 'role'=>$managed['role']??'unidentified','parent'=>$managed['parent_id']??null,
@@ -534,7 +548,7 @@ final class OrderHistory
                 'quantity'=>$row['quantity'],'filled'=>$row['filled_quantity'],'remaining'=>$row['remaining_quantity'],
                 'price'=>$row['price'],'average_price'=>$row['average_price'],'archive'=>$archive,
                 'created_ms'=>Numbers::ms($row['occurred_at']),'updated_ms'=>Numbers::ms($row['updated_at']),
-                'events'=>$cycles[$symbol][$id]??[],'fills'=>[]];
+                'events'=>$cycles,'fills'=>[]];
             if ($args['_positions']) {
                 try { $order+=self::position($args['_positions'],$account,$symbol,$id,$args['_owner']); }
                 catch (\Throwable) { /* Position unavailable. */ }
@@ -570,7 +584,9 @@ final class OrderHistory
                 }
                 $order['fills'][]=$fill;
             }
-            yield self::finish($order);
+            $order=self::finish($order);
+            if ($cycle!==null) { $order['updated_ms']=max($order['updated_ms'],$cycle['last_ms']);$order['_cycle_meta']=$cycle; }
+            yield $order;
         }
     }
 }

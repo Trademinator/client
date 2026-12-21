@@ -269,12 +269,19 @@ final class Application
                 });
                 try { return $daemon->run((int)$seconds); } finally { $live?->close(); $paper?->close(); $exchange?->close(); }
             }
-            if (!in_array($command,['init','check','backup','checkpoint-compact','hard-t0','hard-t1-propose','hard-t1-promote','hard-restore','recover'],true)) {
+            if (!in_array($command,['init','check','backup','checkpoint-compact','cycle-compact','hard-t0','hard-t1-propose','hard-restore','recover'],true)) {
                 throw new RuntimeException('Unknown command. See help.');
             }
             $paths = new Paths($config);
             $lock = $paths->acquireLock();
             try {
+                if ($command === 'cycle-compact') {
+                    $path=$config->dataDir.'/live/live-orders.sqlite';
+                    self::output(is_file($path) || is_link($path)
+                        ? (new \Trademinator\Client\M5\Journal($config->dataDir.'/live'))->compact()
+                        : ['indexed'=>0,'archived'=>0]);
+                    return 0;
+                }
                 $db = new Database($config->dataDir.'/client.sqlite');
                 $hard = new HardPoints($db, $config->dataDir);
                 $hard->recover();
@@ -361,6 +368,7 @@ Trademinator Client M6 — local Web UI and activity
   php bin/client.php subscriptions|markets|accounts|server-refresh [--config=PATH]
   php bin/client.php subscriptions|markets --offset=0 --limit=50 [--config=PATH]
   php bin/client.php checkpoint-compact --account=UUID [--config=PATH]
+  php bin/client.php cycle-compact [--config=PATH]
   php bin/client.php account-add --exchange=bitso --label=paper [--config=PATH]
   php bin/client.php market-activate --account=UUID --subscription=UUID [--checks=3] [--config=PATH]
   php bin/client.php market-stop --market=UUID [--config=PATH]

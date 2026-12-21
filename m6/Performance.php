@@ -343,7 +343,7 @@ final class Performance
             $venue=$a['exchange'];$id=$a['id'];
             $this->scope=self::scope($a);
             $profitByQuote=[];
-            $query=['mode'=>$a['mode'],'account'=>$id,'symbol'=>$args['symbol']??''];
+            $query=['mode'=>$a['mode'],'account'=>$id,'symbol'=>$args['symbol']??'','_cycles'=>false];
             if (isset($a['simulation'])) { $query['simulation']=$a['simulation']; }
             $lots=[];$matches=[];
             foreach (OrderHistory::stream($db,$dir,$query,$owner) as $o) {

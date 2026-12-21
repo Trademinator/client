@@ -188,6 +188,10 @@ latest checkpoint stays active for fresh readiness checks. See
 [checkpoint archival](docs/CHECKPOINT-ARCHIVAL.md) for migration, recovery and
 bounded offline maintenance.
 
+Live execution cycle events also support [lossless archival](docs/CYCLE-ARCHIVAL.md).
+Current cycles and unresolved recovery evidence remain active, while order-history
+pages load client timelines through an order-scoped index.
+
 Hard T0 captures an account's chosen starting state with no open orders. A Hard
 T1 candidate requires current checkpoints for every account market and no open
 orders. Promotion requires its specific approval token and rechecks eligibility.

@@ -41,6 +41,10 @@
         ]
     },
     "scripts": {
+        "test:cycle-archive": [
+            "@php tests/m5-cycle-archive.php",
+            "@php tests/m6-cycle-history.php"
+        ],
         "test:m61d": [
             "@php tests/m61d.php",
             "@php tests/m3-currency-role-archives.php",
@@ -54,6 +58,7 @@
         ],
         "test:m61a": ["@php tests/m61a.php", "@php tests/m61a-storage.php"],
         "test": [
+            "@test:cycle-archive",
             "@test:profit",
             "@test:m61a",
             "@php tests/m61d.php",
@@ -190,6 +195,7 @@
             "@php tests/m4-operational-status.php"
         ],
         "test:m5": [
+            "@test:cycle-archive",
             "@php tests/m5.php",
             "@php tests/m3-exchange-events.php",
             "@php tests/m3-cryptocom-history.php",

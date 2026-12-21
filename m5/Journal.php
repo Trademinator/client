@@ -43,6 +43,7 @@ final class Journal
             sequence INTEGER PRIMARY KEY AUTOINCREMENT, account_id TEXT NOT NULL, exchange TEXT NOT NULL,
             symbol TEXT NOT NULL, slot INTEGER NOT NULL, phase TEXT NOT NULL, exchange_ids TEXT NOT NULL,
             updated_at_ms INTEGER NOT NULL)');
+        CycleArchive::install($this->db);
     }
 
     public function remember(array $market,string $id,array $order,?string $parent,?string $clientId,int $expiry):void
@@ -131,6 +132,18 @@ final class Journal
         return $q->fetchColumn()==='submitting_backup';
     }
 
+    /** Bounded maintenance for an idle journal; the same database transaction protects all moves. */
+    public function compact():array
+    {
+        $this->db->beginTransaction();
+        try {
+            // Acquire the writer lock before selecting candidates, including across processes.
+            $this->db->exec('UPDATE cycle_archive_state SET indexed_through=indexed_through WHERE id=1');
+            $result=CycleArchive::maintain($this->db);
+            $this->db->commit();return $result;
+        } catch (\Throwable $error) { $this->db->rollBack();throw $error; }
+    }
+
     /** Unknown cross-market writes may still consume a shared wallet currency. */
     public function assertNoSharedUncertain(array $m): void
     {
@@ -166,7 +179,12 @@ final class Journal
                 slot=excluded.slot,phase=excluded.phase,exchange_ids=excluded.exchange_ids,updated_at_ms=excluded.updated_at_ms');
             $q->execute($args);
             $q=$this->db->prepare('INSERT INTO market_cycle_events(account_id,exchange,symbol,slot,phase,exchange_ids,updated_at_ms) VALUES(?,?,?,?,?,?,?)');
-            $q->execute($args);$this->db->commit();
+            $q->execute($args);
+            CycleArchive::index($this->db,['sequence'=>(int)$this->db->lastInsertId(),
+                'account_id'=>$m['account_id'],'exchange'=>$m['exchange'],'symbol'=>$m['symbol'],
+                'phase'=>$phase,'exchange_ids'=>json_encode($ids,JSON_THROW_ON_ERROR),'updated_at_ms'=>$now]);
+            CycleArchive::maintain($this->db,$m);
+            $this->db->commit();
         } catch (\Throwable $e) { $this->db->rollBack();throw $e; }
     }
 }
