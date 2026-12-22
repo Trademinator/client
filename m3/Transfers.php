@@ -11,6 +11,7 @@ use Trademinator\Client\M1\Ledger;
 final class Transfers
 {
     private Accounting $accounting;
+    private ?array $deferredDestinations=null;
     public function __construct(private Database $db, private array $settings, private ?string $dataDir = null)
     {
         $this->accounting = new Accounting($db);
@@ -38,36 +39,15 @@ final class Transfers
             $cache=$this->cache();$token=$cache->token([$this->settings,$this->dataDir,Profit::identity()]);
             if (($saved=$cache->get('candidates',$token))!==null) { return $saved; }
             $source=$this->source();$p=$source->pdo();
-            $p->exec('CREATE INDEX IF NOT EXISTS transfer_candidate_window ON operations(kind,currency,occurred_at,id)');
-            $withdrawals=$p->query("SELECT * FROM operations WHERE kind='withdrawal' ORDER BY occurred_at,id");
-            $deposits=$p->prepare("SELECT * FROM operations WHERE kind='deposit' AND currency=? AND occurred_at>=? AND occurred_at<=? ORDER BY occurred_at,id");
-            $pairs=[];$counts=[];
-            foreach ($withdrawals as $w) {
-                $wm=Numbers::decode($w['metadata_json'])['m3']??[];
-                if (isset($wm['rounding_adjustment']) || isset($wm['transfer']) || isset($wm['evidence']['ndax_dust']) || isset($wm['evidence']['ndax_transfer']) || isset($wm['evidence']['exchange_event'])) { continue; }
-                $at=Numbers::ms($w['occurred_at']);$window=$this->settings['transfer_window_ms'];
-                $deposits->execute([$w['currency'],Numbers::iso(max(0,$at-$window-1)),Numbers::iso($at+$window+1)]);
-                foreach ($deposits as $d) {
-                    $dm=Numbers::decode($d['metadata_json'])['m3']??[];$e=$dm['evidence']??[];
-                    if ($d['account_id']===$w['account_id'] || isset($dm['rounding_adjustment']) || isset($dm['transfer']) || isset($e['ndax_dust']) || isset($e['ndax_transfer']) || isset($e['income']) || isset($e['exchange_event'])) { continue; }
-                    $score=$this->score($w,$d);
-                    if ($score<$this->settings['transfer_medium_score']) { continue; }
-                    $pairs[]=['withdrawal'=>$w['id'],'deposit'=>$d['id'],'score'=>$score];
-                    $counts[$w['id']]=($counts[$w['id']]??0)+1;$counts[$d['id']]=($counts[$d['id']]??0)+1;
-                }
-                $deposits->closeCursor();
-            }
-            foreach ($pairs as &$pair) {
-                $pair['confidence']=$pair['score']>=$this->settings['transfer_high_score'] && $counts[$pair['withdrawal']]===1 && $counts[$pair['deposit']]===1?'high':'medium';
-            }unset($pair);
+            $pairs=TransferIndex::candidates($p,$this->settings,$this->score(...));
             $cache->put('candidates',$token,$pairs);
             return $pairs;
         });
     }
     private function score(array $w, array $d): int
     {
-        $a = Numbers::decode($w['metadata_json'])['m3']['evidence'] ?? [];
-        $b = Numbers::decode($d['metadata_json'])['m3']['evidence'] ?? [];
+        $a = isset($w['metadata_json'])?(Numbers::decode($w['metadata_json'])['m3']['evidence']??[]):$w;
+        $b = isset($d['metadata_json'])?(Numbers::decode($d['metadata_json'])['m3']['evidence']??[]):$d;
         $score = 0;
         $strong = false;
         foreach (['txid' => 80,'address' => 60,'network' => 5,'tag' => 5] as $key => $weight) {
@@ -120,35 +100,49 @@ final class Transfers
         $this->db->transaction(function():void {
             $cache=$this->cache();$context=[$this->dataDir,Profit::identity(),FinancialSemantics::VERSION];$token=$cache->token($context);
             if ($cache->get('upgraded',$token)!==null) { return; }
-            foreach ($this->operations() as $operation) {
-                $m=Numbers::decode($operation['metadata_json'])['m3']??[];
-                if (isset($m['transfer']) && (($m['transfer']['profit']??null)!=Profit::identity() || ($m['transfer']['semantics']??null)!==FinancialSemantics::VERSION)) { $this->refreshLinked();break; }
-            }
+            $this->refreshLinked();
             $cache->put('upgraded',$cache->token($context),[]);
         });
     }
 
-    private function refreshLinked(): void
+    private function refreshLinked(?array $accounts=null): void
     {
-        $pairs = [];
-        foreach ($this->operations() as $op) {
-            if ($op['kind']!=='withdrawal') { continue; }
-            $link = Numbers::decode($op['metadata_json'])['m3']['transfer'] ?? null;
-            if ($link !== null) {
-                $pairs[] = [$op['id'],$link['counterpart'],(bool)$link['approved']];
-            }
+        $owner=$this->deferredDestinations===null;
+        if($owner){$this->deferredDestinations=[];}
+        try {
+        $pairs=[];$outgoing=[];
+        $source=$this->source();
+        $q=$source->pdo()->query("SELECT id,account_id,metadata_json FROM operations WHERE kind='withdrawal' AND json_type(metadata_json,'$.m3.transfer')='object' ORDER BY occurred_at,id");
+        foreach($q as $op){$link=Numbers::decode($op['metadata_json'])['m3']['transfer'];
+            $pairs[$op['id']]=[$op['id'],$link['counterpart'],(bool)$link['approved']];$outgoing[$op['account_id']][]=$op['id'];}
+        $pending=$accounts===null?array_fill_keys(array_keys($pairs),true):[];
+        foreach($accounts??[] as $account){foreach($outgoing[$account]??[] as $key){$pending[$key]=true;}}
+        $visits=[];
+        while($pending){
+            $key=array_key_first($pending);unset($pending[$key]);
+            if(($visits[$key]=($visits[$key]??0)+1)>count($pairs)+1){throw new RuntimeException('Transfer cost provenance contains an unresolved dependency cycle.');}
+            [$w,$d,$approved]=$pairs[$key];$result=$this->link($w,$d,$approved,true);
+            if($result['idempotent']??false){continue;}
+            $account=$this->accounting->rows('SELECT account_id FROM operations WHERE id=?',[$d])[0]['account_id']??null;
+            foreach($outgoing[$account]??[] as $next){$pending[$next]=true;}
         }
-        for ($pass = 0;$pass <= count($pairs);$pass++) {
-            $changed = false;
-            foreach ($pairs as [$withdrawal,$deposit,$approved]) {
-                $result = $this->link($withdrawal, $deposit, $approved, true);
-                $changed = $changed || !($result['idempotent'] ?? false);
-            }
-            if (!$changed) {
-                return;
-            }
-        }
-        throw new RuntimeException('Transfer cost provenance contains an unresolved dependency cycle.');
+        if($owner){foreach(array_keys($this->deferredDestinations) as $account){$this->accounting->rebuildIfChanged($account);}}
+        } finally {if($owner){$this->deferredDestinations=null;}}
+    }
+    private function linkKeys(array $w,array $d):array
+    {
+        $wm=Numbers::decode($w['metadata_json'])['m3']??[];$dm=Numbers::decode($d['metadata_json'])['m3']??[];
+        return [hash('sha256',Numbers::json([$w['amount'],$w['currency'],Lots::fees($w),$wm['profit_accounting']['withdrawal:'.$w['id']]??null,Profit::identity(),FinancialSemantics::VERSION])),
+            hash('sha256',Numbers::json([$d['amount'],$d['currency'],$d['market_id'],$d['price_basis'],Lots::fees($d),$dm['acquisition_lots']??null,$dm['transfer']??null]))];
+    }
+    private function linkUnchanged(array $w,array $d):bool
+    {
+        $q=$this->db->pdo()->prepare('SELECT source_key,destination_key FROM transfer_link_proofs WHERE withdrawal=?');$q->execute([$w['id']]);$row=$q->fetch();
+        return $row && array_values($row)===$this->linkKeys($w,$d);
+    }
+    private function rememberLink(array $w,array $d):void
+    {
+        $this->db->pdo()->prepare('INSERT OR REPLACE INTO transfer_link_proofs VALUES(?,?,?)')->execute([$w['id'],...$this->linkKeys($w,$d)]);
     }
     public function link(string $withdrawal, string $deposit, bool $approved, bool $refresh = false): array
     {
@@ -176,9 +170,6 @@ final class Transfers
             if (isset($dm['m3']['evidence']['income'])) { throw new RuntimeException('Income acquisitions cannot be linked as external transfers.'); }
             if(isset($wm['m3']['rounding_adjustment']) || isset($dm['m3']['rounding_adjustment'])){throw new RuntimeException('Rounding corrections are not transfers.');}
             $alreadyLinked = ($wm['m3']['transfer']['counterpart'] ?? null) === $deposit && ($dm['m3']['transfer']['counterpart'] ?? null) === $withdrawal;
-            if ($alreadyLinked && !$refresh && ($dm['m3']['transfer']['profit']??null)==Profit::identity() && ($dm['m3']['transfer']['semantics']??null)===FinancialSemantics::VERSION) {
-                return ['linked' => true,'idempotent' => true];
-            }
             if ($alreadyLinked) {
                 unset($wm['m3']['transfer'],$dm['m3']['transfer']);
             }
@@ -199,9 +190,10 @@ final class Transfers
                 throw new RuntimeException('Transfer cost attribution requires registered inventory markets.');
             }
             $targetMarket = $this->accounting->rows('SELECT * FROM markets WHERE id=?', [$d['market_id']])[0];
-            $this->accounting->rebuild($w['account_id']);
+            $this->accounting->rebuildIfChanged($w['account_id']);
             $w = $this->accounting->rows('SELECT * FROM operations WHERE id=?', [$withdrawal])[0];
             $wm = Numbers::decode($w['metadata_json']);
+            if($alreadyLinked && $this->linkUnchanged($w,$d)){return ['linked'=>true,'idempotent'=>true];}
             $sources = [];
             $ledger = new Ledger($this->db);
             // One wallet currency can be held in several markets, including receipts
@@ -216,6 +208,7 @@ final class Transfers
                 }
             }
             $withdrawalReceipt=$wm['m3']['profit_accounting']['withdrawal:'.$withdrawal]??null;
+            if($withdrawalReceipt!==null){$withdrawalReceipt=ReceiptStore::read($this->db->pdo(),$withdrawalReceipt);}
             if ($withdrawalReceipt===null) { throw new RuntimeException('Transfer requires a rebuilt exact consumption receipt.'); }
             $exact=array_column($withdrawalReceipt['inputs']['lots'],null,'lot_id');
             $left = Numbers::sub($d['amount'], Lots::fee($d, $d['currency']));
@@ -275,6 +268,7 @@ final class Transfers
             if(bccomp($feeQuantity,$expectedFees,24)!==0){throw new RuntimeException('Transfer fee consumption does not conserve inventory.');}
             if ((Numbers::decode($w['metadata_json'])['m3']['transfer']['fee_consumptions']??null)===$feeLots && $alreadyLinked && ($dm['m3']['acquisition_lots'] ?? null) === $lots
                 && (Numbers::decode($d['metadata_json'])['m3']['transfer']['profit']??null)==Profit::identity() && (Numbers::decode($d['metadata_json'])['m3']['transfer']['semantics']??null)===FinancialSemantics::VERSION) {
+                $this->rememberLink($w,$d);
                 return ['linked' => true,'idempotent' => true];
             }
             $transferId = hash('sha256', $withdrawal.'|'.$deposit);
@@ -288,9 +282,11 @@ final class Transfers
                 $this->accounting->execute('UPDATE operations SET metadata_json=? WHERE id=?', [Numbers::json($meta),$row['id']]);
                 $this->accounting->touch($row['account_id'], $row['market_id']);
             }
-            $this->accounting->rebuild($d['account_id']);
+            (new AccountingReplay($this->db))->rememberRebuild($w['account_id']);
+            if($this->deferredDestinations!==null){$this->deferredDestinations[$d['account_id']]=true;}else{$this->accounting->rebuildIfChanged($d['account_id']);}
+            $this->rememberLink($this->accounting->rows('SELECT * FROM operations WHERE id=?',[$withdrawal])[0],$this->accounting->rows('SELECT * FROM operations WHERE id=?',[$deposit])[0]);
             if (!$refresh) {
-                $this->refreshLinked();
+                $this->refreshLinked([$d['account_id']]);
             }
             return ['linked' => true,'transfer_id' => $transferId,'withdrawal' => $withdrawal,'deposit' => $deposit,'lots' => count($lots)];
         });

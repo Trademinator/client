@@ -11,7 +11,7 @@ use Throwable;
 /** SQLite is the durable authority; all financial writers serialize with BEGIN IMMEDIATE. */
 final class Database
 {
-    public const SCHEMA_VERSION = 12;
+    public const SCHEMA_VERSION = 13;
 
     private PDO $connection;
     private int $depth = 0;
@@ -95,6 +95,28 @@ final class Database
             $expected[]='order_observations';sort($expected);
             $columns=array_column($connection->query('PRAGMA table_info(order_observations)')->fetchAll(PDO::FETCH_ASSOC),'name');
             if ($columns!==['order_id','account_id','sequence','payload']) { throw new RuntimeException('Incomplete order observation schema.'); }
+        }
+        if ($version >= 13) { array_push($expected,'accounting_replay','profit_receipts','profit_lot_evidence','profit_receipt_lots','profit_receipt_uses','history_watermarks','transfer_match_index','transfer_link_proofs','transfer_match_dirty','transfer_match_pairs','transfer_match_policy'); sort($expected); }
+        if($version>=13){
+            foreach(['accounting_replay'=>['account_id','revision','nonce','built_key','preview_key','preview_state'],
+                'profit_receipts'=>['id','account_id','body'],'profit_lot_evidence'=>['id','payload'],
+                'profit_receipt_lots'=>['receipt_id','role','position','evidence_id','lot_id','quantity','cost','match_quantity','match_cost'],
+                'profit_receipt_uses'=>['source_table','row_id','account_id','event_key','receipt_id'],
+                'history_watermarks'=>['account_id','boundary','through_ms','full_at_ms'],
+                'transfer_match_index'=>['id','account_id','kind','currency','occurred_at','amount','txid','address','network','tag','eligible'],
+                'transfer_link_proofs'=>['withdrawal','source_key','destination_key'],
+                'transfer_match_dirty'=>['id'],'transfer_match_pairs'=>['withdrawal','deposit','score'],'transfer_match_policy'=>['id','policy']] as $table=>$columns){
+                if(array_column($connection->query('PRAGMA table_info('.$table.')')->fetchAll(PDO::FETCH_ASSOC),'name')!==$columns){throw new RuntimeException('Incomplete accounting evidence schema.');}
+            }
+        }
+        if($version>=13){
+            $required=[];
+            foreach(['exchange_accounts','markets','orders','operations','buys_vs_sells'] as $table){foreach(['INSERT','UPDATE','DELETE'] as $event){$required[]='accounting_proof_'.$table.'_'.$event;}}
+            foreach(['orders','operations'] as $table){foreach(['INSERT','UPDATE','DELETE'] as $event){$required[]='receipt_uses_'.$table.'_'.$event;}}
+            foreach(['profit_receipts','profit_lot_evidence','profit_receipt_lots'] as $table){foreach(['UPDATE','DELETE'] as $event){$required[]='receipt_invalidation_'.$table.'_'.$event;}}
+            array_push($required,'transfer_index_INSERT','transfer_index_UPDATE','transfer_dirty_INSERT','transfer_dirty_UPDATE','transfer_dirty_DELETE');
+            $actual=$connection->query("SELECT name FROM sqlite_master WHERE type='trigger'")->fetchAll(PDO::FETCH_COLUMN);
+            if(array_diff($required,$actual)){throw new RuntimeException('Incomplete accounting invalidation triggers.');}
         }
         if (($version >= 1 && $tables !== $expected) || ($version === 0 && $tables !== ['schema_migrations'])) { throw new RuntimeException('Unrecognized or incomplete client database schema.'); }
         if ($version >= 10) {
@@ -446,6 +468,13 @@ SQL);
                     CREATE INDEX operations_account_kind ON operations(account_id,kind);
                     CREATE INDEX orders_open_market ON orders(market_id) WHERE status IN ('open','partially_filled')");
                 $this->connection->prepare('INSERT INTO schema_migrations(version,applied_at) VALUES(12,?)')->execute([gmdate('c')]);
+            }
+            if ($version < 13) {
+                \Trademinator\Client\M3\AccountingReplay::install($this->connection);
+                \Trademinator\Client\M3\ReceiptStore::install($this->connection);
+                \Trademinator\Client\M3\HistoryWatermark::install($this->connection);
+                \Trademinator\Client\M3\TransferIndex::install($this->connection);
+                $this->connection->prepare('INSERT INTO schema_migrations(version,applied_at) VALUES(13,?)')->execute([gmdate('c')]);
             }
             if (!$this->integrityCheck()['ok']) { throw new RuntimeException('M3 migration failed database integrity checks.'); }
         });

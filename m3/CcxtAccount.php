@@ -17,6 +17,9 @@ final class CcxtAccount
     private object $rest;
     private ?object $pro = null;
     private array $options;
+    private ?HistorySpool $historySpool=null;
+    public function historyIdentity():string{return hash('sha256',Numbers::json([$this->exchange,$this->account['account_id']??null,$this->rest->apiKey??null,$this->rest->uid??null]));}
+    public function historyDirectory(string $directory):void{$this->historySpool=new HistorySpool($directory);}
     private array $requestContext = [];
     private array $progress = [];
     private ?\WeakMap $failureContexts = null;
@@ -316,7 +319,7 @@ final class CcxtAccount
                 }
             } else {
                 // Transfer status may settle long after its creation timestamp.
-                $transferSince = $this->rest instanceof BitsoReadClient || $kraken || $this->exchange==='ndax' ? ($context['transfer_since_ms'] ?? $since) : $since;
+                $transferSince = $context['transfer_since_ms'] ?? $since;
                 [$operations, $transferLabels, $tickets] = $this->readTransfers($transferSince);
             }
             if ($kraken) {
@@ -679,6 +682,12 @@ final class CcxtAccount
         $result = [];
         $seen = [];
         $cursor = $since;
+        $stage=$this->historySpool!==null && in_array($mode,['time','forward_id'],true) && $method==='fetch_my_trades'
+            ?hash('sha256',Numbers::json([$this->historyIdentity(),$method,$symbol,$since,$mode,$params,$config,Profit::identity()])):null;
+        if($stage!==null && ($saved=$this->historySpool->load($stage))!==null){
+            $cursor=$saved['cursor'];$params=$saved['params'];$result=$saved['rows'];
+            foreach($result as $row){$seen[Normalize::id($row['id']??null)]=$row;}
+        }
         for ($page = 0;$page < $this->settings['history_max_pages'];$page++) {
             $requestSince = $mode === 'time' ? $cursor : null;
             $arguments = $orderId === null ? [$symbol, $requestSince, $limit, $params]
@@ -706,7 +715,8 @@ final class CcxtAccount
                 if ($bitsoTransfers && isset($seen[$id]) && $seen[$id] !== $row) {
                     throw new RuntimeException('Bitso transfer changed during pagination; repeat the account snapshot.');
                 }
-                $evidence = $bitsoTrades ? Normalize::trade($row) : ($bitsoTransfers ? $row : true);
+                $evidence = $bitsoTrades ? Normalize::trade($row) : (($bitsoTransfers || $stage!==null) ? $row : true);
+                if($stage!==null && isset($seen[$id]) && $seen[$id]!==$row){throw new RuntimeException('Conflicting resumed trade history.');}
                 if ($bitsoTrades && isset($seen[$id]) && $seen[$id] !== $evidence) {
                     throw new RuntimeException('Conflicting exchange trade identity.');
                 }
@@ -719,6 +729,7 @@ final class CcxtAccount
                 }
             }
             if ($mode === 'all' || count($rows) < $limit || ($mode === 'backward_id' && $since !== null && $min < $since)) {
+                if($stage!==null){$this->historySpool->discard($stage);}
                 return $result;
             }
             if ($new === 0 || $edge === null) {
@@ -734,8 +745,9 @@ final class CcxtAccount
             } else {
                 throw new RuntimeException('Unsupported history pagination mode.');
             }
+            if($stage!==null){$this->historySpool->page($stage,$cursor,$params,array_values(array_filter($rows,static fn($row)=>$since===null || Normalize::timestamp($row)>=$since)));}
         }
-        throw new RuntimeException('History page budget exhausted; history is incomplete.');
+        throw new RuntimeException($stage!==null?'History page budget exhausted; saved forward pages will resume on retry; reconciliation remains incomplete.':'History page budget exhausted; history is incomplete.');
     }
     public function resetWebSocket(): void
     {

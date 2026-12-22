@@ -11,22 +11,25 @@ use Trademinator\Profit\{Algorithm,Calculator,PackageRevision};
 /** Client evidence adapter. Financial policy and exchange authorization stay in M3/M5. */
 final class Profit
 {
+    private static ?Calculator $calculator=null;
+    private static ?array $identity=null;
     public static function calculator(): Calculator
     {
+        if(self::$calculator!==null){return self::$calculator;}
         // Standalone M1 tools also use the shared ledger. Never substitute legacy math.
         if (!class_exists(Calculator::class)) {
             $autoload=dirname(__DIR__).'/vendor/autoload.php';
             if (!is_file($autoload)) { throw new RuntimeException('Install locked Composer dependencies before using profit accounting.'); }
             require_once $autoload;
         }
-        return new Calculator(new PackageRevision(InstalledVersions::getPrettyVersion('trademinator/profit'),
+        return self::$calculator=new Calculator(new PackageRevision(InstalledVersions::getPrettyVersion('trademinator/profit'),
             InstalledVersions::getReference('trademinator/profit')));
     }
 
     public static function identity(): array
     {
         self::calculator();
-        return ['algorithm'=>Algorithm::ID,'package'=>(new PackageRevision(
+        return self::$identity??=['algorithm'=>Algorithm::ID,'package'=>(new PackageRevision(
             InstalledVersions::getPrettyVersion('trademinator/profit'),InstalledVersions::getReference('trademinator/profit')))->toArray()];
     }
 

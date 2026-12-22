@@ -8,7 +8,7 @@ use Throwable;
 final class MaintenanceWorker
 {
     public const STORES=['client.sqlite','paper/paper.sqlite','live/live-orders.sqlite','valuations.sqlite','valuation-inbox.sqlite',
-        'paper/queue-estimates.sqlite','live/queue-estimates.sqlite','calibration-history.sqlite'];
+        'paper/queue-estimates.sqlite','live/queue-estimates.sqlite','calibration-history.sqlite','reconciliation/forward-history.sqlite'];
     public static function run(string $dir):array
     {
         if (!is_dir($dir) || is_link($dir) || is_link($dir.'/scheduled-maintenance.lock')) { throw new \RuntimeException('Unsafe maintenance directory.'); }
@@ -38,6 +38,13 @@ final class MaintenanceWorker
                             if ($moved===0) { break; }
                         }
                         if ($moved>0) { $complete=false; }
+                        $result['receipts_compacted']=0;
+                        for($batch=0;$batch<32;$batch++){
+                            if(!Resources::allow($dir,'maintenance')){$complete=false;break;}
+                            $moved=\Trademinator\Client\M3\ReceiptStore::compact($db,50);$result['receipts_compacted']+=$moved;
+                            if($moved===0){break;}
+                        }
+                        if($moved>0){$complete=false;}
                         unset($db);
                     }
                     $results[$relative]=$result;

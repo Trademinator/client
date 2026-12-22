@@ -65,6 +65,7 @@ final class Runtime
             $this->generation[$id] = 0;
             try {
                 $this->clients[$id] = ($this->factory)($row['exchange'], $settings, $account);
+                if($this->dataDir!==null && $this->clients[$id] instanceof CcxtAccount){$this->clients[$id]->historyDirectory($this->dataDir.'/reconciliation');}
             } catch (Throwable $error) {
                 if (!self::auth($error)) {
                     throw $error;

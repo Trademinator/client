@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__.'/schema-fixture.php';
 
 require_once dirname(__DIR__) . '/m1/bootstrap.php';
 
@@ -34,7 +35,7 @@ $downgradeFixture = static function (PDO $pdo): void {
             $pdo->prepare('INSERT OR IGNORE INTO checkpoints('.implode(',', array_keys($row)).') VALUES('.implode(',', array_fill(0, count($row), '?')).')')->execute(array_values($row));
         }
     }
-    $pdo->exec('DROP TABLE transfer_label_archive; DROP TABLE movement_review_archive; DROP INDEX transfer_labels_archivable; DROP INDEX movement_reviews_archivable');
+    dropAccountingSchema13($pdo);$pdo->exec('DROP TABLE transfer_label_archive; DROP TABLE movement_review_archive; DROP INDEX transfer_labels_archivable; DROP INDEX movement_reviews_archivable');
     $pdo->exec('DROP TABLE checkpoint_archive');
     $pdo->exec('DROP TABLE movement_reviews');
     $pdo->exec('DROP TABLE transfer_labels');

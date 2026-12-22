@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__.'/schema-fixture.php';
 require dirname(__DIR__).'/m1/bootstrap.php';
 use Trademinator\Client\M1\{CheckpointTree,Database,Ledger,CheckpointArchive,SqliteMaintenance};
 use Trademinator\Client\M4\Archive;
@@ -11,7 +12,7 @@ try {
     $account=$ledger->createAccount('fixture','Storage',null,['USD'=>'100']);$market=$ledger->registerMarket($account,'BTC/USD','BTC','USD');
     $ledger->reconcileAccount($account,['USD'=>'100']);$ledger->createCheckpoint($market);
     $before=$ledger->accountSnapshot($account);unset($ledger,$db,$pdo);
-    $pdo=new PDO('sqlite:'.$root.'/client.sqlite');$pdo->exec('DROP TABLE IF EXISTS order_observations; DROP INDEX IF EXISTS allocations_market; DROP INDEX IF EXISTS orders_account_side_time; DROP INDEX IF EXISTS orders_market_side_time; DROP INDEX IF EXISTS orders_market_filled_time; DROP INDEX IF EXISTS operations_account_kind; DROP INDEX IF EXISTS orders_open_market; DROP TABLE checkpoint_nodes; DROP INDEX IF EXISTS checkpoint_archive_legacy; DROP INDEX IF EXISTS orders_checkpoint_quote; DROP INDEX IF EXISTS orders_checkpoint_debits; DROP INDEX IF EXISTS operations_checkpoint_quote; DROP INDEX IF EXISTS operations_checkpoint_debits; DROP INDEX IF EXISTS operations_checkpoint_lots; DELETE FROM schema_migrations WHERE version>=11');$pdo=null;
+    $pdo=new PDO('sqlite:'.$root.'/client.sqlite');dropAccountingSchema13($pdo);$pdo->exec('DROP TABLE IF EXISTS order_observations; DROP INDEX IF EXISTS allocations_market; DROP INDEX IF EXISTS orders_account_side_time; DROP INDEX IF EXISTS orders_market_side_time; DROP INDEX IF EXISTS orders_market_filled_time; DROP INDEX IF EXISTS operations_account_kind; DROP INDEX IF EXISTS orders_open_market; DROP TABLE checkpoint_nodes; DROP INDEX IF EXISTS checkpoint_archive_legacy; DROP INDEX IF EXISTS orders_checkpoint_quote; DROP INDEX IF EXISTS orders_checkpoint_debits; DROP INDEX IF EXISTS operations_checkpoint_quote; DROP INDEX IF EXISTS operations_checkpoint_debits; DROP INDEX IF EXISTS operations_checkpoint_lots; DELETE FROM schema_migrations WHERE version>=11');$pdo=null;
     $fault=new PDO('sqlite:'.$root.'/client.sqlite');
     $fault->exec("CREATE TRIGGER fail_eleven BEFORE INSERT ON schema_migrations WHEN NEW.version=11 BEGIN SELECT RAISE(ABORT,'injected'); END");$fault=null;
     rejects(fn()=>new Database($root.'/client.sqlite'),'schema 11 migration failure rolls back');

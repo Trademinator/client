@@ -13,7 +13,7 @@ function runM1LedgerTests(): array
     $db = new Database(':memory:');
     $ledger = new Ledger($db);
     $assert($db->pdo()->query("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")->fetchAll(PDO::FETCH_COLUMN)
-        === ['buys_vs_sells','checkpoint_archive','checkpoint_nodes','checkpoints','exchange_accounts','markets','movement_review_archive','movement_reviews','operations','order_history_cursor','order_history_fills','order_history_index','order_observations','orders','schema_migrations','signal_decisions','transfer_label_archive','transfer_labels'],
+        === ['accounting_replay', 'buys_vs_sells', 'checkpoint_archive', 'checkpoint_nodes', 'checkpoints', 'exchange_accounts', 'history_watermarks', 'markets', 'movement_review_archive', 'movement_reviews', 'operations', 'order_history_cursor', 'order_history_fills', 'order_history_index', 'order_observations', 'orders', 'profit_lot_evidence', 'profit_receipt_lots', 'profit_receipt_uses', 'profit_receipts', 'schema_migrations', 'signal_decisions', 'transfer_label_archive', 'transfer_labels', 'transfer_link_proofs', 'transfer_match_dirty', 'transfer_match_index', 'transfer_match_pairs', 'transfer_match_policy'],
         'Expected financial and review tables exist.');
     $account = $ledger->createAccount('fixture', 'main', null, ['USD'=>'1000','ATOM'=>'0']);
     $market = $ledger->registerMarket($account, 'ATOM/USD', 'ATOM', 'USD', null, ['min_quantity'=>'0.01','min_notional'=>'1','reference_price'=>'10']);

@@ -121,7 +121,7 @@ check(\Trademinator\Client\M3\HistoricalCorrections::row([$db->pdo()],'operation
 
 $sale=$archiveDb->query('SELECT * FROM orders')->fetch(PDO::FETCH_ASSOC);
 $sale=\Trademinator\Client\M3\HistoricalCorrections::row([$db->pdo()],'orders',$sale);
-$receipts=Numbers::decode($sale['metadata_json'])['m3']['profit_accounting'];$receipt=reset($receipts);
+$receipts=Numbers::decode($sale['metadata_json'])['m3']['profit_accounting'];$receipt=\Trademinator\Client\M3\ReceiptStore::read($db->pdo(),reset($receipts));
 check($receipt['total_basis']==='100' && $receipt['realized_profit']==='200','historical sale reads expose corrected basis and profit');
 $before=$ledger->accountSnapshot($id);$audit=$correction->audit();$plan=$audit['plan'];$plan['reason']='Rollback probe';
 try{$db->transaction(function()use($correction,$plan){$correction->apply($plan);throw new RuntimeException('rollback');});}catch(RuntimeException $e){if($e->getMessage()!=='rollback'){throw $e;}}

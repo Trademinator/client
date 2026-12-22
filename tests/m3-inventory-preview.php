@@ -85,7 +85,7 @@ try {
     check($busy->getMessage()==='Inventory validation is already running for this account.'
         && hash_file('sha256',$path)===$hash, 'concurrent writer is rejected before touching the active preview');
     $busyReconciler = new Reconciler($db);
-    failed(fn()=>$busyReconciler->validateInventory($id,$good,$settings));
+    failed(fn()=>$busyReconciler->validateInventory($id,$good+['fixture_revision'=>1],$settings));
     check($busyReconciler->inventoryPreview($id)['status']==='failed'
         && $busyReconciler->inventoryPreview($id)['stage']==='open'
         && $busyReconciler->inventoryPreview($id)['path']===null && hash_file('sha256',$path)===$hash,

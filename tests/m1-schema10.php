@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__.'/schema-fixture.php';
 require dirname(__DIR__).'/m1/bootstrap.php';
 use Trademinator\Client\M1\{Database,Ledger,HistoryIndex,Backup};
 use Trademinator\Client\M3\Numbers;
@@ -14,7 +15,7 @@ try {
     }
     $before=$l->accountSnapshot($id);unset($l,$db);
     $p=new PDO('sqlite:'.$root.'/client.sqlite',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
-    $p->exec('DROP TRIGGER order_history_INSERT; DROP TRIGGER order_history_UPDATE; DROP TRIGGER order_history_DELETE;
+    dropAccountingSchema13($p);$p->exec('DROP TRIGGER order_history_INSERT; DROP TRIGGER order_history_UPDATE; DROP TRIGGER order_history_DELETE;
         DROP TABLE order_history_index; DROP TABLE order_history_fills; DROP TABLE order_history_cursor; DROP TABLE IF EXISTS order_observations; DROP INDEX IF EXISTS allocations_market; DROP INDEX IF EXISTS orders_account_side_time; DROP INDEX IF EXISTS orders_market_side_time; DROP INDEX IF EXISTS orders_market_filled_time; DROP INDEX IF EXISTS operations_account_kind; DROP INDEX IF EXISTS orders_open_market; DROP TABLE checkpoint_nodes; DROP INDEX IF EXISTS checkpoint_archive_legacy; DROP INDEX IF EXISTS orders_checkpoint_quote; DROP INDEX IF EXISTS orders_checkpoint_debits; DROP INDEX IF EXISTS operations_checkpoint_quote; DROP INDEX IF EXISTS operations_checkpoint_debits; DROP INDEX IF EXISTS operations_checkpoint_lots;DELETE FROM schema_migrations WHERE version>=10');
     check(Database::schemaVersion($p)===9,'migration starts from genuine schema nine');$p=null;
     mkdir($root.'/fault',0700);copy($root.'/client.sqlite',$root.'/fault/client.sqlite');

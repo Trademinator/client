@@ -654,6 +654,7 @@ final class OrderHistory
                     if (isset($lots[$lotId]['cost_amount'])) { $fill['unit_cost']=$lots[$lotId]['unit_cost']; }
                 } else {
                     $receipt=$meta['profit_accounting']['sell:'.$row['id'].':'.$raw['id']]??null;
+                    if($receipt!==null){$receipt=\Trademinator\Client\M3\ReceiptStore::read($db,$receipt);}
                     if (isset($receipt['realized_profit'],$receipt['total_basis'],$receipt['matches'])) {
                         if (self::verified($receipt,$db,$account,$verified,$args['_newer']??[])) {
                             $fill=self::sale($fill,$receipt['matches'],$receipt['realized_profit'],$receipt['total_basis']);

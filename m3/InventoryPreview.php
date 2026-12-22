@@ -57,12 +57,40 @@ final class InventoryPreview
             $this->copy->pdo()->exec('PRAGMA cache_size=-8192');
             $this->copy->pdo()->exec('PRAGMA temp_store=FILE');
             $this->copy->pdo()->exec('PRAGMA mmap_size=0');
-            // This disposable copy is rebuilt each attempt; per-row fsync is unnecessary.
-            $this->copy->pdo()->exec('PRAGMA synchronous=OFF');
+            // Preserve FULL durability policy even for disposable validation.
+            $this->copy->pdo()->exec('PRAGMA synchronous=FULL');
         } catch (Throwable $error) {
             $this->close();
             throw $error;
         }
+    }
+
+    /** Bounded row copy under one consistent source snapshot. Recovery exports remain complete. */
+    public function copyFrom(Database $live,string $account,?array $markets=null):void
+    {
+        $live->transaction(function()use($live,$account,$markets):void{
+            $this->database()->transaction(function()use($live,$account,$markets):void{
+                $source=$live->pdo();$target=$this->database()->pdo();
+                $ids=$markets===null?null:implode(',',array_map($source->quote(...),$markets));
+                foreach(['exchange_accounts','markets','orders','operations','buys_vs_sells','transfer_labels','movement_reviews','transfer_label_archive','movement_review_archive'] as $table){
+                    $scope=$table==='exchange_accounts'?'id':'account_id';$filter='';
+                    if($ids!==null){
+                        if($table==='markets'){$filter=' AND id IN ('.$ids.')';}
+                        elseif(in_array($table,['orders','buys_vs_sells'],true)){$filter=' AND market_id IN ('.$ids.')';}
+                        elseif($table==='operations'){$filter=' AND currency IN (SELECT base_currency FROM markets WHERE id IN ('.$ids.') UNION SELECT quote_currency FROM markets WHERE id IN ('.$ids.'))';}
+                    }
+                    $q=$source->prepare('SELECT * FROM '.$table.' WHERE '.$scope.'=?'.$filter.' ORDER BY id');$q->execute([$account]);$insert=null;
+                    foreach($q as $row){
+                        if(in_array($table,['orders','operations'],true)){
+                            $meta=Numbers::decode($row['metadata_json']);unset($meta['m3']['profit_accounting']);$row['metadata_json']=Numbers::json($meta);
+                            if($table==='orders'){$row['observations_json']='[]';}
+                        }
+                        $insert??=$target->prepare('INSERT INTO '.$table.' ('.implode(',',array_keys($row)).') VALUES('.implode(',',array_fill(0,count($row),'?')).')');
+                        $insert->execute(array_values($row));
+                    }$q->closeCursor();
+                }
+            });
+        });
     }
 
     public function database(): Database

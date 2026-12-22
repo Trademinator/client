@@ -169,7 +169,7 @@ try {
     check($r->inventoryPreview($account)['stage']==='complete','preview success rolls back with the outer transaction');
 
     unset($r,$math,$ledger,$db);$db=new Database($root.'/client.sqlite');$math=new Accounting($db);instrument($db);
-    check($math->rebuildIfChanged($account) && writes($db,$account)>0,'reopened connection starts cold and fully reconstructs');
+    check(!$math->rebuildIfChanged($account) && writes($db,$account)===0,'reopened connection reuses a durable completed projection');
     $cold=new Database(':memory:');$coldLedger=new Ledger($cold);$coldAccount=$coldLedger->createAccount('fixture','Rollback install');
     failed(fn()=>$cold->transaction(function()use($cold,$coldAccount):void {
         (new Accounting($cold))->rebuildIfChanged($coldAccount);throw new RuntimeException('install-fixture');

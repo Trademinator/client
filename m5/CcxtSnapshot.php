@@ -20,7 +20,7 @@ final class CcxtSnapshot
 {
     public function __construct(private readonly CcxtAccount $reader,private readonly string $accountId) {}
 
-    public static function create(string $exchange,array $settings,array $account):self
+    public static function create(string $exchange,array $settings,array $account,?string $dataDir=null):self
     {
         if (!in_array($exchange,['bitso','kraken','ndax','binance','cryptocom'],true)
             || ($account['exchange']??$exchange)!==$exchange || !is_string($account['account_id']??null)) {
@@ -31,7 +31,9 @@ final class CcxtSnapshot
         if (!class_exists($class)) { throw new RuntimeException('Stock CCXT async adapter unavailable.'); }
         $rest=new $class(Settings::ccxtCredentials($exchange, $account)+['enableRateLimit'=>true,'timeout'=>$settings['timeout_ms'],
             'number'=>'strval','options'=>['defaultType'=>'spot','maxRetriesOnFailure'=>0]]);
-        return new self(new CcxtAccount($exchange,$settings,$account,$rest),$account['account_id']);
+        $reader=new CcxtAccount($exchange,$settings,$account,$rest);
+        if($dataDir!==null){$reader->historyDirectory($dataDir.'/reconciliation');}
+        return new self($reader,$account['account_id']);
     }
 
     public function __invoke(string $accountId,array $context):array
@@ -39,6 +41,9 @@ final class CcxtSnapshot
         if ($accountId!==$this->accountId) { throw new RuntimeException('Wrong snapshot account.'); }
         return await($this->reader->snapshot($context));
     }
+
+    public function historyIdentity():string{return $this->reader->historyIdentity();}
+    public function canUseTradeOverlap():bool{return $this->reader->supports('fetchOrderTrades');}
 
     public function readerClass():string { return get_class($this->reader->publicClient()); }
 

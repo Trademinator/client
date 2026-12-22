@@ -296,6 +296,13 @@ final class HardPoints
             $q->execute([$account]);
             $q = $pdo->prepare('DELETE FROM exchange_accounts WHERE id<>?');
             $q->execute([$account]);
+            if(Database::schemaVersion($pdo)>=13){
+                $pdo->prepare('DELETE FROM profit_receipt_lots WHERE receipt_id IN (SELECT id FROM profit_receipts WHERE account_id<>?)')->execute([$account]);
+                $pdo->prepare('DELETE FROM profit_receipts WHERE account_id<>?')->execute([$account]);
+                $pdo->exec('DELETE FROM profit_lot_evidence WHERE id NOT IN (SELECT evidence_id FROM profit_receipt_lots);
+                    DELETE FROM transfer_match_pairs; DELETE FROM transfer_match_policy; DELETE FROM transfer_match_dirty;
+                    INSERT INTO transfer_match_dirty SELECT id FROM transfer_match_index');
+            }
             $pdo->commit();
         } catch (Throwable $e) {
             $pdo->rollBack();
@@ -321,6 +328,7 @@ final class HardPoints
             $q->execute([$account]);
             $snapshot[$table] = $q->fetchAll(PDO::FETCH_ASSOC);
             $q->closeCursor();
+            if(in_array($table,['orders','operations'],true)){$snapshot[$table]=\Trademinator\Client\M3\ReceiptStore::hydrateRows($pdo,$snapshot[$table]);}
             if ($table==='orders') { $snapshot[$table]=OrderObservations::hydrate($pdo,$snapshot[$table]); }
         }
         $pdo->exec('VACUUM');

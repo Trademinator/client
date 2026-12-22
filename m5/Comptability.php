@@ -29,7 +29,7 @@ final class Comptability implements StrategyAccountingPort, ProfitAccountingPort
     private bool $reconciling=false;
     public function __construct(private readonly Database $db,private readonly array $settings,private readonly Closure $snapshot,
         ?FinancialPreparation $preparation=null,private readonly ?object $publicClient=null,
-        private readonly bool $recoveryOnly=false)
+        private readonly bool $recoveryOnly=false,private readonly int $historyOverlapMs=300000)
     {
         $this->reconciler=new Reconciler($db);$this->accounting=new Accounting($db);$this->ledger=new Ledger($db);
         // The three-argument constructor remains useful for fully prepared offline
@@ -44,8 +44,8 @@ final class Comptability implements StrategyAccountingPort, ProfitAccountingPort
         $exchange=(new Accounting($db))->rows('SELECT exchange FROM exchange_accounts WHERE id=?',[$account['account_id']??''])[0]['exchange']??null;
         if (!is_string($exchange)) { throw new RuntimeException('M3 accounting scope mismatch.'); }
         $preparation=new FinancialPreparation($db,$exchangeSettings,$dataDir,$mappings);
-        $reader=CcxtSnapshot::create($exchange,$exchangeSettings,$account);
-        $bridge=new self($db,$account,Closure::fromCallable($reader),$preparation,$reader->publicClient(),$recoveryOnly);
+        $reader=CcxtSnapshot::create($exchange,$exchangeSettings,$account,$dataDir);
+        $bridge=new self($db,$account,Closure::fromCallable($reader),$preparation,$reader->publicClient(),$recoveryOnly,$exchangeSettings['overlap_ms']??300000);
         $bridge->ownedReader=$reader;
         return $bridge;
     }
@@ -109,8 +109,9 @@ final class Comptability implements StrategyAccountingPort, ProfitAccountingPort
         $scan=$journal?->closureCandidates($market);
         $candidates=array_column($scan['rows']??[],null,'order_id');$receipts=[];
         $context=$this->reconciler->context($account,$this->settings);
-        // Never use an overlap-only cursor for uncertain submission recovery.
-        $context['transfer_since_ms']=$context['since_ms'];
+        $context['reader_identity']=$this->ownedReader?->historyIdentity()??'offline';
+        $context=\Trademinator\Client\M3\HistoryWatermark::context($this->db,$account,$context,$this->settings,
+            $this->recoveryOnly || ($this->ownedReader!==null && !$this->ownedReader->canUseTradeOverlap()),$this->historyOverlapMs);
         foreach ($exchangeIds as $id) {
             if (isset($context['known_orders'][$id]) && $context['known_orders'][$id]!==$m['symbol']) {
                 throw new RuntimeException('Exchange order identity conflicts with M3 account scope.');
@@ -179,7 +180,14 @@ final class Comptability implements StrategyAccountingPort, ProfitAccountingPort
         if (($result['invalidation_generation']??null)!==FinancialGeneration::current($this->db,$account)) {
             throw new RuntimeException('Financial evidence changed during final reconciliation.');
         }
-        $this->verified[$account]=FinancialGeneration::snapshot($this->db);
+        $verifiedGeneration=FinancialGeneration::snapshot($this->db);
+        $this->db->transaction(function()use($account,$context,$batch,$verifiedGeneration):void{
+            $this->ownership->assertHeld($this->db);
+            if($verifiedGeneration!==FinancialGeneration::snapshot($this->db) || !$this->ledger->accountState($account)['reconciled']){throw new RuntimeException('Reconciliation changed before recording history coverage.');}
+            \Trademinator\Client\M3\HistoryWatermark::remember($this->db,$account,$context,$batch);
+        });
+        if($verifiedGeneration!==FinancialGeneration::snapshot($this->db)){throw new RuntimeException('Financial evidence changed while recording history coverage.');}
+        $this->verified[$account]=$verifiedGeneration;
         if ($journal!==null) {
             // A current READY account alone does not certify historical orders: only terminal
             // identities explicitly present in this successfully applied snapshot receive receipts.

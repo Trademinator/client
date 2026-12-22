@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__.'/schema-fixture.php';
 require_once dirname(__DIR__).'/m1/bootstrap.php';
 use Trademinator\Client\M1\{Backup,Database,Ledger};
 use Trademinator\Client\M3\ReviewArchive;
@@ -20,7 +21,7 @@ try {
         ->execute([$id,$account,'deposit:fixture',gmdate('c'),gmdate('c'),gmdate('c')]);
     $before=$ledger->accountSnapshot($account,true);unset($ledger,$db);gc_collect_cycles();
     $pdo=raw($root.'/client.sqlite');
-    $pdo->exec('DROP TRIGGER IF EXISTS order_history_INSERT; DROP TRIGGER IF EXISTS order_history_UPDATE; DROP TRIGGER IF EXISTS order_history_DELETE; DROP TABLE order_history_fills; DROP TABLE order_history_index; DROP TABLE order_history_cursor; DROP TABLE IF EXISTS order_observations; DROP INDEX IF EXISTS allocations_market; DROP INDEX IF EXISTS orders_account_side_time; DROP INDEX IF EXISTS orders_market_side_time; DROP INDEX IF EXISTS orders_market_filled_time; DROP INDEX IF EXISTS operations_account_kind; DROP INDEX IF EXISTS orders_open_market; DROP TABLE checkpoint_nodes; DROP INDEX IF EXISTS checkpoint_archive_legacy; DROP INDEX IF EXISTS orders_checkpoint_quote; DROP INDEX IF EXISTS orders_checkpoint_debits; DROP INDEX IF EXISTS operations_checkpoint_quote; DROP INDEX IF EXISTS operations_checkpoint_debits; DROP INDEX IF EXISTS operations_checkpoint_lots; DROP TABLE transfer_label_archive; DROP TABLE movement_review_archive; DROP INDEX transfer_labels_archivable; DROP INDEX movement_reviews_archivable; DELETE FROM schema_migrations WHERE version>=9; PRAGMA wal_checkpoint(TRUNCATE)');
+    dropAccountingSchema13($pdo);$pdo->exec('DROP TRIGGER IF EXISTS order_history_INSERT; DROP TRIGGER IF EXISTS order_history_UPDATE; DROP TRIGGER IF EXISTS order_history_DELETE; DROP TABLE order_history_fills; DROP TABLE order_history_index; DROP TABLE order_history_cursor; DROP TABLE IF EXISTS order_observations; DROP INDEX IF EXISTS allocations_market; DROP INDEX IF EXISTS orders_account_side_time; DROP INDEX IF EXISTS orders_market_side_time; DROP INDEX IF EXISTS orders_market_filled_time; DROP INDEX IF EXISTS operations_account_kind; DROP INDEX IF EXISTS orders_open_market; DROP TABLE checkpoint_nodes; DROP INDEX IF EXISTS checkpoint_archive_legacy; DROP INDEX IF EXISTS orders_checkpoint_quote; DROP INDEX IF EXISTS orders_checkpoint_debits; DROP INDEX IF EXISTS operations_checkpoint_quote; DROP INDEX IF EXISTS operations_checkpoint_debits; DROP INDEX IF EXISTS operations_checkpoint_lots; DROP TABLE transfer_label_archive; DROP TABLE movement_review_archive; DROP INDEX transfer_labels_archivable; DROP INDEX movement_reviews_archivable; DELETE FROM schema_migrations WHERE version>=9; PRAGMA wal_checkpoint(TRUNCATE)');
     $migrations=$pdo->query('SELECT * FROM schema_migrations ORDER BY version')->fetchAll();
     check(Database::schemaVersion($pdo)===8,'fixture has the exact prior schema');
     check(ReviewArchive::history($pdo,'transfer_labels',$account)===$before['transfer_labels'],'legacy immutable review history reads without migration');

@@ -55,6 +55,7 @@ final class MarketDetail
             $meta=json_decode($row['metadata_json'],true,512,JSON_THROW_ON_ERROR)['m3']??[];
             foreach ($meta['fills']??[] as $fill) {
                 $receipt=$meta['profit_accounting']['sell:'.$row['id'].':'.$fill['id']]??null;
+                if($receipt!==null){$receipt=\Trademinator\Client\M3\ReceiptStore::read($db->pdo(),$receipt);}
                 if (!isset($receipt['realized_profit'],$receipt['total_basis']) || !$receipt['matches']) { continue; }
                 $fills[]=['symbol'=>$market['symbol'],'order_id'=>$row['exchange_order_id'],'side'=>'sell',
                     'quantity'=>$fill['amount'],'price'=>$fill['price'],'allocations'=>$receipt['matches'],

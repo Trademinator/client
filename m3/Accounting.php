@@ -438,8 +438,8 @@ final class Accounting
                 foreach ($this->rows('SELECT * FROM '.$table.' WHERE account_id=?'.($table==='orders'?$scope:$opScope), [$account]) as $row) {
                     $meta = Numbers::decode($row['metadata_json']);
                     if (isset($meta['m3']['profit_accounting'])) {
-                        $previousProfit[$table.':'.$row['id']]=$meta['m3']['profit_accounting'];
-                        unset($meta['m3']['profit_accounting'],$meta['m3']['financial_semantics']);
+                        $previousProfit[$table.':'.$row['id']]=array_map(fn($receipt)=>isset($receipt['receipt_ref'])?$receipt:ReceiptStore::store($this->db->pdo(),$account,$receipt),$meta['m3']['profit_accounting']);
+                        unset($meta['m3']['profit_accounting'],$meta['m3']['financial_semantics'],$meta['m3']['receipt_storage']);
                         $this->execute('UPDATE '.$table.' SET metadata_json=? WHERE id=?',[Numbers::json($meta),$row['id']]);
                     }
                     if (isset($meta['m3']['inventory_debits'])) {
@@ -535,6 +535,7 @@ final class Accounting
                 $ordered+=Profit::ordered($inventory,$account,$currency,$marketMap[$currencyMarkets[0]]['quote_currency']);
             }
             $pool=$ordered;
+            $active=new ActiveLots($pool);
             $allocations = []; $withdrawals = []; $debits = [];
             $groups = [];
             foreach ($events as $event) {
@@ -547,6 +548,7 @@ final class Accounting
                 && (!isset($lot['execution']) || isset($done[$lot['execution']]));
             foreach ($groups as $at => $pending) {
                 if ($cooperate) { $cooperate(); }
+                $active->advance($at,$completed);
                 // Trade IDs do not establish chronology across markets. At one
                 // timestamp, release an execution's credits only after all its
                 // debits are funded. Deferred executions may then become funded;
@@ -562,15 +564,7 @@ final class Accounting
                             }
                         }
                         $required = array_filter($required, static fn ($n) => bccomp($n, '0', 24) > 0);
-                        if ($required !== []) {
-                            foreach ($pool as $lot) {
-                                $currency = $lot['currency'];
-                                if (!isset($required[$currency]) || !$available($lot, $at, $completed)) { continue; }
-                                $required[$currency] = Numbers::sub($required[$currency], Numbers::min($required[$currency], $lot['quantity']));
-                                if (bccomp($required[$currency], '0', 24) === 0) { unset($required[$currency]); }
-                                if ($required === []) { break; }
-                            }
-                        }
+                        $required=$active->shortfalls($required);
                         if ($required !== []) { $blocked[$execution] = $required; continue; }
                         foreach ($executionEvents as $event) {
                             // Quote-only cash has no acquisition market. Its money still
@@ -578,24 +572,19 @@ final class Accounting
                             if (!isset($byCurrency[$event['currency']]) || bccomp($event['quantity'], '0', 24) === 0) { continue; }
                             // The chronological funding gate above proves the complete newest-first
                             // consumption prefix. Keep only that prefix in the durable normalized receipt.
-                            $left=$event['quantity'];$prefix=[];
-                            foreach ($pool as $lot) {
-                                if ($lot['currency']!==$event['currency'] || !$available($lot,$event['at'],$completed)
-                                    || bccomp($lot['quantity'],'0',24)===0) { continue; }
-                                $prefix[]=$lot;$left=Numbers::sub($left,Numbers::min($left,$lot['quantity']));
-                                if ($left==='0') { break; }
-                            }
+                            $prefix=$active->prefix($event['currency'],$event['quantity']);
                             $quote=isset($event['market'])?$marketMap[$event['market']]['quote_currency']:$prefix[0]['quote_currency'];
                             $input=Profit::inventory($prefix,$account,$event['currency'],$quote);
                             $result=$event['kind']==='sell'
                                 ? Profit::calculator()->sale($input+$event['sale'])
                                 : Profit::calculator()->consume($input+['base_debit'=>$event['quantity']]);
                             $fkey=$event['table'].':'.$event['row']['id'];
-                            $profitEvents[$fkey][$event['key']]=$result;
+                            $profitEvents[$fkey][$event['key']]=ReceiptStore::store($this->db->pdo(),$account,$result);
                             $remaining=array_column($result['remaining_lots'],null,'lot_id');
                             $taken=[];
                             foreach ($result['matches'] as $match) {
                                 $key=$match['lot_id'];$take=$match['quantity'];$lot=&$pool[$key];
+                                $active->consumed($key,$take);
                                 $lot['quantity']=$remaining[$key]['remaining_quantity']??'0';
                                 $lot['cost_amount']=$remaining[$key]['remaining_cost']??($lot['acquisition_cost']===null?null:'0');
                                 $taken[$key]=$take;
@@ -623,6 +612,7 @@ final class Accounting
                             if ($event['kind'] === 'withdrawal') { $withdrawals[$event['row']['id']] = $taken; }
                         }
                         $completed[$execution] = true;
+                        $active->complete($execution);
                         unset($pending[$execution]);
                         $progress = true;
                     }
@@ -656,7 +646,7 @@ final class Accounting
                 if ($cooperate) { $cooperate(); }
                 [$table,$id]=explode(':',$key,2);
                 $meta=Numbers::decode($this->rows('SELECT metadata_json FROM '.$table.' WHERE id=?',[$id])[0]['metadata_json']);
-                $meta['m3']['profit_accounting']=$receipts;$meta['m3']['financial_semantics']=FinancialSemantics::VERSION;
+                $meta['m3']['profit_accounting']=$receipts;$meta['m3']['financial_semantics']=FinancialSemantics::VERSION;$meta['m3']['receipt_storage']=1;
                 $this->execute('UPDATE '.$table.' SET metadata_json=? WHERE id=?',[Numbers::json($meta),$id]);
             }
             $canonical = static function (array $rows): array {

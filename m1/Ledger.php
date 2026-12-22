@@ -498,8 +498,8 @@ final class Ledger
             }
             // Third-currency fees are expenses and consume that currency's inventory separately.
             foreach (['orders','operations'] as $table) {
-                foreach ($this->rows('SELECT metadata_json FROM '.$table.' WHERE account_id=?', [$market['account_id']]) as $row) {
-                    foreach ((self::decode($row['metadata_json'])['m3']['inventory_debits'][$marketId] ?? []) as $key => $quantity) { $consume($key, $quantity); }
+                foreach ($this->rows("SELECT json_extract(metadata_json,'$.m3.inventory_debits') AS debits FROM $table WHERE account_id=? AND json_type(metadata_json,'$.m3.inventory_debits') IS NOT NULL", [$market['account_id']]) as $row) {
+                    foreach ((self::decode($row['debits'])[$marketId] ?? []) as $key => $quantity) { $consume($key, $quantity); }
                 }
             }
         }
@@ -507,22 +507,25 @@ final class Ledger
         // Category/grouped quantity reads above still validate the legacy allocation ledger.
         if ($includeConsumptions) {
             $matched=[];$stale=[];
-            foreach (['orders','operations'] as $table) {
-                foreach ($this->rows('SELECT metadata_json FROM '.$table.' WHERE account_id=?',[$market['account_id']]) as $row) {
-                    foreach (self::decode($row['metadata_json'])['m3']['profit_accounting']??[] as $receipt) {
-                        $inputs=array_column($receipt['inputs']['lots'],null,'lot_id');
-                        foreach ($receipt['matches'] as $match) {
-                            $key=$match['lot_id'];if (!isset($initial[$key])) { continue; }
-                            foreach (['acquisition_quantity','acquisition_cost','lifo_key','basis_id'] as $field) {
-                                if (($inputs[$key][$field]??null)!==$initial[$key][$field]) { $stale[$key]=true; }
-                            }
-                            $matched[$key] ??= ['quantity'=>'0','cost'=>'0'];
-                            $matched[$key]['quantity']=self::trimDecimal(bcadd($matched[$key]['quantity'],$match['quantity'],self::SCALE));
-                            $matched[$key]['cost']=$matched[$key]['cost']===null || $match['cost']===null?null
-                                :self::trimDecimal(bcadd($matched[$key]['cost'],$match['cost'],self::SCALE));
-                        }
-                    }
+            $accept=function(array $match,array $input)use(&$matched,&$stale,$initial):void{
+                $key=$match['lot_id'];if(!isset($initial[$key])){return;}
+                foreach(['acquisition_quantity','acquisition_cost','lifo_key','basis_id'] as $field){
+                    if(($input[$field]??null)!==$initial[$key][$field]){$stale[$key]=true;}
                 }
+                $matched[$key]??=['quantity'=>'0','cost'=>'0'];
+                $matched[$key]['quantity']=self::trimDecimal(bcadd($matched[$key]['quantity'],$match['quantity'],self::SCALE));
+                $matched[$key]['cost']=$matched[$key]['cost']===null || $match['cost']===null?null
+                    :self::trimDecimal(bcadd($matched[$key]['cost'],$match['cost'],self::SCALE));
+            };
+            foreach(\Trademinator\Client\M3\ReceiptStore::matches($this->database->pdo(),$market['account_id'],array_keys($initial)) as $match){$accept($match,$match['input']);}
+            foreach (['orders','operations'] as $table) {
+                $q=$this->database->pdo()->prepare("SELECT metadata_json FROM $table WHERE account_id=? AND json_type(metadata_json,'$.m3.profit_accounting') IS NOT NULL AND json_extract(metadata_json,'$.m3.receipt_storage') IS NULL");
+                $q->execute([$market['account_id']]);
+                foreach($q as $row){foreach(self::decode($row['metadata_json'])['m3']['profit_accounting']??[] as $receipt){
+                    if(isset($receipt['receipt_ref'])){continue;}
+                    $inputs=array_column($receipt['inputs']['lots'],null,'lot_id');
+                    foreach($receipt['matches'] as $match){$accept($match,$inputs[$match['lot_id']]??[]);}
+                }}$q->closeCursor();
             }
             foreach ($matched as $key=>$match) {
                 // During ingestion an old receipt can precede the next rebuild. It is
@@ -695,6 +698,7 @@ final class Ledger
             $snapshot = ['account' => $this->account($accountId)];
             foreach (self::TABLES as $table) { $snapshot[$table] = $table === 'checkpoints' ? $this->checkpointHistory($accountId)
                 : $this->rows('SELECT * FROM ' . $table . ' WHERE account_id=? ORDER BY id', [$accountId]); }
+            foreach(['orders','operations'] as $table){$snapshot[$table]=\Trademinator\Client\M3\ReceiptStore::hydrateRows($this->database->pdo(),$snapshot[$table]);}
             $snapshot['orders']=OrderObservations::hydrate($this->database->pdo(),$snapshot['orders']);
             // Review annotations are optional archive material, never financial evidence.
             if ($includeTransferLabels) {

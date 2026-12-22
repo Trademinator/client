@@ -34,7 +34,7 @@ function capacity(array $f,string $price='0.34',string $fee='0.02',string $minim
     return $f['math']->profitableSellDecision($f['account'],$f['market'],$price,$fee,'base',$minimum,$reserved);
 }
 function receipts(array $f,string $table,string $id):array {
-    return Numbers::decode($f['math']->rows('SELECT metadata_json FROM '.$table.' WHERE id=?',[$id])[0]['metadata_json'])['m3']['profit_accounting'];
+    return \Trademinator\Client\M3\ReceiptStore::expand($f['db']->pdo(),Numbers::decode($f['math']->rows('SELECT metadata_json FROM '.$table.' WHERE id=?',[$id])[0]['metadata_json'])['m3']['profit_accounting']);
 }
 function transfer(array $source,array $target,string $amount,int $at,string $id,string $fee='0'):array {
     $w=movement($source,'w:'.$id,'withdrawal',$amount,$at,$fee==='0'?[]:[['currency'=>'XRP','cost'=>$fee]]);
