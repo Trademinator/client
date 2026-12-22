@@ -793,7 +793,11 @@ final class Runtime
                 if (!hash_equals($token, $args['approve'] ?? '')) {
                     throw new RuntimeException('Approve the exact discrepancy token from exchange-status.');
                 }
-                $result = $this->reconciler->adjustment($id, $currency, $state['discrepancies'][$currency]['actual'], $args['price'] ?? null, $args['reason'] ?? '', $token);
+                $classification=$args['classification']??'manual';
+                if(!in_array($classification,['manual','rounding'],true)){throw new RuntimeException('Adjustment classification must be manual or rounding.');}
+                $rounding=$classification==='rounding'?['reference'=>$args['evidence']??'',
+                    'residual'=>$state['discrepancies'][$currency],'approved_by'=>'operator','automatic'=>false]:null;
+                $result = $this->reconciler->adjustment($id, $currency, $state['discrepancies'][$currency]['actual'], $args['price'] ?? null, $args['reason'] ?? '', $token,$rounding);
                 $this->states[$id]['due'] = 0;
                 $this->states[$id]['rest_ok'] = false;
                 return $result;

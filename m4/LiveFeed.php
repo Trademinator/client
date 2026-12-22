@@ -19,18 +19,21 @@ final class LiveFeed
     }
     private ?object $ws=null;
     private string $lastTransport='unknown';
+    private int $rulesLoadedAt=0;
     private ?string $lastBookWebsocketFailureClass=null;
     public function __construct(string $exchange)
     {
         if(!preg_match('/^[a-z][a-z0-9]{1,40}$/D',$exchange)) { throw new RuntimeException('Invalid exchange.'); }
         $class='\\ccxt\\'.$exchange;if(!class_exists($class)) { throw new RuntimeException('Exchange unavailable in installed CCXT.'); }
         if($exchange==='ndax') { $class=NdaxRest::class; }
-        $this->rest=new $class(['enableRateLimit'=>true,'timeout'=>10000]);$this->rest->load_markets();
+        $this->rest=new $class(['enableRateLimit'=>true,'timeout'=>10000,'number'=>'strval']);$this->rest->load_markets();$this->rulesLoadedAt=(int)floor(microtime(true)*1000);
         $pro='\\ccxt\\pro\\'.$exchange;
-        if(class_exists($pro)) {
+        // Other Pro book implementations still perform float arithmetic in their indexes.
+        // Use exact REST snapshots until their delta paths are qualified.
+        if(class_exists($pro) && in_array($exchange,['binance','ndax'],true)) {
             if($exchange==='binance') { $pro=BinancePro::class; }
             if($exchange==='ndax') { $pro=NdaxPro::class; }
-            $this->ws=new $pro(['enableRateLimit'=>true,'timeout'=>5000,'newUpdates'=>true]);
+            $this->ws=new $pro(['enableRateLimit'=>true,'timeout'=>5000,'newUpdates'=>true,'number'=>'strval']);
         }
     }
     /** Field-qualified conversion: reject missing data, never invent a price or quantity. */
@@ -52,7 +55,15 @@ final class LiveFeed
     }
     public function rules(string $symbol): array
     {
-        return MarketRules::from($this->market($symbol), $this->rest->precisionMode, $this->rest->fees['trading'] ?? []);
+        $now=(int)floor(microtime(true)*1000);
+        if($now-$this->rulesLoadedAt>=60000){$this->rest->load_markets(true);$this->rulesLoadedAt=$now;}
+        $market=$this->market($symbol);
+        $book=(($market['active']??null)!==true || $this->rest->id==='cryptocom')?$this->book($symbol,30000):null;
+        return MarketRules::from($market,$this->rest->precisionMode,$this->rest->fees['trading']??[],$this->rest->id,$book);
+    }
+    public function assertPaperRules(string $symbol,array $recorded):void
+    {
+        MarketRules::assertCompatible($recorded,$this->rules($symbol));
     }
     public function book(string $symbol, ?int $maxAgeMs=null): array
     {

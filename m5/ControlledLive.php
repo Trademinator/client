@@ -41,7 +41,7 @@ final class ControlledLive
         }
     }
     private static function walletDigest(array $wallet):string
-    { ksort($wallet,SORT_STRING); return hash('sha256',json_encode($wallet,JSON_THROW_ON_ERROR)); }
+    { return hash('sha256',json_encode(BalanceSnapshot::canonical($wallet),JSON_THROW_ON_ERROR)); }
 
     public function plan(array $market,ExchangePort $exchange,string $side,string $price,string $cap):array
     {
@@ -122,7 +122,7 @@ final class ControlledLive
                 $reconciled=$accounting->reconcile($m,[],$this->now());
                 if (($reconciled['reconciled']??null)!==true) { throw new RuntimeException('Fresh financial preparation required.'); }
                 $wallet=$exchange->balances($m);$rules=$exchange->rules($m);
-                if (self::walletDigest($wallet)!==$r['trial']['wallet_digest']||$wallet!==$reconciled['balances']
+                if (self::walletDigest($wallet)!==$r['trial']['wallet_digest']||!BalanceSnapshot::same($wallet,$reconciled['balances'])
                     ||($rules['fee_asset']??null)!==$r['trial']['fee_asset']||D::cmp($rules['highest_fee'],$r['trial']['fee_ceiling'])>0) {
                     throw new RuntimeException('Trial wallet or maximum fee changed; review a new plan.');
                 }
@@ -134,7 +134,7 @@ final class ControlledLive
                 $accounting->invalidate($m);
                 $ack=$exchange->submit($m,$order,function()use($m,$wallet,$exchange,$accounting,$check):void {
                     $check('submit');$accounting->assertCurrent($m);
-                    if ($exchange->openOrders($m)!==[]||$exchange->balances($m)!==$wallet) {
+                    if ($exchange->openOrders($m)!==[]||!BalanceSnapshot::same($exchange->balances($m),$wallet)) {
                         throw new RuntimeException('Wallet or orders changed just before submission.');
                     }
                     $accounting->assertCurrent($m);
@@ -189,7 +189,7 @@ final class ControlledLive
             throw new RuntimeException('Terminal order evidence is not yet available. Do not resubmit.');
         }
         $reconciled=$accounting->reconcile($m,[$id],$this->now());
-        if (($reconciled['reconciled']??null)!==true||$exchange->balances($m)!==$reconciled['balances']
+        if (($reconciled['reconciled']??null)!==true||!BalanceSnapshot::same($exchange->balances($m),$reconciled['balances'])
             ||$exchange->openOrders($m)!==[]) { throw new RuntimeException('Terminal wallet reconciliation is incomplete.'); }
         $accounting->assertCurrent($m);($this->guard)();
         $ledgerEvidence=$ledgerProof($m,$id,$actual);

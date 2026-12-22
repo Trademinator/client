@@ -41,6 +41,7 @@
         ]
     },
     "scripts": {
+        "test:execution-consistency": "@php tests/execution-consistency.php",
         "test:financial-correctness": "@php tests/financial-correctness.php",
         "test:scheduled-maintenance": "@php tests/scheduled-maintenance.php",
         "test:storage-maintenance": [

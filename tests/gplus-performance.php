@@ -65,6 +65,16 @@ try {
     perfAssert($r['count']===2 && (float)$r['profit']===60. && abs($r['weighted']-60/11)<1e-8 && $r['mean']===7.5,
         'Total matched cost weights confirmed sales independently of mean return');
     perfAssert((float)$r['balance']===110.,'Report reads the isolated simulation valuation');
+    $original=$state;
+    $state['fills'][0]['fee']['amount']='2';$state['fills'][0]['realized_profit']='-50';
+    $state['fills'][1]['fee']['amount']='-1';$state['fills'][1]['realized_profit']='-10';
+    $paper->prepare('UPDATE runs SET state=? WHERE id=?')->execute([json_encode($state),'one']);
+    $costs=P::report($db,$dir,$args,false)['period']['summary'];
+    perfAssert(bccomp($costs['fees'],'1',24)===0 && bccomp($costs['tradingFeeCharges'],'2',24)===0 && bccomp($costs['tradingRebates'],'1',24)===0
+        && bccomp($costs['profit'],'-60',24)===0 && abs($costs['feeShare']-100/1160)<1e-10,
+        'Negative profit does not distort net fees divided by matching traded notional');
+    perfAssert($costs['feeShareBasis']==='net_trading_fees_over_traded_notional','Metric definition accompanies feeShare');
+    $state=$original;$paper->prepare('UPDATE runs SET state=? WHERE id=?')->execute([json_encode($state),'one']);
     $args['timezone']='America/Toronto';
     perfAssert(P::report($db,$dir,$args,false)['period']['summary']['count']===0,'Report boundaries use the selected timezone');
     $args['timezone']='UTC';$args['currency']='CAD';

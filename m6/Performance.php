@@ -308,8 +308,8 @@ final class Performance
     {
         $archiveSession=new ArchiveSession();
         $orders=$filled=$partial=$cancelled=$expired=$rejected=$incomplete=$wins=$losses=$flat=$excluded=0;
-        $profit=$cost=$fees=$expenses=$contributions=$gains=$lost=$traded='0';$transferFeeBasis='0';$transferFeeBasisComplete=true;
-        $feeComplete=$flowComplete=$ratesComplete=$tradeComplete=true;
+        $profit=$cost=$fees=$expenses=$contributions=$gains=$lost=$traded='0';$roundingExpenses='0';$roundingComplete=true;$tradingFeeCharges=$tradingRebates='0';$transferFeeBasis='0';$transferFeeBasisComplete=true;
+        $executionComplete=$expenseComplete=$feeComplete=$flowComplete=$ratesComplete=$tradeComplete=true;
         $fxEffect='0';
         $ratios=$series=$markets=$exchanges=$transactions=$flows=$native=$values=$inventory=$assets=$ages=$delays=$errors=[];
         $free=$reserved=$balance='0';$capital=(bool)$accounts;
@@ -342,6 +342,7 @@ final class Performance
                 }
                 if (!self::matches($args,['base'=>$base,'quote'=>$quote,'role'=>$o['role']??'','model'=>$o['decision']['model_id']??''])
                     || (!empty($args['asset']) && !in_array($args['asset'],[$base,$quote],true))) { continue; }
+                if(!empty($o['fills_incomplete'])){$executionComplete=false;}
                 if ($o['created_ms']>=$from && $o['created_ms']<$to) {
                     ++$orders;
                     $status=$o['status'];
@@ -373,10 +374,11 @@ final class Performance
                         if ($feeRate===null) { $feeComplete=false;continue; }
                         $charge=D::mul($amount,$feeRate);
                         $fees=D::add($fees,$charge);
+                        if(D::cmp($charge,'0')>=0){$tradingFeeCharges=D::add($tradingFeeCharges,$charge);}else{$tradingRebates=D::sub($tradingRebates,$charge);}
                         $series[$day]['fees']=D::add($series[$day]['fees'],$charge);
                     }
                     if ($r!==null && isset($f['price'],$f['quantity'])) {
-                        $traded=D::add($traded,D::mul(D::mul($f['price'],$f['quantity']),$r));
+                        $traded=D::add($traded,D::mul($f['notional']??D::mul($f['price'],$f['quantity']),$r));
                     }
                     else { $tradeComplete=false; }
                     if (strtolower($o['side'])!=='sell') { continue; }
@@ -413,11 +415,13 @@ final class Performance
                         $basisRate=$this->convert($venue,$feeLot['quote_currency'],$at);
                         if($feeLot['cost']===null || $basisRate===null){$transferFeeBasisComplete=false;}else{$transferFeeBasis=D::add($transferFeeBasis,D::mul($feeLot['cost'],$basisRate));}
                     }
-                    $event=isset($meta['evidence']['exchange_event']) || isset($meta['evidence']['income']) || isset($meta['evidence']['ndax_dust']);
-                    $kind=$internal?'transfer':($event?'exchange event':$row['kind']);
+                    $rounding=isset($meta['rounding_adjustment']);
+                    $event=$rounding || isset($meta['evidence']['exchange_event']) || isset($meta['evidence']['income']) || isset($meta['evidence']['ndax_dust']);
+                    $kind=$rounding?'rounding correction':($internal?'transfer':($event?'exchange event':$row['kind']));
                     $rate=$this->convert($venue,$asset,$at);
                     $amount=$row['amount'];
                     $converted=$rate!==null?D::mul($amount,$rate):null;
+                    if($rounding){if($converted===null){$roundingComplete=false;}else{$roundingExpenses=$row['kind']==='withdrawal'?D::add($roundingExpenses,$converted):D::sub($roundingExpenses,$converted);}}
                     if (!$internal && !$event) {
                         if ($converted===null) { $flowComplete=false; }
                         else {
@@ -429,7 +433,7 @@ final class Performance
                     foreach (\Trademinator\Client\M3\Lots::fees($row) as $fee) {
                         if (D::cmp($fee['cost'],'0')===0) { continue; }
                         $feeRate=$this->convert($venue,$fee['currency'],$at);
-                        if ($feeRate===null) { $feeComplete=false; }
+                        if ($feeRate===null) { $expenseComplete=false; }
                         else { $expenses=D::add($expenses,D::mul($fee['cost'],$feeRate)); }
                     }
                     $transactions[]=compact('at','venue','kind','asset','amount','converted')+['direction'=>$row['kind']];
@@ -491,21 +495,24 @@ final class Performance
         usort($transactions,static fn($a,$b)=>$b['at']<=>$a['at']);
         $count=$wins+$losses+$flat;
         if ($excluded) { $this->warnings['unverified']=true; }
-        if (!$feeComplete) { $fees=$expenses=null; }
+        if (!$feeComplete) { $fees=$tradingFeeCharges=$tradingRebates=null; }
+        if (!$expenseComplete) { $expenses=null; }
         if (!$capital) { $balance=$reserved=$free=null; }
         if (!$flowComplete) { $contributions=null; }
         if (!$ratesComplete || $incomplete>0) { $fxEffect=null; }
-        if (!$tradeComplete) { $traded=null; }
+        if (!$tradeComplete || !$executionComplete) { $traded=null; }
+        if (!$executionComplete) { $fees=$tradingFeeCharges=$tradingRebates=null;$this->warnings['incomplete_trading_costs']=true; }
         if (!$count && ($incomplete || $excluded)) { $profit=$cost=null; }
         sort($ratios,SORT_NUMERIC);$n=count($ratios);
         $pct=static fn($a,$b)=>(float)$b>0?100*(float)$a/(float)$b:null;
         $avg=static fn($list)=>$list?array_sum($list)/count($list):null;
         $transferFeeBasis=$transferFeeBasisComplete?$transferFeeBasis:null;
-        $summary=compact('transferFeeBasis','profit','cost','fees','expenses','count','wins','losses','flat','excluded','incomplete',
+        if(!$roundingComplete){$roundingExpenses=null;}
+        $summary=compact('roundingExpenses','tradingFeeCharges','tradingRebates','transferFeeBasis','profit','cost','fees','expenses','count','wins','losses','flat','excluded','incomplete',
             'orders','filled','cancelled','partial','expired','rejected','contributions','balance','reserved','free','traded','fxEffect','firstSample','lastSample')
             +$metrics+['weighted'=>$pct($profit,$cost),'winRate'=>$pct($wins,$count),'fillRate'=>$pct($filled,$orders),
                 'turnover'=>$traded!==null && $historyComplete?$pct($traded,$avg($points)):null,
-                'feeShare'=>$fees!==null && $profit!==null?$pct($fees,D::add($profit,$fees)):null,'profitFactor'=>(float)$lost>0?D::div($gains,$lost):null,
+                'feeShare'=>self::feeShare($fees,$traded,$executionComplete),'feeShareBasis'=>'net_trading_fees_over_traded_notional','profitFactor'=>(float)$lost>0?D::div($gains,$lost):null,
                 'averageGain'=>$wins?D::div($gains,(string)$wins):null,'averageLoss'=>$losses?D::div(D::sub('0',$lost),(string)$losses):null,
                 'mean'=>$avg($ratios),'median'=>$n?($ratios[intdiv($n,2)]+$ratios[intdiv($n-1,2)])/2:null,
                 'best'=>$n?max($ratios):null,'worst'=>$n?min($ratios):null,'holdDays'=>$avg($ages),'seconds'=>$avg($delays),'etaError'=>$avg($errors)];
@@ -516,6 +523,13 @@ final class Performance
             $out[$k]=array_values(array_slice($items,$k==='transactions'?0:-$max,$max));
         }
         return $out;
+    }
+
+    /** Net cost of executed notional, independent of realized profit. */
+    public static function feeShare(?string $fees,?string $traded,bool $complete=true):?float
+    {
+        if(!$complete || $fees===null || $traded===null || D::cmp($traded,'0')<=0){return null;}
+        return (float)D::mul(D::div($fees,$traded),'100');
     }
 
     /** Return only the latest version of each operation across the active archive chain. */

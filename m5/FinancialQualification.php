@@ -104,7 +104,7 @@ final class FinancialQualification
             $actualOpen=$this->exchange->openOrders($m);
             sort($expectedOpen,SORT_STRING);sort($actualOpen,SORT_STRING);
             $wallet=$this->exchange->balances($m);
-            if ($actualOpen!==$expectedOpen || $wallet!==$batch['balances']
+            if ($actualOpen!==$expectedOpen || !BalanceSnapshot::same($wallet,$batch['balances'])
                 || $finalGeneration!==FinancialGeneration::snapshot($db)) {
                 $reconciler->invalidate($id);
                 throw new RuntimeException('Exchange wallet or orders changed during financial preparation.');

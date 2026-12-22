@@ -185,7 +185,7 @@ final class Reconciler
                 $discrepancies = [];
                 foreach (array_unique(array_merge(array_keys($expected), array_keys($actual))) as $currency) {
                     if (bccomp($expected[$currency] ?? '0', $actual[$currency] ?? '0', 24) !== 0) {
-                        $discrepancies[$currency] = ['expected' => $expected[$currency] ?? '0','actual' => $actual[$currency] ?? '0'];
+                        $discrepancies[$currency] = BalanceResidual::describe($currency,$expected[$currency]??'0',$actual[$currency]??'0',$batch);
                     }
                 }
                 if ($discrepancies !== []) {
@@ -239,9 +239,9 @@ final class Reconciler
             return $id;
         });
     }
-    public function adjustment(string $account, string $currency, string $actual, ?string $price, string $reason, string $token): array
+    public function adjustment(string $account, string $currency, string $actual, ?string $price, string $reason, string $token, ?array $roundingReview=null): array
     {
-        return $this->db->transaction(function () use ($account, $currency, $actual, $price, $reason, $token): array {
+        return $this->db->transaction(function () use ($account, $currency, $actual, $price, $reason, $token, $roundingReview): array {
             if (trim($reason) === '') {
                 throw new RuntimeException('Explicit adjustment requires an audit reason.');
             }
@@ -250,6 +250,13 @@ final class Reconciler
             if (bccomp($delta, '0', 24) === 0) {
                 throw new RuntimeException('No discrepancy remains.');
             }
+            if($roundingReview!==null){
+                if(trim((string)($roundingReview['reference']??''))==='' || strlen($roundingReview['reference'])>2000
+                    || ($roundingReview['residual']['review']['snapshot_complete']??false)!==true
+                    || bccomp($roundingReview['residual']['expected']??'-1',$expected,24)!==0
+                    || bccomp($roundingReview['residual']['actual']??'-1',$actual,24)!==0){throw new RuntimeException('Rounding approval requires a fresh exact residual and an external evidence reference.');}
+                if($this->ledger->openOrdersCount($account)>0){throw new RuntimeException('Resolve open orders before a rounding correction.');}
+            }
             $kind = str_starts_with($delta, '-') ? 'withdrawal' : 'deposit';
             $amount = ltrim($delta, '-');
             $markets = $this->accounting->rows('SELECT * FROM markets WHERE account_id=? AND base_currency=?', [$account,$currency]);
@@ -257,9 +264,10 @@ final class Reconciler
                 throw new RuntimeException('Resolve ambiguous inventory attribution before adjustment.');
             }
             $market = $markets[0] ?? null;
+            if($roundingReview!==null && $kind==='deposit' && $market!==null && $price===null){throw new RuntimeException('Incoming rounding inventory requires an explicitly reviewed acquisition price.');}
             $op = $this->ledger->recordOperation(['account_id' => $account,'market_id' => $market['id'] ?? null,'exchange_operation_id' => 'user-adjustment:'.Ledger::uuid(),
                 'kind' => $kind,'currency' => $currency,'amount' => $amount,'price_basis' => $price === null ? null : Ledger::decimal($price, true),
-                'metadata' => ['m3' => ['origin' => 'user_adjustment','fees' => [],'approval' => ['token' => $token,'reason' => $reason,'at' => gmdate('c'),'expected' => $expected,'actual' => $actual]]]]);
+                'metadata' => ['m3' => ['origin' => $roundingReview===null?'user_adjustment':'rounding_adjustment','fees' => [],'rounding_adjustment'=>$roundingReview,'basis'=>$roundingReview!==null && $price!==null?['source'=>'user','price'=>Ledger::decimal($price,true),'quote'=>$market['quote_currency']??null,'reason'=>$reason,'estimated'=>false]:null,'approval' => ['token' => $token,'reason' => $reason,'at' => gmdate('c'),'expected' => $expected,'actual' => $actual]]]]);
             $this->accounting->rebuild($account);
             $this->invalidate($account);
             return ['operation_id' => $op,'currency' => $currency,'kind' => $kind,'amount' => $amount,'reconciliation_required' => true];

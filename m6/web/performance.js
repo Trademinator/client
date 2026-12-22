@@ -64,6 +64,7 @@ window.PerformanceView=(()=>{
         shortened:'The table or chart is shortened. Use a narrower date range or lower resolution.',
         unknown_source:'The funding origin of some deposits is unresolved.',
         estimate:'Returns cover the observed interval and may differ from intraday results.',
+        incomplete_trading_costs:'Trading costs are unavailable because some fill history is incomplete.',
         incomplete_returns:'Cash-flow returns are unavailable because the valuation history is incomplete.'
     };
     const headings={
@@ -72,8 +73,8 @@ window.PerformanceView=(()=>{
         wins:'Profitable fills',losses:'Losing fills',flat:'Break-even fills',averageGain:'Average gain',averageLoss:'Average loss',
         profitFactor:'Profit factor',orders:'Orders placed',filled:'Fulfilled orders',fillRate:'Fulfilment rate',
         partial:'Partial fills',cancelled:'Cancelled',expired:'Expired',rejected:'Rejected',holdDays:'Mean holding time · days',
-        seconds:'Mean fulfilment time · s',etaError:'Mean absolute ETA error · s',fees:'Trading fees',expenses:'Transfer fees',
-        feeShare:'Fees / gross profit',balance:'Last portfolio value',contributions:'Net external contributions',
+        seconds:'Mean fulfilment time · s',etaError:'Mean absolute ETA error · s',fees:'Net trading fees',tradingFeeCharges:'Trading fee charges',tradingRebates:'Trading rebates',expenses:'Transfer fees',roundingExpenses:'Net rounding expenses',
+        feeShare:'Net trading fees / traded notional',balance:'Last portfolio value',contributions:'Net external contributions',
         gain:'Net investment gain',free:'Available capital',reserved:'Reserved capital',traded:'Executed value',
         peak:'Period high',drawdown:'Max drawdown',twr:'Time-weighted return',xirr:'Annualized XIRR',
         excluded:'Unverified sales',incomplete:'Unconverted sales',fxEffect:'FX revaluation of realized profit',turnover:'Portfolio turnover'
@@ -83,7 +84,7 @@ window.PerformanceView=(()=>{
         Overview:'profit weighted balance fees gain twr xirr drawdown',
         Profit:'profit weighted cost count mean median worst best wins flat losses feeShare excluded incomplete fxEffect',
         Portfolio:'balance free reserved contributions gain twr xirr drawdown peak',
-        Statistics:'winRate averageGain averageLoss profitFactor orders fillRate filled partial cancelled expired rejected holdDays fees expenses feeShare seconds etaError traded turnover'
+        Statistics:'winRate averageGain averageLoss profitFactor orders fillRate filled partial cancelled expired rejected holdDays fees tradingFeeCharges tradingRebates expenses roundingExpenses feeShare seconds etaError traded turnover'
     };
     const pages=['Overview','Profit','Portfolio','Markets','Exchanges','Transactions','Statistics'];
     function table(title,labels,rows){

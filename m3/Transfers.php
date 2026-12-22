@@ -44,12 +44,12 @@ final class Transfers
             $pairs=[];$counts=[];
             foreach ($withdrawals as $w) {
                 $wm=Numbers::decode($w['metadata_json'])['m3']??[];
-                if (isset($wm['transfer']) || isset($wm['evidence']['ndax_dust']) || isset($wm['evidence']['ndax_transfer']) || isset($wm['evidence']['exchange_event'])) { continue; }
+                if (isset($wm['rounding_adjustment']) || isset($wm['transfer']) || isset($wm['evidence']['ndax_dust']) || isset($wm['evidence']['ndax_transfer']) || isset($wm['evidence']['exchange_event'])) { continue; }
                 $at=Numbers::ms($w['occurred_at']);$window=$this->settings['transfer_window_ms'];
                 $deposits->execute([$w['currency'],Numbers::iso(max(0,$at-$window-1)),Numbers::iso($at+$window+1)]);
                 foreach ($deposits as $d) {
                     $dm=Numbers::decode($d['metadata_json'])['m3']??[];$e=$dm['evidence']??[];
-                    if ($d['account_id']===$w['account_id'] || isset($dm['transfer']) || isset($e['ndax_dust']) || isset($e['ndax_transfer']) || isset($e['income']) || isset($e['exchange_event'])) { continue; }
+                    if ($d['account_id']===$w['account_id'] || isset($dm['rounding_adjustment']) || isset($dm['transfer']) || isset($e['ndax_dust']) || isset($e['ndax_transfer']) || isset($e['income']) || isset($e['exchange_event'])) { continue; }
                     $score=$this->score($w,$d);
                     if ($score<$this->settings['transfer_medium_score']) { continue; }
                     $pairs[]=['withdrawal'=>$w['id'],'deposit'=>$d['id'],'score'=>$score];
@@ -174,6 +174,7 @@ final class Transfers
                 throw new RuntimeException('Exchange events cannot be linked as wallet transfers.');
             }
             if (isset($dm['m3']['evidence']['income'])) { throw new RuntimeException('Income acquisitions cannot be linked as external transfers.'); }
+            if(isset($wm['m3']['rounding_adjustment']) || isset($dm['m3']['rounding_adjustment'])){throw new RuntimeException('Rounding corrections are not transfers.');}
             $alreadyLinked = ($wm['m3']['transfer']['counterpart'] ?? null) === $deposit && ($dm['m3']['transfer']['counterpart'] ?? null) === $withdrawal;
             if ($alreadyLinked && !$refresh && ($dm['m3']['transfer']['profit']??null)==Profit::identity() && ($dm['m3']['transfer']['semantics']??null)===FinancialSemantics::VERSION) {
                 return ['linked' => true,'idempotent' => true];

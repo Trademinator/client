@@ -24,8 +24,8 @@ trait NdaxBookSnapshot
             $key=$side===0?$bidsKey:$asksKey;
             $book[$key][]=$this->parse_order_book_bid_ask($row,$priceKey,$amountKey,$countOrIdKey);
         }
-        $book[$bidsKey]=$this->sort_by($book[$bidsKey],0,true);
-        $book[$asksKey]=$this->sort_by($book[$asksKey],0);
+        usort($book[$bidsKey],static fn($a,$b)=>Decimal::cmp(LiveFeed::decimal($b[0]),LiveFeed::decimal($a[0])));
+        usort($book[$asksKey],static fn($a,$b)=>Decimal::cmp(LiveFeed::decimal($a[0]),LiveFeed::decimal($b[0])));
         return $book;
     }
 }

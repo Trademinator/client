@@ -32,6 +32,7 @@ function wallet(string $usd='100',string $xrp='10'):array {
 final class FakeExchange implements ExchangePort
 {
     public array $log=[],$orders=[],$submitted=[],$wallet,$rulesOverride=[];
+    public bool $formatWallet=false;
     public bool $loseSubmit=false,$loseCancel=false,$gtd=false,$unverifiable=false;
     public int $sequence=0;
     public function __construct() { $this->wallet=wallet(); }
@@ -62,7 +63,10 @@ final class FakeExchange implements ExchangePort
         if ($this->loseSubmit) { $this->loseSubmit=false;throw new RuntimeException('ack lost after accepting order'); }
         return ['id'=>$id];
     }
-    public function balances(array $market):array { $this->log[]='wallet';return $this->wallet; }
+    public function balances(array $market):array {
+        $this->log[]='wallet';if(!$this->formatWallet){return $this->wallet;}
+        $out=array_reverse($this->wallet,true);foreach($out as &$row){$row=array_reverse($row,true);foreach($row as &$value){$value=bcadd($value,'0',24);}unset($value);}unset($row);return $out;
+    }
     public function manual(string $id,string $symbol='XRP/USD'):void {
         $this->orders[$id]=['id'=>$id,'symbol'=>$symbol,'side'=>'BUY','type'=>'LIMIT','status'=>'partially_filled',
             'amount'=>'10','filled'=>'2','price'=>'2'];
@@ -124,6 +128,7 @@ try {
     refuses(fn()=>$expiring->evaluate($m,$now,$now+60000,$commercialConsult,$strategy),'Commercial authority is rechecked inside the exchange write callback');
     ok(count($commercialVenue->submitted)===$writesBeforeExpiry,'Expiry before the actual write submits no order');
     $service=new Execution($journal,$venue,$acct,$auth,$qual,$clock);
+    $venue->formatWallet=true; // Exchange representation differs from reconciled snapshot throughout this execution.
     $venue->manual('manual');$venue->manual('foreign-pair','BTC/USD');
     $result=$service->evaluate($m,$now,$now+60000,$consult,$strategy);
     ok(count($result['orders'])===2,'Main and Backup accepted in one evaluation');

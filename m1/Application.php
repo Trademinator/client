@@ -66,7 +66,7 @@ final class Application
                 self::output(Control::request($config, $command)); return 0;
             }
             if (in_array($command, ['credits','fallback','priority','subscriptions','markets','market-activate','market-stop','market-checks','server-refresh','accounts','account-add','exchange-status','exchange-refresh','exchange-adjust','deposit-basis','ndax-transfer-ack','transfer-link','hard-h-propose','hard-h-promote'], true)) {
-                $arguments = array_intersect_key($options, array_flip(['account','subscription','market','exchange','label','operation','price','reason','withdrawal','deposit','approve','currency']));
+                $arguments = array_intersect_key($options, array_flip(['account','subscription','market','exchange','label','operation','price','reason','withdrawal','deposit','approve','currency','classification','evidence']));
                 foreach (['offset'=>1000000, 'limit'=>100] as $field=>$max) {
                     if (!isset($options[$field])) { continue; }
                     if (!preg_match('/^[0-9]+$/D', $options[$field]) || strlen($options[$field]) > 7 || (int) $options[$field] > $max
@@ -409,6 +409,7 @@ Trademinator Client M6 — local Web UI and activity
 M3 account commands (daemon running):
   php bin/client.php exchange-status [--config=PATH]
   php bin/client.php exchange-refresh --account=UUID [--config=PATH]
+  php bin/client.php exchange-adjust --account=UUID --currency=CODE --classification=rounding --evidence=REFERENCE --reason=TEXT --approve=TOKEN [--price=DECIMAL --config=PATH]
   php bin/client.php deposit-basis --operation=UUID --price=DECIMAL --reason=TEXT [--config=PATH]
   php bin/client.php ndax-transfer-ack --account=UUID --approve=REVIEW_REF [--config=PATH]
   php bin/client.php transfer-link --withdrawal=UUID --deposit=UUID --approve=yes [--config=PATH]

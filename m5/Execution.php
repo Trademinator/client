@@ -91,7 +91,7 @@ final class Execution
         // Funds must match the fresh financial snapshot, not an old wallet cache.
         $balances=$this->exchange->balances($m);
         $this->observation?->markWalletReviewed();
-        if ($balances!==$financial['balances']) { throw new RuntimeException('Account balances changed after reconciliation.'); }
+        if (!BalanceSnapshot::same($balances,$financial['balances'])) { throw new RuntimeException('Account balances changed after reconciliation.'); }
         $this->accounting->assertCurrent($m);
         $this->mark($m,$slot,'reconciled',[]);
         return $balances;
@@ -109,7 +109,7 @@ final class Execution
             throw new RuntimeException('Unable to verify cancellation of incompatible Backup.');
         }
         $snapshot=$this->reconcileAccounting($m,$ids,$this->now());
-        if ($this->exchange->balances($m)!==$snapshot['balances'] || $this->exchange->openOrders($m)) {
+        if (!BalanceSnapshot::same($this->exchange->balances($m),$snapshot['balances']) || $this->exchange->openOrders($m)) {
             throw new RuntimeException('Account changed after Backup cancellation.');
         }
         $this->accounting->assertCurrent($m);
@@ -140,7 +140,7 @@ final class Execution
         }
         $snapshot=$this->reconcileAccounting($m,$ids,$this->now(),$rows);
         $wallet=$this->exchange->balances($m);
-        if ($wallet!==$snapshot['balances'] || $this->exchange->openOrders($m)!==$open) {
+        if (!BalanceSnapshot::same($wallet,$snapshot['balances']) || $this->exchange->openOrders($m)!==$open) {
             throw new RuntimeException('Account changed during order review.');
         }
         $this->authorize($m);
@@ -244,7 +244,7 @@ final class Execution
         if ($drop) {
             $snapshot=$this->reconcileAccounting($m,$ids,$this->now(),$keep);
             $wallet=$this->exchange->balances($m);
-            if ($wallet!==$snapshot['balances'] || $this->exchange->openOrders($m)!==$retained) {
+            if (!BalanceSnapshot::same($wallet,$snapshot['balances']) || $this->exchange->openOrders($m)!==$retained) {
                 throw new RuntimeException('Account changed after selective cancellation.');
             }
             $this->accounting->assertCurrent($m);
@@ -318,7 +318,7 @@ final class Execution
                         }
                         $snapshot=$this->reconcileAccounting($m,$ids,$this->now(),$retained);
                         $remaining=array_values(array_filter($open,fn($id)=>isset($retained[$id])));
-                        if ($this->exchange->openOrders($m)!==$remaining || $this->exchange->balances($m)!==$snapshot['balances']) {
+                        if ($this->exchange->openOrders($m)!==$remaining || !BalanceSnapshot::same($this->exchange->balances($m),$snapshot['balances'])) {
                             throw new RuntimeException('Account changed during Backup recovery.');
                         }
                         $this->accounting->assertCurrent($m);
@@ -478,12 +478,12 @@ final class Execution
                         throw new RuntimeException('Surviving order changed during replacement.');
                     }
                     $walletNow=$this->exchange->balances($m);
-                    if ($resume && $walletNow!==$balances) {
+                    if ($resume && !BalanceSnapshot::same($walletNow,$balances)) {
                         $this->mark($m,$slot,'reconciling',$ids);
                         throw new RuntimeException('Wallet changed during replacement.');
                     }
                     $this->observation?->markWalletReviewed();
-                    if ($role==='main' && $walletNow!==$balances) { throw new RuntimeException('Wallet changed after obtaining the Server signal.'); }
+                    if ($role==='main' && !BalanceSnapshot::same($walletNow,$balances)) { throw new RuntimeException('Wallet changed after obtaining the Server signal.'); }
                     $fresh=self::free($walletNow);
                     foreach ($free as $currency=>$amount) { $free[$currency]=D::min($amount,$fresh[$currency]??'0'); }
                     if ($this->now()>=$expires) { break; }

@@ -55,7 +55,7 @@ function feed(string $exchange): object {
     if($exchange==='bitso' && $mode==='partial-feed-timeout') { throw new \ccxt\RequestTimeout('Fixture public exchange metadata timed out.'); }
     return new class {
         public function market(string $symbol): array { return ['spot'=>true,'active'=>true,'precision'=>['price'=>0.01,'amount'=>0.001],
-            'limits'=>['amount'=>['min'=>0.01,'max'=>10],'cost'=>['min'=>1]],'maker'=>0.001,'taker'=>0.002,'feeSide'=>'get']; }
+            'limits'=>['amount'=>['min'=>0.01,'max'=>10],'cost'=>['min'=>1]],'maker'=>0.001,'taker'=>0.002,'feeSide'=>'get','percentage'=>true]; }
         public function rules(string $symbol): array { return MarketRules::from($this->market($symbol),\ccxt\TICK_SIZE); }
         public function book(string $symbol): array { return ['timestamp'=>(int)floor(microtime(true)*1000),'transport'=>'fixture','bids'=>[['9','10']],'asks'=>[['10','10']]]; }
         public function trades(string $symbol,?int $since): array { return []; }
@@ -319,7 +319,7 @@ try {
     check($store->resolve('custom-auto',fn()=>throw new RuntimeException('No rediscovery'))===$pinned,'Resolved UUIDs remain pinned for consistent run restarts');
     $rules=feed('bitso')->market('ATOM/USD');$rules['precision']=['price'=>2,'amount'=>3];
     check(MarketRules::from($rules,\ccxt\DECIMAL_PLACES)['tick_size']==='0.01','Decimal-place precision converts to a fixed step');
-    check(rejects(fn()=>MarketRules::from($rules,\ccxt\SIGNIFICANT_DIGITS),'fixed paper'),'Unsupported variable precision is not fabricated');
+    check(rejects(fn()=>MarketRules::from($rules,\ccxt\SIGNIFICANT_DIGITS),'precision'),'Unsupported variable precision is not fabricated');
     $feeConfig=$store->run($bitso['run_id'])['config'];$feeConfig['markets']=['ATOM/USD'=>$market];$feeConfig['submission_delay_ms']=0;
     $engine=new \Trademinator\Client\M4\Engine($feeConfig);$sequence=0;
     $apply=static function(array $event)use($engine,&$sequence):void{$event['id']='fee-'.++$sequence;$event['symbol']='ATOM/USD';$engine->apply($event);};

@@ -28,7 +28,7 @@ final class ReadOnlyQualification
         if (($batch['complete']??null)!==true || !is_int($batch['started_at_ms']??null) || $batch['started_at_ms']<$started
             || !is_int($batch['at_ms']??null) || $batch['at_ms']<$batch['started_at_ms']
             || !is_array($batch['orders']??null) || !is_array($batch['trades']??null)
-            || ($batch['balances']??null)!==$wallet) {
+            || !is_array($batch['balances']??null) || !BalanceSnapshot::same($batch['balances'],$wallet)) {
             throw new RuntimeException('Read-only account history/balance evidence incomplete or changed.');
         }
         if ($m['exchange']==='kraken' && ($batch['kraken_trade_ledger_verified']??null)!==true) {
@@ -47,7 +47,7 @@ final class ReadOnlyQualification
         sort($open,SORT_STRING);sort($snapshotOpen,SORT_STRING);
         if ($open!==$snapshotOpen) { throw new RuntimeException('Market open-order evidence changed during read-only qualification.'); }
         $confirmedOpen=$this->exchange->openOrders($m);sort($confirmedOpen,SORT_STRING);
-        if ($confirmedOpen!==$open || $this->exchange->balances($m)!==$wallet) {
+        if ($confirmedOpen!==$open || !BalanceSnapshot::same($this->exchange->balances($m),$wallet)) {
             throw new RuntimeException('Market orders or wallet changed after the account snapshot.');
         }
         foreach ($open as $id) {

@@ -643,7 +643,7 @@ final class OrderHistory
             }
             $lots=$row['side']==='BUY' ? array_column(Lots::acquisition($row,$row)??[],null,'source_key') : [];
             foreach ($meta['fills']??[] as $raw) {
-                $fill=['id'=>$raw['id'],'quantity'=>$raw['amount'],'time_ms'=>$raw['timestamp'],'price'=>$raw['price'],'fees'=>[]];
+                $fill=['id'=>$raw['id'],'quantity'=>$raw['amount'],'time_ms'=>$raw['timestamp'],'price'=>$raw['price'],'notional'=>$raw['cost'],'fees'=>[]];
                 foreach ($raw['fees']??[] as $fee) {
                     $fill['fees'][]=['currency'=>$fee['currency'],'amount'=>$fee['cost']];
                 }

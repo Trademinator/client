@@ -50,6 +50,7 @@ final class Live
             foreach($c['markets'] as $s=>$m) {
                 $checks[$s] = new PaperChecks($s, $m['period_ms'], (int)floor($clock()*1000));
                 $execution->market($s);$source->market($s);
+                if($execution instanceof LiveFeed){$execution->assertPaperRules($s,$m);}
                 if($gapped[$s]??false) { $emit('warning','paper_paused',['symbol'=>$s,'message'=>'Saved run remains paused until fresh inference succeeds.']); }
             }
             $manual=[];$lastEvaluation=[];
@@ -213,6 +214,8 @@ final class Live
                             }
                         }
                         if ($evaluate) {
+                            // Current transport evidence gates new activity; replay never calls the transport.
+                            if($execution instanceof LiveFeed){$stage='rules';$operation='market_rules';$execution->assertPaperRules($symbol,$m);}
                             $now=(int)floor($clock()*1000);
                             $stage='inference';$operation='source_candles';
                             $spec=$m['intelligence']??throw new RuntimeException('Market needs intelligence subscription, period, family, model_id and source.');
