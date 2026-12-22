@@ -518,21 +518,22 @@ final class Performance
         $sources=static function()use($db,$dir,$account,$session):iterable {
             yield $db;yield from OrderHistory::archives($dir,$account,$session);
         };
-        $newer=[];
-        foreach ($sources() as $source) {
-            $query=$source->prepare('SELECT * FROM operations WHERE account_id=? AND occurred_at>=? AND occurred_at<? ORDER BY occurred_at,id');
-            $query->execute([$account,Numbers::iso($from),Numbers::iso($to)]);
-            foreach ($query as $row) {
-                $superseded=false;
-                foreach ($newer as $prior) {
-                    $q=$prior->prepare('SELECT 1 FROM operations WHERE account_id=? AND exchange_operation_id=? LIMIT 1');
-                    $q->execute([$account,$row['exchange_operation_id']]);
-                    if ($q->fetchColumn()) { $superseded=true;break; }
+        $versions=new OperationVersions();
+        try {
+            foreach ($sources() as $source) {
+                $query=$source->prepare('SELECT * FROM operations WHERE account_id=? AND occurred_at>=? AND occurred_at<? ORDER BY occurred_at,id');
+                $query->execute([$account,Numbers::iso($from),Numbers::iso($to)]);$batch=[];$bytes=0;
+                while($row=$query->fetch(PDO::FETCH_ASSOC)) {
+                    $batch[]=$row;$bytes+=strlen(json_encode($row,JSON_THROW_ON_ERROR));
+                    if(count($batch)>=128 || $bytes>=1048576){
+                        foreach($versions->unseen($batch) as $item){yield $item+['ms'=>self::ms($item['occurred_at'])];}$batch=[];$bytes=0;
+                    }
                 }
-                if (!$superseded) { yield $row+['ms'=>self::ms($row['occurred_at'])]; }
+                $query->closeCursor();
+                foreach($versions->unseen($batch) as $item){yield $item+['ms'=>self::ms($item['occurred_at'])];}
+                $versions->remember($source,$account);unset($query,$source,$batch);
             }
-            $newer[]=$source;
-        }
+        } finally {unset($versions);}
     }
 
     private function samples(?PDO $store,array $account,int $start,int $end):array

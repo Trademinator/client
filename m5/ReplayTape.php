@@ -35,7 +35,8 @@ final class ReplayTape
         try {
             $db=new PDO('sqlite:'.$file,null,null,[PDO::SQLITE_ATTR_OPEN_FLAGS=>PDO::SQLITE_OPEN_READONLY]);
             $db->exec('PRAGMA busy_timeout=0');
-            $runs=$db->query('SELECT id,COALESCE(resolved_config,config) AS config FROM runs ORDER BY rowid DESC');
+            if(!is_string($venue) || !is_string($symbol)){return null;}
+            $runs=\Trademinator\Client\M4\ReplayIndex::candidates($db,$venue,$symbol);
             foreach ($runs as $row) {
                 $config=json_decode($row['config'],true,512,JSON_THROW_ON_ERROR);
                 if (($config['source_exchange']??null)!==$venue || ($config['execution_exchange']??null)!==$venue

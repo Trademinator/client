@@ -21,6 +21,8 @@ final class LogArchive
     private $process = null;
     private ?string $reservation=null;
     private float $next = 0;
+    private float $retentionAt=0;
+    private bool $pending=false;
 
     public function __construct(private readonly string $logDir, array $logging = [])
     {
@@ -45,20 +47,21 @@ final class LogArchive
             throw new RuntimeException('Cannot queue log for archival.');
         }
         @chmod($dest, 0600);
-        $this->next = 0;
+        $this->next = 0;$this->pending=true;
     }
 
     public function poll(): void
     {
         if (is_resource($this->process)) {
-            if (proc_get_status($this->process)['running']) { return; }
-            $code = proc_close($this->process);
+            $status=proc_get_status($this->process);if ($status['running']) { return; }
+            $code = $status['exitcode'];proc_close($this->process);
             $this->process = null;\Trademinator\Client\M1\WorkerBudget::release($this->reservation);$this->reservation=null;
-            if ($code === 2) { $this->next = 0; }
+            if ($code !== 0) { $this->pending=true;$this->next=$code===2?0:hrtime(true)/1e9+60; }
         }
         $now = hrtime(true) / 1e9;
         if ($now < $this->next) { return; }
         $this->next = $now + 60;
+        if (!$this->pending && $now<$this->retentionAt) { return; }
         if (is_link($this->logDir) || is_link($this->directory) || !is_dir($this->directory)
             || !function_exists('proc_open') || !function_exists('proc_get_status') || !function_exists('proc_close')) {
             return;
@@ -72,7 +75,7 @@ final class LogArchive
             $this->process = @proc_open($command, [0=>['file',$null,'r'], 1=>['file',$null,'w'], 2=>['file',$null,'w']],
                 $pipes, null, self::environment(), ['bypass_shell'=>true]);
         } catch (Throwable) { $this->process = null; }
-        if(is_resource($this->process)){\Trademinator\Client\M1\WorkerBudget::attach($this->reservation,proc_get_status($this->process)['pid']);}
+        if(is_resource($this->process)){$this->pending=false;$this->retentionAt=$now+3600;\Trademinator\Client\M1\WorkerBudget::attach($this->reservation,proc_get_status($this->process)['pid']);}
         else{\Trademinator\Client\M1\WorkerBudget::release($this->reservation);$this->reservation=null;} // The next poll retries the pending file.
     }
 

@@ -8,7 +8,7 @@ use Throwable;
 final class MaintenanceWorker
 {
     public const STORES=['client.sqlite','paper/paper.sqlite','live/live-orders.sqlite','valuations.sqlite','valuation-inbox.sqlite',
-        'paper/queue-estimates.sqlite','live/queue-estimates.sqlite'];
+        'paper/queue-estimates.sqlite','live/queue-estimates.sqlite','calibration-history.sqlite'];
     public static function run(string $dir):array
     {
         if (!is_dir($dir) || is_link($dir) || is_link($dir.'/scheduled-maintenance.lock')) { throw new \RuntimeException('Unsafe maintenance directory.'); }
@@ -43,6 +43,16 @@ final class MaintenanceWorker
                     $results[$relative]=$result;
                 } catch(Throwable $e) { $complete=false;$results[$relative]=['status'=>'error','error'=>$e->getMessage()]; }
             }
+            if(!Resources::allow($dir,'maintenance')){return ['status'=>'deferred','reason'=>'resources','stores'=>$results];}
+            try {
+                $archived=\Trademinator\Client\M5\CalibrationArchive::maintain($dir);
+                if($archived>=8){$complete=false;}
+                if($archived>0){$results['calibration-history.sqlite']=['status'=>'ok','archived'=>$archived];}
+                if(is_file($dir.'/chart-cache.sqlite')) {
+                    $results['chart-cache.sqlite']=\Trademinator\Client\M6\ChartStore::maintain($dir);
+                    if(($results['chart-cache.sqlite']['status']??'')==='deferred'){$complete=false;}
+                }
+            }catch(Throwable $e){$complete=false;$results['optional_maintenance']=['status'=>'error','error'=>$e->getMessage()];}
             return ['status'=>$complete?'complete':'deferred','stores'=>$results];
         } finally { flock($lock,LOCK_UN);fclose($lock); }
     }

@@ -14,6 +14,8 @@ final class Competition
     private float $cost=0;
     private int $validationEnd=0;
     private float $next=0;
+    private bool $idle=false;
+    public function idle():bool{return $this->idle;}
     public function __construct(private readonly string $directory) {}
 
     public static function profile(string $dir,?string $value=null):int
@@ -31,9 +33,16 @@ final class Competition
     {
         if ($steps<1 || $steps>1000 || !in_array($side,['buy','sell'],true) || !Calibration::contiguous($rows)) { return null; }
         $path=$dir.'/backup-'.hash('sha256',$scope.'|'.$side.'|'.$steps);
+        if(is_link($path.'.lock')){return null;}
         $lock=fopen($path.'.lock','c+b');
         if (!$lock) { return null; }
         try {
+            if (!flock($lock,LOCK_EX|LOCK_NB)) {
+                $cached=self::cache($path,$side);$winner=$cached['winner']??null;
+                if($winner){unset($winner['reference']);$winner['epoch']=$cached['epoch'];}
+                return $winner??self::legacy($path,$side);
+            }
+            CalibrationArchive::activate($path);
             $cached=self::cache($path,$side);
             $winner=$cached['winner']??null;
             if ($winner) {
@@ -41,7 +50,7 @@ final class Competition
                 $winner['epoch']=$cached['epoch'];
             }
             if (!$winner) { $winner=self::legacy($path,$side); }
-            if (!flock($lock,LOCK_EX|LOCK_NB)) { return $winner; }
+
             $width=max(6,5*$steps);
             $need=max(15,$width)+8*$steps;
             // A long projection may need more than a single CCXT page. Store only
@@ -67,6 +76,7 @@ final class Competition
                 $attempt=is_file($path.'.attempt')?json_decode((string)file_get_contents($path.'.attempt'),true):null;
                 if (($attempt['end']??null)===end($rows)[0] && ($attempt['until']??0)>time()) { return $winner; }
                 Paths::atomicStatusJson($path.'.job',compact('rows','side','steps','scope'));
+                CalibrationQueue::notify($dir);
             }
             return $winner;
         } finally { fclose($lock); }
@@ -103,11 +113,15 @@ final class Competition
     public static function trainingRows(string $dir,string $scope,string $side,int $steps,array $rows):array
     {
         if (!$rows || count($rows)>=5*$steps) { return $rows; }
-        $path=$dir.'/backup-'.hash('sha256',$scope.'|'.$side.'|'.$steps).'.bars';
-        if (!is_file($path)) { return $rows; }
-        $bars=json_decode((string)file_get_contents($path),true);
-        if (!is_array($bars) || !self::sameTail($bars,$rows)) { return $rows; }
-        return array_slice($bars,-5*$steps);
+        $path=$dir.'/backup-'.hash('sha256',$scope.'|'.$side.'|'.$steps);
+        if(is_link($path.'.lock')){return $rows;}$lock=fopen($path.'.lock','c+b');if(!$lock){return $rows;}
+        try{
+            if(!flock($lock,LOCK_EX|LOCK_NB)){return $rows;}CalibrationArchive::activate($path);
+            if (!is_file($path.'.bars')) { return $rows; }
+            $bars=json_decode((string)file_get_contents($path.'.bars'),true);
+            if (!is_array($bars) || !self::sameTail($bars,$rows)) { return $rows; }
+            return array_slice($bars,-5*$steps);
+        }finally{flock($lock,LOCK_UN);fclose($lock);}
     }
 
     private static function sameTail(array $bars,array $rows):bool
@@ -162,10 +176,9 @@ final class Competition
             $complete=false;
             try {
                 if (!$this->job) {
-                    $files=glob($this->directory.'/backup-*.job')?:[];
-                    if (!$files) { return; }
-                    usort($files,static fn($a,$b)=>filemtime($a)<=>filemtime($b));
-                    $this->file=$files[0];
+                    $file=CalibrationQueue::oldest($this->directory);
+                    if ($file===null) { $this->idle=true;return; }
+                    $this->idle=false;$this->file=$file;
                     $this->cost=0;
                     $input=json_decode((string)file_get_contents($this->file),true,512,JSON_THROW_ON_ERROR);
                     $path=substr($this->file,0,-4);

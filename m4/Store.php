@@ -64,6 +64,7 @@ final class Store
             $this->db->exec('ALTER TABLE runs ADD COLUMN resolved_config TEXT');
         }
         Archive::install($this->db);
+        ReplayIndex::install($this->db);ReplayIndex::maintain($this->db);
         // The run state and event cursor are committed together. Bound the WAL independently.
         \Trademinator\Client\M1\SqliteMaintenance::configure($this->db,500);
     }

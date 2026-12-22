@@ -12,7 +12,8 @@ stream_set_blocking(STDIN,false);
 $worker=new Competition($argv[1]);
 while (!feof(STDIN)) {
     fread(STDIN,1);
-    if (feof(STDIN) || !glob($argv[1].'/backup-*.job')) { break; }
+    if (feof(STDIN)) { break; }
     $worker->tick();
+    if ($worker->idle()) { break; }
     usleep(25000);
 }

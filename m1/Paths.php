@@ -124,6 +124,7 @@ final class Paths
 
     private static function atomicWriteInternal(string $path, string $contents, bool $durable): void
     {
+        \Trademinator\Client\M2\CommercialState::invalidate($path);
         if (is_link($path)) { throw new RuntimeException('Refusing to replace a symbolic link.'); }
         $temp = $path.'.tmp-'.bin2hex(random_bytes(8));
         $handle = fopen($temp, 'xb');

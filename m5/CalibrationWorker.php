@@ -9,6 +9,8 @@ final class CalibrationWorker
     private ?string $reservation=null;
     private mixed $pipe=null;
     private float $poll=0;
+    private float $sweep=0;
+    private string $token='';
     public function __construct(private readonly string $directory) {}
 
     public function tick():void
@@ -19,7 +21,11 @@ final class CalibrationWorker
             if (proc_get_status($this->process)['running']) { \Trademinator\Client\M1\WorkerBudget::renew($this->reservation);return; }
             $this->close();
         }
-        if (!\Trademinator\Client\M6\Resources::allow($this->directory,'calibration') || !glob($this->directory.'/backup-*.job')) { return; }
+        if (!\Trademinator\Client\M6\Resources::allow($this->directory,'calibration')) { return; }
+        $token=CalibrationQueue::token($this->directory);
+        if($token===$this->token && microtime(true)<$this->sweep){return;}
+        $this->token=$token;$this->sweep=microtime(true)+60;
+        if(CalibrationQueue::oldest($this->directory)===null){return;}
         $this->reservation=\Trademinator\Client\M1\WorkerBudget::reserve($this->directory,'calibration');if($this->reservation===null){return;}
         $null=PHP_OS_FAMILY==='Windows'?'NUL':'/dev/null';
         try {

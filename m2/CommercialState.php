@@ -33,12 +33,41 @@ final class CommercialState
             return $id;
         } finally { flock($lock, LOCK_UN); fclose($lock); }
     }
+    private static array $cache=[];
+    public static function invalidate(string $file):void
+    {
+        if(isset(self::$cache[$file])){fclose(self::$cache[$file]['handle']);unset(self::$cache[$file]);}
+    }
     public static function read(string $file): array
     {
-        if (is_link($file)) { throw new RuntimeException('Unsafe commercial file.'); }
-        if (!is_file($file)) { return []; }
-        if (filesize($file) > 4194304) { throw new RuntimeException('Commercial state exceeds limit.'); }
-        return json_decode((string)file_get_contents($file), true, 64, JSON_THROW_ON_ERROR);
+        clearstatcache(true,$file);
+        if (is_link($file)) { self::invalidate($file);throw new RuntimeException('Unsafe commercial file.'); }
+        $stat=@stat($file);
+        if (!$stat) { self::invalidate($file);return []; }
+        $identity=static fn(array $s):array=>array_intersect_key($s,array_flip(['dev','ino','size','mtime','ctime']));
+        $key=$identity($stat);$cached=self::$cache[$file]??null;
+        if($cached && $key===$cached['identity'] && ($stat['ino']??0)>0){return $cached['value'];}
+        self::invalidate($file);
+        $handle=fopen($file,'rb');if(!$handle){throw new RuntimeException('Cannot read commercial state.');}
+        try {
+            $before=fstat($handle);$raw=stream_get_contents($handle,4194305);
+            if(strlen($raw)>4194304){throw new RuntimeException('Commercial state exceeds limit.');}
+            $beforeDecode=memory_get_usage(false);$value=json_decode($raw,true,64,JSON_THROW_ON_ERROR);
+            $heap=max(strlen($raw),memory_get_usage(false)-$beforeDecode);
+            if(!is_array($value)){throw new RuntimeException('Invalid commercial state.');}
+            clearstatcache(true,$file);$after=@stat($file);
+            if(!$after || is_link($file) || $identity($before)!==$identity($after) || $identity(fstat($handle))!==$identity($before)) {
+                throw new RuntimeException('Commercial state changed while reading; retry.');
+            }
+            // Windows sharing modes may deny atomic replacement while a reader stays open.
+            if(PHP_OS_FAMILY==='Windows' || ($before['ino']??0)<=0 || $heap>16777216){return $value;}
+            // Keep the descriptor: an atomic replacement cannot reuse this cached inode.
+            while(self::$cache && (count(self::$cache)>=8 || array_sum(array_column(self::$cache,'bytes'))+strlen($raw)>8388608 || array_sum(array_column(self::$cache,'heap'))+$heap>16777216)) {
+                self::invalidate(array_key_first(self::$cache));
+            }
+            self::$cache[$file]=['handle'=>$handle,'identity'=>$identity($before),'value'=>$value,'bytes'=>strlen($raw),'heap'=>$heap];$handle=null;
+            return $value;
+        } finally { if(is_resource($handle)){fclose($handle);} }
     }
     public static function balance(array $response): ?int
     {

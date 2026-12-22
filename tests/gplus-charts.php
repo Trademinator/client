@@ -63,6 +63,10 @@ try {
     $check(!$calls && !isset($again['algorithm']) && !str_contains(file_get_contents($file),'sensitive'),
         'Throttled owner reads avoid additional requests and never persist private metadata');
     $db=new PDO('sqlite:'.$file);
+    $db->exec('BEGIN IMMEDIATE');$calls=[];
+    try {$idle=ChartStore::read($config,['skip_metadata'=>true]+$args,true,$exchange,$server);}
+    finally {$db->exec('ROLLBACK');}
+    $check(!$calls && count($idle['candles'])===count($again['candles']),'Fresh chart cache reads need no writer transaction');
     $db->exec("UPDATE bars SET observed=observed-720001 WHERE ms=$current");
     $page=ChartStore::read($config,$args,false,$exchange,$server);
     $check($calls===[['exchange',$current,1]] && !$page['stale'],'Refresh the incomplete candle alone at the proportional deadline');

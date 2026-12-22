@@ -69,11 +69,15 @@ final class ChartStore
         for ($try=0;$try<2;$try++) {
             try {
                 $db=new PDO('sqlite:'.$file,null,null,[PDO::ATTR_TIMEOUT=>1,PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
-                $db->exec('PRAGMA trusted_schema=OFF');
+                $db->exec('PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL');
                 $db->exec('CREATE TABLE IF NOT EXISTS bars(exchange TEXT,symbol TEXT,period TEXT,ms INTEGER,
                     open TEXT,high TEXT,low TEXT,close TEXT,volume TEXT,touched INTEGER,observed INTEGER,
                     PRIMARY KEY(exchange,symbol,period,ms)) WITHOUT ROWID');
                 $db->exec('CREATE INDEX IF NOT EXISTS bars_lru ON bars(touched)');
+                $db->exec('CREATE TABLE IF NOT EXISTS cache_limits(id INTEGER PRIMARY KEY,mb INTEGER NOT NULL)');
+                if((int)$db->query('SELECT mb FROM cache_limits WHERE id=1')->fetchColumn()!==$limit){
+                    $q=$db->prepare('INSERT INTO cache_limits VALUES(1,?) ON CONFLICT(id) DO UPDATE SET mb=excluded.mb WHERE mb<>excluded.mb');$q->execute([$limit]);
+                }
                 $pages=(int)floor($limit*1048576/$db->query('PRAGMA page_size')->fetchColumn());
                 $db->exec('PRAGMA max_page_count='.$pages);
                 return $db;
@@ -86,21 +90,33 @@ final class ChartStore
     }
 
     // Touch the requested window before choosing eviction victims, including on cache hits.
-    private static function evict(PDO $db,int $limit):void
+    private static function evict(PDO $db,int $limit,array $protect=[]):void
     {
         $pages=(int)floor($limit*1048576/$db->query('PRAGMA page_size')->fetchColumn());
-        $total=(int)$db->query('PRAGMA page_count')->fetchColumn();
-        $used=$total-(int)$db->query('PRAGMA freelist_count')->fetchColumn();
-        if ($used>$pages*.95) {
-            $drop=(int)ceil($db->query('SELECT count(*) FROM bars')->fetchColumn()*(1-.8*$pages/$used));
-            $db->exec("DELETE FROM bars WHERE (exchange,symbol,period,ms) IN
-                (SELECT exchange,symbol,period,ms FROM bars ORDER BY touched,ms LIMIT $drop)");
+        $used=(int)$db->query('PRAGMA page_count')->fetchColumn()-(int)$db->query('PRAGMA freelist_count')->fetchColumn();
+        if($used<=$pages*.95){return;}
+        $where=$protect?'WHERE NOT(exchange=? AND symbol=? AND period=? AND ms>=? AND ms<?)':'';
+        $q=$db->prepare("DELETE FROM bars WHERE (exchange,symbol,period,ms) IN
+            (SELECT exchange,symbol,period,ms FROM bars $where ORDER BY touched,ms LIMIT 512)");$q->execute($protect);
+    }
+    /** Physical shrinking belongs to the scheduled worker, never a chart request. */
+    public static function maintain(string $dir):array
+    {
+        $file=$dir.'/chart-cache.sqlite';if(!is_file($file)){return ['status'=>'absent'];}
+        foreach(['','-wal','-shm','-journal'] as $suffix){if(is_link($file.$suffix)){throw new RuntimeException('Unsafe chart cache.');}}
+        $db=new PDO('sqlite:'.$file,null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+        $db->exec('PRAGMA synchronous=FULL; PRAGMA busy_timeout=0');
+        if(!$db->query("SELECT 1 FROM sqlite_master WHERE name='cache_limits'")->fetchColumn()){return ['status'=>'legacy'];}
+        $limit=(int)$db->query('SELECT mb FROM cache_limits WHERE id=1')->fetchColumn();
+        $pages=(int)floor($limit*1048576/$db->query('PRAGMA page_size')->fetchColumn());
+        for($n=0;$n<32;$n++){
+            $used=(int)$db->query('PRAGMA page_count')->fetchColumn()-(int)$db->query('PRAGMA freelist_count')->fetchColumn();
+            if($used<=$pages*.95){break;}self::evict($db,$limit);
         }
-        // Freed pages normally remain reusable. Shrink the physical file only after a limit reduction.
-        if ($total>$pages) {
-            $db->exec('VACUUM');
-            $db->exec('PRAGMA max_page_count='.$pages);
-        }
+        if($used>$pages*.95){return ['status'=>'deferred'];}
+        if((int)$db->query('PRAGMA page_count')->fetchColumn()>$pages){$db->exec('VACUUM');}
+        $db->exec('PRAGMA max_page_count='.$pages);
+        return ['status'=>'complete'];
     }
 
     private static function rows(array $rows,int $from,int $until):array
@@ -183,8 +199,11 @@ final class ChartStore
                 $q->execute([...$key,$start,$before]);
                 foreach ($q->fetchAll(PDO::FETCH_NUM) as $r) { $observed[$r[0]]=(int)array_pop($r);$old[]=$r; }
                 $cached=self::rows($old,$start,$before);
-                $db->prepare('UPDATE bars SET touched=? WHERE exchange=? AND symbol=? AND period=? AND ms>=? AND ms<?')->execute([$now,...$key,$start,$before]);
-                self::evict($db,$limit);
+                $touch=$db->prepare('SELECT 1 FROM bars WHERE exchange=? AND symbol=? AND period=? AND ms>=? AND ms<? AND (touched<? OR touched>?) LIMIT 1');
+                $touch->execute([...$key,$start,$before,$now-60000,$now]);$due=$touch->fetchColumn();$touch->closeCursor();
+                if($due){$db->prepare('UPDATE bars SET touched=? WHERE exchange=? AND symbol=? AND period=? AND ms>=? AND ms<? AND (touched<? OR touched>?)')->execute([$now,...$key,$start,$before,$now-60000,$now]);}
+
+                self::evict($db,$limit,[...$key,$start,$before]);
             }
         } catch (Throwable $error) {
             unset($q);$db=null;
@@ -233,7 +252,8 @@ final class ChartStore
             } catch (Throwable) {}
         }
         $new=$network+$extra;
-        if ($db && $new) {
+        $withinLimit=$db && (int)$db->query('PRAGMA page_count')->fetchColumn()*(int)$db->query('PRAGMA page_size')->fetchColumn()<=$limit*1048576;
+        if ($db && $new && $withinLimit) {
             try {
                 $db->beginTransaction();
                 $q=$db->prepare('INSERT INTO bars VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(exchange,symbol,period,ms)

@@ -164,6 +164,7 @@ final class Diagnostics
         try {
             $prefix = self::$state['state'] === 'failed' ? 'failure-' : 'process-';
             $file = self::$directory.'/'.$prefix.self::$id.'.json';
+            $new=!is_file($file);
             $temporary = self::$directory.'/.'.self::$id.'.tmp';
             if (is_link($file) || is_link($temporary)) { return; }
             $json = json_encode(self::$state, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR);
@@ -175,13 +176,31 @@ final class Diagnostics
             } finally { fclose($handle); }
             if (!@rename($temporary, $file)) { @unlink($temporary); return; }
             if ($prefix === 'failure-') { @unlink(self::$directory.'/process-'.self::$id.'.json'); }
-            // Keep failures separately so normal discovery churn cannot evict all crash evidence.
-            foreach (['process-', 'failure-'] as $group) {
-                $files = glob(self::$directory.'/'.$group.'*.json') ?: [];
-                usort($files, static fn(string $a, string $b): int => (@filemtime($b) <=> @filemtime($a)) ?: strcmp($b, $a));
-                foreach (array_slice($files, 16) as $old) { @unlink($old); }
-            }
+            self::retain($new || $prefix==='failure-');
         } catch (\Throwable) { /* Evidence must never interrupt execution or replace the original failure. */ }
+    }
+
+    /** One shared cleanup per five minutes; failures request immediate retention. */
+    private static function retain(bool $failure):void
+    {
+        $path=self::$directory.'/retention.lock';
+        if(is_link($path)){return;}
+        $h=@fopen($path,'c+');if(!$h){return;}
+        try {
+            if(!flock($h,LOCK_EX|LOCK_NB)){return;}
+            $last=(int)stream_get_contents($h,32);
+            if(!$failure && time()-$last<300){return;}
+            foreach(['process-','failure-'] as $group) {
+                // Retain only the newest 16 candidates in memory, even after a crash storm.
+                $keep=[];
+                foreach(new \DirectoryIterator(self::$directory) as $f) {
+                    if($f->isLink() || !$f->isFile() || !preg_match('/^'.preg_quote($group,'/').'[a-f0-9]{24}\.json$/D',$f->getFilename())){continue;}
+                    $keep[$f->getPathname()]=[$f->getMTime(),$f->getFilename()];arsort($keep);
+                    if(count($keep)>16){$old=array_key_last($keep);@unlink($old);unset($keep[$old]);}
+                }
+            }
+            rewind($h);ftruncate($h,0);fwrite($h,(string)time());fflush($h);
+        } finally {flock($h,LOCK_UN);fclose($h);}
     }
 
     /** Read-only and offline: usable with a stopped daemon, without exchange or Server access. */
