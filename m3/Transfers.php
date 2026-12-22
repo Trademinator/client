@@ -12,6 +12,9 @@ final class Transfers
 {
     private Accounting $accounting;
     private ?array $deferredDestinations=null;
+    private bool $reuseProjection=false;
+    private ?Database $projection=null;
+    private ?string $projectionToken=null;
     public function __construct(private Database $db, private array $settings, private ?string $dataDir = null)
     {
         $this->accounting = new Accounting($db);
@@ -20,7 +23,11 @@ final class Transfers
     {
         if ($this->dataDir!==null && (new History($this->db,$this->dataDir))->hasArchives()) {
             // Matching needs immutable operation evidence, not a new accounting projection.
-            return (new History($this->db,$this->dataDir))->operationSource();
+            $token=$this->cache()->token([$this->dataDir,Profit::identity(),FinancialSemantics::VERSION,'operation-projection']);
+            if($this->reuseProjection && $this->projection!==null && $this->projectionToken===$token){return $this->projection;}
+            $source=(new History($this->db,$this->dataDir))->operationSource();
+            if($this->reuseProjection){$this->projection=$source;$this->projectionToken=$token;}
+            return $source;
         }
         return $this->db;
     }
@@ -81,6 +88,8 @@ final class Transfers
     }
     public function autoLink(): array
     {
+        $this->reuseProjection=true;
+        try{
         $linked = [];
         $this->upgradeLinked();
         foreach ($this->candidates() as $candidate) {
@@ -94,6 +103,7 @@ final class Transfers
             }
         }
         return $linked;
+        }finally{$this->reuseProjection=false;$this->projection=null;$this->projectionToken=null;}
     }
     public function upgradeLinked(): void
     {

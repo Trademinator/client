@@ -118,7 +118,7 @@ final class CryptocomHistory
     private function timed(string $kind, int $since, int $until): array
     {
         $limit = min($this->limit, 100);
-        $seen = $leaves = [];
+        $seen = new RecordIndex();$leaves=new RecordIndex();
         for ($start = $since; $start < $until; $start = $end) {
             $end = min($until, $start + self::WINDOW_MS);
             if($this->prefixUntil!==null && $start<$this->prefixUntil){$end=min($end,$this->prefixUntil);}
@@ -159,20 +159,20 @@ final class CryptocomHistory
         if (count($leaves) !== count($seen)) {
             throw new RuntimeException('Crypto.com history changed while subdividing a full interval.');
         }
-        return array_values($leaves);
+        return iterator_to_array($leaves,false);
     }
 
     private function funding(string $kind, int $since, int $until): array
     {
         $limit = min($this->limit, 200);
-        $seen = [];
+        $seen = new RecordIndex();
         for ($start = $since; $start < $until; $start = $end) {
             $end = min($until, $start + self::FUNDING_WINDOW_MS);
             // Funding docs do not settle endpoint inclusivity. Overlap a full
             // millisecond on the left and filter only after counting raw rows.
             $lower = max(0, $start - 1);
             ++$this->stats[$kind]['windows'];
-            $inWindow = [];
+            $inWindow = new RecordIndex();
             for ($page = 0; ; ++$page) {
                 $rows = $this->page($kind, bcmul((string)$lower, '1000000', 0),
                     bcmul((string)$end, '1000000', 0), $limit, $page);
@@ -193,7 +193,7 @@ final class CryptocomHistory
                 if (count($rows) < $limit) { break; }
             }
         }
-        return array_values($seen);
+        return iterator_to_array($seen,false);
     }
 
     public function report(int $since, int $until): array

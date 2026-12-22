@@ -118,6 +118,7 @@ final class Comptability implements StrategyAccountingPort, ProfitAccountingPort
             }
             $context['known_orders'][$id]=$m['symbol'];
         }
+        if(!$this->recoveryOnly){$context['terminal_match']=fn(string $order,string $symbol,array $fills)=>$this->reconciler->matchingFill($account,$order,$symbol,$fills);}
         $batch=($this->snapshot)($account,$context);
         if ($capturedGeneration!==FinancialGeneration::snapshot($this->db)) {
             throw new RuntimeException('Financial evidence changed during snapshot capture.');

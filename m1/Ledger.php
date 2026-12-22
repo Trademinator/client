@@ -372,6 +372,12 @@ final class Ledger
         return $result;
     }
 
+    private function iterate(string $sql,array $args=[]):\Generator
+    {
+        $q=$this->database->pdo()->prepare($sql);$q->execute($args);
+        try{while($row=$q->fetch()){yield $row;}}finally{$q->closeCursor();}
+    }
+
     public function expectedBalances(string $accountId): array
     {
         return LedgerCache::remember($this->database, $accountId, 'balances',
@@ -385,14 +391,14 @@ final class Ledger
         $add = static function (string $currency, string $amount) use (&$balances): void {
             $balances[$currency] = self::trimDecimal(bcadd($balances[$currency] ?? '0', $amount, self::SCALE));
         };
-        foreach ($this->rows('SELECT orders.side,orders.filled_quantity,orders.cost_amount,orders.fee_currency,orders.fee_amount,orders.metadata_json,
+        foreach ($this->iterate('SELECT orders.side,orders.filled_quantity,orders.cost_amount,orders.fee_currency,orders.fee_amount,orders.metadata_json,
             markets.base_currency,markets.quote_currency FROM orders JOIN markets ON markets.id=orders.market_id WHERE orders.account_id=?', [$accountId]) as $order) {
             $buy = $order['side'] === 'BUY';
             $add($order['base_currency'], ($buy ? '' : '-') . $order['filled_quantity']);
             $add($order['quote_currency'], ($buy ? '-' : '') . $order['cost_amount']);
             foreach (\Trademinator\Client\M3\Lots::fees($order) as $fee) { $add($fee['currency'], bcsub('0',$fee['cost'],self::SCALE)); }
         }
-        foreach ($this->rows('SELECT currency,kind,amount,fee_currency,fee_amount,metadata_json FROM operations WHERE account_id=?', [$accountId]) as $operation) {
+        foreach ($this->iterate('SELECT currency,kind,amount,fee_currency,fee_amount,metadata_json FROM operations WHERE account_id=?', [$accountId]) as $operation) {
             $add($operation['currency'], ($operation['kind'] === 'deposit' ? '' : '-') . $operation['amount']);
             foreach (\Trademinator\Client\M3\Lots::fees($operation) as $fee) { $add($fee['currency'], bcsub('0',$fee['cost'],self::SCALE)); }
         }
@@ -462,7 +468,7 @@ final class Ledger
                 'acquisition_cost' => $operation['price_basis'] === null ? null : self::trimDecimal(bcmul($quantity, $operation['price_basis'], self::SCALE)),
                 'origin' => ['kind' => 'deposit', 'exchange_operation_id' => $operation['exchange_operation_id'], 'operation_id' => $operation['id']], 'acquired_at' => $operation['occurred_at']];
         }
-        foreach ($this->rows('SELECT * FROM orders WHERE account_id=? AND side=\'SELL\' ORDER BY occurred_at,id', [$market['account_id']]) as $order) {
+        foreach ($this->rows('SELECT * FROM orders WHERE account_id=? AND side=\'SELL\' AND json_extract(metadata_json,\'$.m3.quote_inventory_market_id\')=? ORDER BY occurred_at,id', [$market['account_id'],$marketId]) as $order) {
             $metadata = self::decode($order['metadata_json']);
             if (($metadata['m3']['quote_inventory_market_id'] ?? null) !== $marketId) { continue; }
             $sourceMarket = $this->market($order['market_id'], $market['account_id']);

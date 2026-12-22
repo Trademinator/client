@@ -379,6 +379,9 @@ final class Runtime
                     $context['startup_match'] = fn(string $order, string $symbol, array $fills) =>
                         $this->reconciler->matchingFill($id, $order, $symbol, $fills);
                 }
+                if(!$this->reviews->waiting($id) && !($this->hard?->verificationPending($id)??false)){
+                    $context['terminal_match']=fn(string $order,string $symbol,array $fills)=>$this->reconciler->matchingFill($id,$order,$symbol,$fills);
+                }
                 $this->syncs[$id]['stage'] = 'rest_snapshot';
                 if ($this->accountExchanges[$id] === 'ndax' && $this->clients[$id] instanceof CcxtAccount) {
                     // Only the account-local order scan may span other wallets' invalidations.

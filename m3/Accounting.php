@@ -473,7 +473,7 @@ final class Accounting
                 }
             }
             $dust = new NdaxDustBasis();
-            $events = [];
+            $events = new ReplayEvents();
             foreach ($this->rows('SELECT * FROM orders WHERE account_id=?'.$scope, [$account]) as $order) {
                 if ($cooperate) { $cooperate(); }
                 $market = $marketMap[$order['market_id']];
@@ -492,19 +492,19 @@ final class Accounting
                         else {
                             if (bccomp($fee['cost'],'0',24)>0) { $otherFee=null; }
                             if(bccomp($fee['cost'],'0',24)<0){continue;}
-                            $events[] = $event + ['key' => 'fee:'.$order['id'].':'.$fill['id'].':'.$fee['currency'],
-                                'kind' => 'fee', 'currency' => $fee['currency'], 'quantity' => $fee['cost']];
+                            $events->add($event + ['key' => 'fee:'.$order['id'].':'.$fill['id'].':'.$fee['currency'],
+                                'kind' => 'fee', 'currency' => $fee['currency'], 'quantity' => $fee['cost']]);
                         }
                     }
                     if ($order['side'] === 'SELL') {
-                        $events[] = $event + ['key' => 'sell:'.$order['id'].':'.$fill['id'], 'kind' => 'sell',
+                        $events->add($event + ['key' => 'sell:'.$order['id'].':'.$fill['id'], 'kind' => 'sell',
                             'market' => $market['id'], 'currency' => $market['base_currency'],
                             'quantity' => Numbers::add($fill['amount'], $baseFee),
                             'sale'=>['sold_base'=>Fees::net($fill['amount'],Fees::credit($baseFee)),'base_fee'=>Fees::charge($baseFee),'gross_quote_proceeds'=>Numbers::add($fill['cost'],Fees::credit($quoteFee)),
-                                'quote_fee'=>Fees::charge($quoteFee),'other_fee_quote_cost'=>$otherFee]];
+                                'quote_fee'=>Fees::charge($quoteFee),'other_fee_quote_cost'=>$otherFee]]);
                     } else {
-                        $events[] = $event + ['key' => 'quote:'.$order['id'].':'.$fill['id'], 'kind' => 'quote_spend',
-                            'currency' => $market['quote_currency'], 'quantity' => Numbers::add($fill['cost'], $quoteFee)];
+                        $events->add($event + ['key' => 'quote:'.$order['id'].':'.$fill['id'], 'kind' => 'quote_spend',
+                            'currency' => $market['quote_currency'], 'quantity' => Numbers::add($fill['cost'], $quoteFee)]);
                     }
                 }
             }
@@ -516,17 +516,17 @@ final class Accounting
                 if ($op['kind'] === 'withdrawal') {
                     $economicEvent=Numbers::decode($op['metadata_json'])['m3']['evidence']['exchange_event']??null;
                     if ($economicEvent!==null) { $event['execution']='exchange-event:'.$economicEvent['id']; }
-                    $events[] = $event + ['key' => 'withdrawal:'.$op['id'], 'kind' => 'withdrawal',
-                        'currency' => $op['currency'], 'quantity' => Numbers::add($op['amount'], Lots::fee($op, $op['currency']))];
+                    $events->add($event + ['key' => 'withdrawal:'.$op['id'], 'kind' => 'withdrawal',
+                        'currency' => $op['currency'], 'quantity' => Numbers::add($op['amount'], Lots::fee($op, $op['currency']))]);
                 }
                 foreach (Lots::fees($op) as $fee) {
                     if ($fee['currency'] !== $op['currency']) {
-                        $events[] = $event + ['key' => 'fee:'.$op['id'].':'.$fee['currency'], 'kind' => 'fee',
-                            'currency' => $fee['currency'], 'quantity' => $fee['cost']];
+                        $events->add($event + ['key' => 'fee:'.$op['id'].':'.$fee['currency'], 'kind' => 'fee',
+                            'currency' => $fee['currency'], 'quantity' => $fee['cost']]);
                     }
                 }
             }
-            usort($events, FinancialSemantics::event(...));
+
             // Each currency has its own inventory; unrelated currencies cannot
             // create an ambiguous same-timestamp key group for one another.
             $ordered=[];
@@ -537,16 +537,12 @@ final class Accounting
             $pool=$ordered;
             $active=new ActiveLots($pool);
             $allocations = []; $withdrawals = []; $debits = [];
-            $groups = [];
-            foreach ($events as $event) {
-                $key = $event['execution'] ?? 'operation:'.$event['row']['id'];
-                $groups[$event['at']][$key][] = $event;
-            }
             $completed = [];
             $available = static fn (array $lot, string $at, array $done): bool =>
                 ($lot['available_at'] ?? $lot['acquired_at']) <= $at
                 && (!isset($lot['execution']) || isset($done[$lot['execution']]));
-            foreach ($groups as $at => $pending) {
+            foreach ($events->groups() as $at => $pending) {
+                $groupSize=count($pending);
                 if ($cooperate) { $cooperate(); }
                 $active->advance($at,$completed);
                 // Trade IDs do not establish chronology across markets. At one
@@ -622,7 +618,7 @@ final class Accounting
                         $matching = array_values(array_filter($pending[$execution], static fn ($event) => $event['currency'] === $currency));
                         $required = '0';
                         foreach ($matching as $event) { $required = Numbers::add($required, $event['quantity']); }
-                        throw new InventoryEvidenceError($matching[0], $required, $blocked[$execution][$currency], $pool, $completed, count($groups[$at]) > 1);
+                        throw new InventoryEvidenceError($matching[0], $required, $blocked[$execution][$currency], $pool, $completed, $groupSize > 1);
                     }
                 }
             }

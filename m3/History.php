@@ -59,7 +59,9 @@ final class History
         $ledger = new Ledger($this->db);
         foreach ($this->db->pdo()->query('SELECT id FROM exchange_accounts')->fetchAll(\PDO::FETCH_COLUMN) as $account) {
             $current = $ledger->accountSnapshot($account);
-            $chain = [$current];
+            $chainDb=new \PDO('sqlite:',null,null,[\PDO::ATTR_ERRMODE=>\PDO::ERRMODE_EXCEPTION]);
+            $chainDb->exec('PRAGMA synchronous=FULL; PRAGMA temp_store=FILE; PRAGMA cache_size=-2048; CREATE TABLE snapshots(position INTEGER PRIMARY KEY,payload TEXT NOT NULL)');
+            $put=$chainDb->prepare('INSERT INTO snapshots(payload) VALUES(?)');$put->execute([Numbers::json($current)]);
             $baseline = Numbers::decode($current['account']['hard_t0_json']);
             $visited = [];
             while (in_array($baseline['kind']??null,['HardH0','HardT1'],true)) {
@@ -68,14 +70,18 @@ final class History
                     throw new RuntimeException('Cyclic hard-point ancestry.');
                 }$visited[$id] = true;
                 $hard = (new \Trademinator\Client\M1\HardPoints($this->db, $this->dataDir))->verify($account, $id);
-                $chain[] = $hard['snapshot'];
+                $put->execute([Numbers::json($hard['snapshot'])]);
                 $baseline = Numbers::decode($hard['snapshot']['account']['hard_t0_json']);
             }
-            $chain = array_reverse($chain);
-            $merged = $chain[0];
+            unset($current,$hard);
+            $chain=static function()use($chainDb):\Generator{
+                $q=$chainDb->query('SELECT payload FROM snapshots ORDER BY position DESC');
+                try{while(($json=$q->fetchColumn())!==false){yield Numbers::decode($json);}}finally{$q->closeCursor();}
+            };
+            $merged=Numbers::decode($chainDb->query('SELECT payload FROM snapshots ORDER BY position DESC LIMIT 1')->fetchColumn());
             $originalOpening = Numbers::decode($merged['account']['opening_balances_json']);
             $cashSeeds = [];
-            foreach ($chain as $snapshot) {
+            foreach ($chain() as $snapshot) {
                 $point = Numbers::decode($snapshot['account']['hard_t0_json']);
                 foreach ($point['cash_inventory_seeds'] ?? [] as $marketId => $seed) {
                     $cashSeeds[$marketId] ??= $seed;
@@ -97,7 +103,7 @@ final class History
             foreach (['markets','orders','operations','signal_decisions'] as $table) {
                 $maps[$table] = [];
             }
-            foreach ($chain as $snapshot) {
+            foreach ($chain() as $snapshot) {
                 foreach (['markets','orders','operations','signal_decisions'] as $table) {
                     foreach ($snapshot[$table] as $row) {
                         if ($table === 'markets' && isset($maps[$table][$row['id']])) {
@@ -140,7 +146,7 @@ final class History
                 }unset($row);
             }
             $corrections = [];
-            foreach ($chain as $snapshot) {
+            foreach ($chain() as $snapshot) {
                 $point = Numbers::decode($snapshot['account']['hard_t0_json']);
                 foreach ($point['cost_corrections'] ?? [] as $correction) {
                     $corrections[] = $correction;

@@ -35,19 +35,23 @@ final class WeeklyAudit
         }
     }
 
-    private static function projection(Ledger $ledger,string $id):array
+    private static function projection(Ledger $ledger,string $id,?\PDO $out=null,int $side=0):\PDO
     {
-        $snapshot=$ledger->accountSnapshot($id);
-        $out=[];
-        foreach ($snapshot['markets'] as $market) {
-            $state=$ledger->marketState($market['id']);
-            $out[$market['id']]=['lots'=>$state['lots'],'holdings'=>$state['holdings']];
+        if($out===null){
+            $out=new \PDO('sqlite:',null,null,[\PDO::ATTR_ERRMODE=>\PDO::ERRMODE_EXCEPTION]);
+            $out->exec('PRAGMA synchronous=FULL; PRAGMA temp_store=FILE; PRAGMA cache_size=-2048;
+                CREATE TABLE evidence(side INTEGER,identity TEXT,market TEXT,payload TEXT,PRIMARY KEY(side,identity))');
         }
-        foreach (['orders','operations'] as $table) {
-            foreach ($snapshot[$table] as $row) {
-                $m=Numbers::decode($row['metadata_json'])['m3']??[];
-                if (isset($m['profit_accounting'])) {
-                    $out[$row['market_id']??'']['profit'][$table.':'.$row['id']]=$m['profit_accounting'];
+        $put=$out->prepare('INSERT INTO evidence VALUES(?,?,?,?)');$p=$ledger->database()->pdo();
+        $q=$p->prepare('SELECT id FROM markets WHERE account_id=? ORDER BY id');$q->execute([$id]);
+        foreach($q as $row){$state=$ledger->marketState($row['id']);
+            $put->execute([$side,'market:'.$row['id'],$row['id'],Numbers::json(['lots'=>$state['lots'],'holdings'=>$state['holdings']])]);}
+        foreach(['orders','operations'] as $table){
+            $q=$p->prepare('SELECT id,market_id,metadata_json FROM '.$table.' WHERE account_id=? ORDER BY id');$q->execute([$id]);
+            foreach($q as $row){$meta=Numbers::decode($row['metadata_json'])['m3']??[];
+                if(isset($meta['profit_accounting'])){
+                    $receipts=ReceiptStore::expand($p,$meta['profit_accounting']);
+                    $put->execute([$side,$table.':'.$row['id'],$row['market_id']??'',Numbers::json($receipts)]);
                 }
             }
         }
@@ -141,12 +145,12 @@ final class WeeklyAudit
             $next=hrtime(true)+10000000;
         }:null;
         (new Accounting($copy))->rebuild($id,$cooperate);
-        $after=self::projection($ledger,$id);
-        foreach ($before+$after as $key=>$_) {
-            if (($before[$key]??null)!==($after[$key]??null)) {
-                $flag('inventory_or_profit',isset($markets[$key])?[$markets[$key]]:[]);
-            }
-        }
+        self::projection($ledger,$id,$before,1);
+        $differences=$before->query('SELECT e.market FROM evidence e LEFT JOIN evidence a ON a.side=1 AND a.identity=e.identity
+            WHERE e.side=0 AND (a.identity IS NULL OR e.payload<>a.payload OR e.market<>a.market)
+            UNION SELECT a.market FROM evidence a LEFT JOIN evidence e ON e.side=0 AND e.identity=a.identity
+            WHERE a.side=1 AND (e.identity IS NULL OR e.payload<>a.payload OR e.market<>a.market)');
+        foreach($differences as $row){$key=$row['market'];$flag('inventory_or_profit',isset($markets[$key])?[$markets[$key]]:[]);}
         $symbols=array_keys($affected);
         sort($symbols);
         return ['since_ms'=>$this->since,'cutoff_ms'=>$this->cutoff,'counts'=>$counts,
