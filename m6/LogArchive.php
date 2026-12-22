@@ -19,6 +19,7 @@ final class LogArchive
     private readonly array $days;
     private readonly int $limit;
     private $process = null;
+    private ?string $reservation=null;
     private float $next = 0;
 
     public function __construct(private readonly string $logDir, array $logging = [])
@@ -52,7 +53,7 @@ final class LogArchive
         if (is_resource($this->process)) {
             if (proc_get_status($this->process)['running']) { return; }
             $code = proc_close($this->process);
-            $this->process = null;
+            $this->process = null;\Trademinator\Client\M1\WorkerBudget::release($this->reservation);$this->reservation=null;
             if ($code === 2) { $this->next = 0; }
         }
         $now = hrtime(true) / 1e9;
@@ -65,17 +66,20 @@ final class LogArchive
         $null = PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null';
         // Pass only log settings. Neither the daemon configuration nor its credentials belong here.
         $options = json_encode(['retention_days'=>$this->days, 'max_bytes'=>$this->limit], JSON_THROW_ON_ERROR);
-        $command = [PHP_BINARY, dirname(__DIR__).'/tools/m6-archive.php', $this->logDir, $options];
+        $this->reservation=\Trademinator\Client\M1\WorkerBudget::reserve(dirname($this->logDir),'log');if($this->reservation===null){return;}
+        $command = [PHP_BINARY,'-d','memory_limit='.\Trademinator\Client\M1\WorkerBudget::limit('log'), dirname(__DIR__).'/tools/m6-archive.php', $this->logDir, $options];
         try {
             $this->process = @proc_open($command, [0=>['file',$null,'r'], 1=>['file',$null,'w'], 2=>['file',$null,'w']],
                 $pipes, null, self::environment(), ['bypass_shell'=>true]);
-        } catch (Throwable) { $this->process = null; } // The next poll retries the pending file.
+        } catch (Throwable) { $this->process = null; }
+        if(is_resource($this->process)){\Trademinator\Client\M1\WorkerBudget::attach($this->reservation,proc_get_status($this->process)['pid']);}
+        else{\Trademinator\Client\M1\WorkerBudget::release($this->reservation);$this->reservation=null;} // The next poll retries the pending file.
     }
 
     private static function environment(): array
     {
         $env = [];
-        foreach (['PATH','SystemRoot','TEMP','TMP','TMPDIR'] as $name) {
+        foreach (['PATH','SystemRoot','TEMP','TMP','TMPDIR','TRADEMINATOR_MEMORY_LIMIT','TRADEMINATOR_MEMORY_LIMIT_LOG','PHPRC','PHP_INI_SCAN_DIR','LD_LIBRARY_PATH'] as $name) {
             if (getenv($name) !== false) { $env[$name] = getenv($name); }
         }
         return $env;
@@ -83,13 +87,13 @@ final class LogArchive
 
     public function close(): void
     {
-        if (!is_resource($this->process)) { return; }
-        // Never wait for compression on shutdown. An interrupted worker is safe to retry.
-        if (proc_get_status($this->process)['running'] && function_exists('proc_terminate')) {
-            @proc_terminate($this->process);
+        if (is_resource($this->process)) {
+            // Kill only the expendable compressor; pending input remains recoverable.
+            if (proc_get_status($this->process)['running']) { @proc_terminate($this->process,9); }
+            proc_close($this->process);
         }
-        if (!proc_get_status($this->process)['running']) { proc_close($this->process); }
-        $this->process = null;
+        $this->process=null;
+        \Trademinator\Client\M1\WorkerBudget::release($this->reservation);$this->reservation=null;
     }
 
     public function __destruct() { $this->close(); }

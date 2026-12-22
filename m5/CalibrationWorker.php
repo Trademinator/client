@@ -6,6 +6,7 @@ namespace Trademinator\Client\M5;
 final class CalibrationWorker
 {
     private mixed $process=null;
+    private ?string $reservation=null;
     private mixed $pipe=null;
     private float $poll=0;
     public function __construct(private readonly string $directory) {}
@@ -15,15 +16,19 @@ final class CalibrationWorker
         if (microtime(true)<$this->poll) { return; }
         $this->poll=microtime(true)+5;
         if (is_resource($this->process)) {
-            if (proc_get_status($this->process)['running']) { return; }
+            if (proc_get_status($this->process)['running']) { \Trademinator\Client\M1\WorkerBudget::renew($this->reservation);return; }
             $this->close();
         }
         if (!\Trademinator\Client\M6\Resources::allow($this->directory,'calibration') || !glob($this->directory.'/backup-*.job')) { return; }
+        $this->reservation=\Trademinator\Client\M1\WorkerBudget::reserve($this->directory,'calibration');if($this->reservation===null){return;}
         $null=PHP_OS_FAMILY==='Windows'?'NUL':'/dev/null';
+        try {
         $this->process=proc_open([PHP_BINARY,dirname(__DIR__).'/bin/calibrate.php',$this->directory],
             [0=>['pipe','r'],1=>['file',$null,'a'],2=>['file',$null,'a']],$pipes);
-        if (!is_resource($this->process)) { throw new \RuntimeException('Calibration process unavailable'); }
+        if (!is_resource($this->process)) { \Trademinator\Client\M1\WorkerBudget::release($this->reservation);$this->reservation=null;throw new \RuntimeException('Calibration process unavailable'); }
+        \Trademinator\Client\M1\WorkerBudget::attach($this->reservation,proc_get_status($this->process)['pid']);
         $this->pipe=$pipes[0];
+        } catch(\Throwable $error){$this->close();throw $error;}
     }
     public function close():void
     {
@@ -32,6 +37,6 @@ final class CalibrationWorker
             if (proc_get_status($this->process)['running']) { proc_terminate($this->process); }
             proc_close($this->process);
         }
-        $this->process=$this->pipe=null;
+        $this->process=$this->pipe=null;\Trademinator\Client\M1\WorkerBudget::release($this->reservation);$this->reservation=null;
     }
 }

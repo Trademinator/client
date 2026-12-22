@@ -635,7 +635,7 @@ final class OrderHistory
                 catch (\Throwable) { /* Position unavailable. */ }
             }
             if (isset($managed['expires_at_ms'])) { $order['evaluation_at_ms']=(int)$managed['expires_at_ms']; }
-            foreach (Numbers::decode($row['observations_json']) as $event) {
+            foreach (\Trademinator\Client\M1\OrderObservations::all($db,$row) as $event) {
                 $order['events'][]=['type'=>$event['status'],'origin'=>'exchange',
                     'time_ms'=>Numbers::ms($event['updated_at']),'quantity'=>$event['filled_quantity'],'price'=>$event['price']];
             }

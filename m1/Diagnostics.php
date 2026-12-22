@@ -13,25 +13,25 @@ final class Diagnostics
     private static float $nextSample = 0;
     private static string $initialLimit = '';
     private static bool $registered = false;
+    private static float $nextWarning=0;
+    private static ?array $warning=null;
 
     public static function memoryDefault(): void
     {
         self::$initialLimit = (string) ini_get('memory_limit');
-        $override = getenv('TRADEMINATOR_MEMORY_LIMIT');
-        if ($override !== false && $override !== '') {
-            if ($override !== '-1' && (!preg_match('/^[1-9][0-9]{0,9}[KMG]?$/iD', $override)
-                || ini_parse_quantity($override) < 16 * 1024 * 1024)) {
-                throw new \RuntimeException('TRADEMINATOR_MEMORY_LIMIT must be -1 or a PHP memory size of at least 16M.');
-            }
-            $target = $override;
-        } else {
-            $bytes = ini_parse_quantity(self::$initialLimit);
-            $target = $bytes === -1 || $bytes >= 512 * 1024 * 1024 ? self::$initialLimit : '512M';
-        }
+        $script=basename($_SERVER['SCRIPT_FILENAME']??'');
+        $role=match($script) {
+            'create-backups.php','verify-backups.php'=>'backup','drain-valuations.php'=>'valuation',
+            'visual-worker.php'=>'visual','m6-archive.php'=>'log','scheduled-maintenance.php','sqlite-maintenance.php'=>'maintenance',
+            'paper-worker.php'=>'paper','m5-worker.php'=>'execution','calibrate.php'=>'calibration',default=>'daemon'
+        };
+        $target=WorkerBudget::limit($role);
         if ($target !== self::$initialLimit && ini_set('memory_limit', $target) === false) {
             throw new \RuntimeException('Cannot apply the Trademinator PHP memory limit.');
         }
     }
+
+    public static function takeMemoryWarning():?array { $warning=self::$warning;self::$warning=null;return $warning; }
 
     public static function start(string $dataDir, string $role): void
     {
@@ -102,6 +102,15 @@ final class Diagnostics
             'used_bytes'=>memory_get_usage(false), 'peak_bytes'=>memory_get_peak_usage(true)];
         self::$state['samples'] = array_slice(self::$state['samples'], -60);
         self::$state['memory_limit'] = ini_get('memory_limit');
+        $samples=self::$state['samples'];$last=end($samples);$first=$samples[max(0,count($samples)-6)];
+        $limit=ini_parse_quantity(ini_get('memory_limit'));$growth=$last['used_bytes']-$first['used_bytes'];
+        if(microtime(true)>=self::$nextWarning && (($limit>0 && $last['used_bytes']>=$limit*.8)
+            || count($samples)>=6 && $growth>=max(16777216,$limit>0?$limit*.1:67108864))) {
+            self::$nextWarning=microtime(true)+300;
+            self::$warning=['role'=>self::$state['role'],'used_bytes'=>$last['used_bytes'],'limit_bytes'=>$limit,'growth_bytes'=>$growth,'samples'=>min(6,count($samples))];
+            self::$state['memory_warning']=self::$warning;
+            @fwrite(STDERR,'Trademinator memory warning: '.json_encode(self::$warning).PHP_EOL);
+        }
         self::$state['updated_at'] = gmdate('c');
         self::persist();
     }

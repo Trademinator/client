@@ -321,6 +321,7 @@ final class HardPoints
             $q->execute([$account]);
             $snapshot[$table] = $q->fetchAll(PDO::FETCH_ASSOC);
             $q->closeCursor();
+            if ($table==='orders') { $snapshot[$table]=OrderObservations::hydrate($pdo,$snapshot[$table]); }
         }
         $pdo->exec('VACUUM');
         $q = null;

@@ -51,7 +51,8 @@ final class Runtime
             }
         }
         $this->dispatcher = $dispatcher;
-        $this->markets = new Markets($database, $dispatcher === null ? null : static fn(array $market): bool => $dispatcher->pending($market));
+        $this->markets = new Markets($database, $dispatcher === null ? null : static fn(array $market): bool => $dispatcher->pending($market),
+            $dispatcher!==null && is_callable([$dispatcher,'pendingBatch'])?static fn(array $markets):array=>$dispatcher->pendingBatch($markets):null);
         $this->scheduler = new Scheduler();
         $this->clock = $clock === null ? static fn(): int => (int) floor(microtime(true) * 1000) : \Closure::fromCallable($clock);
         $this->settings = $settings;

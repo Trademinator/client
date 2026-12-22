@@ -32,25 +32,25 @@ final class Backup
     }
 
     /** A caller may supply its monotonic completed-trade count and a virtual clock. */
-    public function tick(?int $nowMs = null, ?int $completedTrades = null): array
+    public function tick(?int $nowMs = null, ?int $completedTrades = null, bool $snapshotCounts=false): array
     {
         $nowMs ??= (int) floor(microtime(true) * 1000);
         $completedTrades ??= $this->completedTrades();
         if ($completedTrades < 0) {
             throw new RuntimeException('Completed-trade count cannot be negative.');
         }
-        return $this->locked(function () use ($nowMs, $completedTrades): array {
+        return $this->locked(function () use ($nowMs, $completedTrades, $snapshotCounts): array {
             $result = [];
             $day = gmdate('Y-m-d', intdiv($nowMs, 1000));
             $lastDaily = $this->latest('daily');
             if ($lastDaily === null || ($lastDaily['utc_day'] ?? '') < $day) {
-                $result['daily'] = $this->createLocked('daily', $nowMs, $completedTrades);
+                $result['daily'] = $this->createLocked('daily', $nowMs, $completedTrades,$snapshotCounts);
             }
             $lastTrade = $this->latest('trades');
             $previous = (int) ($lastTrade['completed_trades'] ?? 0);
             // A restore can reduce a count. A new verified snapshot resets this schedule.
             if ($completedTrades < $previous || intdiv($completedTrades, 1000) > intdiv($previous, 1000)) {
-                $result['trades'] = $this->createLocked('trades', $nowMs, $completedTrades);
+                $result['trades'] = $this->createLocked('trades', $nowMs, $completedTrades,$snapshotCounts);
             }
             return $result;
         }, false) ?? [];
@@ -331,7 +331,7 @@ final class Backup
         return $result;
     }
 
-    private function createLocked(string $reason, int $nowMs, ?int $completedTrades): array
+    private function createLocked(string $reason, int $nowMs, ?int $completedTrades, bool $snapshotCounts=false): array
     {
         $id = sprintf('%013d', $nowMs) . '-' . bin2hex(random_bytes(4));
         $parent = $this->root . '/' . $reason;
@@ -342,6 +342,10 @@ final class Backup
         try {
             $verification = self::snapshot($this->db, $stage . '/database.sqlite');
             $this->inject('backup.after_snapshot');
+            if ($snapshotCounts) {
+                $captured=new PDO('sqlite:'.$stage.'/database.sqlite',null,null,[PDO::SQLITE_ATTR_OPEN_FLAGS=>PDO::SQLITE_OPEN_READONLY]);
+                $completedTrades=self::countTrades($captured);$captured=null;
+            }
             $manifest = [
                 'format' => 'trademinator-m1-backup-v1', 'id' => $id, 'reason' => $reason,
                 'created_at_ms' => $nowMs, 'utc_day' => gmdate('Y-m-d', intdiv($nowMs, 1000)),
@@ -455,12 +459,12 @@ final class Backup
 
     private function completedTrades(): int
     {
-        $ledger = new Ledger($this->db);
-        $total = 0;
-        foreach ($this->db->pdo()->query('SELECT id FROM exchange_accounts')->fetchAll(PDO::FETCH_COLUMN) as $id) {
-            $total += $ledger->completedTrades((string) $id);
-        }
-        return $total;
+        return self::countTrades($this->db->pdo());
+    }
+
+    private static function countTrades(PDO $pdo):int
+    {
+        return (int)$pdo->query("SELECT COALESCE(SUM(baseline_completed_trades),0)+(SELECT COUNT(*) FROM orders WHERE status IN ('filled','cancelled','expired') AND filled_quantity<>'0') FROM exchange_accounts")->fetchColumn();
     }
 
     private function locked(callable $callback, bool $wait = true): mixed

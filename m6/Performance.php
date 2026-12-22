@@ -52,13 +52,13 @@ final class Performance
     }
 
     /** Pricing evidence is separate from the disposable candle cache and contains no intelligence. */
-    public static function observe(string $dir,array $operations):void
+    public static function observe(string $dir,array $operations):bool
     {
-        if (empty($operations['accounts']) || in_array('snapshot_truncated',$operations['warnings']??[],true)) { return; }
+        if (empty($operations['accounts']) || in_array('snapshot_truncated',$operations['warnings']??[],true)) { return true; }
         $now=$operations['time'];
         try {
             $store=self::database($dir.'/valuations.sqlite',true);
-            if (!$store) { return; }
+            if (!$store) { return false; }
             $read=$store->prepare('SELECT * FROM current WHERE scope=?');
             $latest=$store->prepare('INSERT OR REPLACE INTO current VALUES(?,?,?,?)');
             $store->beginTransaction();
@@ -93,10 +93,11 @@ final class Performance
                 }
                 $latest->execute([$scope,$now,$digest,$payload]);
             }
-            $store->commit();
+            $store->commit();return true;
         } catch (Throwable) {
             if (isset($store) && $store->inTransaction()) { $store->rollBack(); }
-            // Reporting storage is never a trading prerequisite.
+            // Keep queued captures until a durable write succeeds.
+            return false;
         }
     }
 

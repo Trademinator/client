@@ -13,6 +13,7 @@ final class BackupVerifier
 {
     private const INTERVAL_MS = 86_400_000;
     private const TIMEOUT_SECONDS = 21_600;
+    private ?string $reservation=null;
     private mixed $process = null;
     private mixed $output = null;
     private float $nextCheck = 0;
@@ -38,7 +39,7 @@ final class BackupVerifier
                     return;
                 }
                 proc_close($this->process);
-                $this->process = null;
+                $this->process = null;WorkerBudget::release($this->reservation);$this->reservation=null;
                 rewind($this->output);
                 $json = stream_get_contents($this->output, 65537);
                 fclose($this->output);
@@ -92,14 +93,15 @@ final class BackupVerifier
     private function launch(float $now): void
     {
         if (!function_exists('proc_open')) { throw new RuntimeException('PHP proc_open is unavailable.'); }
+        $this->reservation=WorkerBudget::reserve($this->dataDir,'backup',21660);if($this->reservation===null){return;}
         $this->output = tmpfile();
         if (!is_resource($this->output)) { throw new RuntimeException('Cannot create backup worker output.'); }
         $null = PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null';
-        $this->process = proc_open([PHP_BINARY, '-d', 'display_errors=0', '-d', 'memory_limit=' . ini_get('memory_limit'),
+        $this->process = proc_open([PHP_BINARY, '-d', 'display_errors=0', '-d', 'memory_limit=' . WorkerBudget::limit('backup'),
             dirname(__DIR__) . '/tools/verify-backups.php', '--data-dir=' . $this->dataDir],
             [['file', $null, 'r'], $this->output, ['file', $null, 'a']], $pipes, null, null, ['bypass_shell' => true]);
         if (!is_resource($this->process)) { throw new RuntimeException('Cannot launch backup verification worker.'); }
-        $this->started = $now;
+        WorkerBudget::attach($this->reservation,proc_get_status($this->process)['pid']);$this->started = $now;
     }
 
     public function close(): void
@@ -108,6 +110,7 @@ final class BackupVerifier
             if (proc_get_status($this->process)['running']) { @proc_terminate($this->process, 9); }
             proc_close($this->process);
         }
+        WorkerBudget::release($this->reservation);$this->reservation=null;
         if (is_resource($this->output)) { fclose($this->output); }
         $this->process = $this->output = null;
     }

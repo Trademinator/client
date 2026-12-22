@@ -275,7 +275,7 @@ final class Runtime
             $snapshot = $this->directory.'/config.json';
             Paths::atomicJson($snapshot, $this->config->toArray());
             Paths::atomicWrite($this->directory.'/lease', '');
-            $command = $this->workerCommand ?? [PHP_BINARY, '-d', 'memory_limit='.ini_get('memory_limit'), dirname(__DIR__).'/bin/paper-worker.php'];
+            $command = $this->workerCommand ?? [PHP_BINARY, '-d', 'memory_limit='.\Trademinator\Client\M1\WorkerBudget::limit('paper'), dirname(__DIR__).'/bin/paper-worker.php'];
             $command[] = $snapshot;
             $null = PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null';
             $this->process = proc_open($command, [0 => ['file', $null, 'r'], 1 => ['file', $null, 'w'], 2 => ['file', $null, 'w']], $pipes, null, null, ['bypass_shell' => true]);

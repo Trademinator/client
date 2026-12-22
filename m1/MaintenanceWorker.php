@@ -7,7 +7,7 @@ use Throwable;
 /** Only known active stores: never traverse backups, hard points or arbitrary directories. */
 final class MaintenanceWorker
 {
-    public const STORES=['client.sqlite','paper/paper.sqlite','live/live-orders.sqlite','valuations.sqlite',
+    public const STORES=['client.sqlite','paper/paper.sqlite','live/live-orders.sqlite','valuations.sqlite','valuation-inbox.sqlite',
         'paper/queue-estimates.sqlite','live/queue-estimates.sqlite'];
     public static function run(string $dir):array
     {

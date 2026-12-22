@@ -10,10 +10,12 @@ use Trademinator\Client\M1\Ledger;
 final class Markets
 {
     private ?\Closure $settlementBlocked;
+    private ?\Closure $settlementBatch;
 
     /** The optional local guard covers submissions not yet visible in the M3 order ledger. */
-    public function __construct(private readonly Database $database, ?callable $settlementBlocked = null)
+    public function __construct(private readonly Database $database, ?callable $settlementBlocked = null, ?callable $settlementBatch = null)
     {
+        $this->settlementBatch=$settlementBatch===null?null:\Closure::fromCallable($settlementBatch);
         $this->settlementBlocked = $settlementBlocked === null ? null : \Closure::fromCallable($settlementBlocked);
     }
 
@@ -69,22 +71,31 @@ final class Markets
 
     public function settleStopping(): void
     {
-        // Only authoritative ledger status releases a market. Elapsed time never cancels orders.
-        $this->database->transaction(function (): void {
-            if ($this->settlementBlocked === null) {
-                $this->database->pdo()->exec("UPDATE markets SET state='STOPPING' WHERE state='STOPPED' AND EXISTS (SELECT 1 FROM orders WHERE orders.market_id=markets.id AND status IN ('open','partially_filled'))");
-                $this->database->pdo()->exec("UPDATE markets SET state='STOPPED' WHERE state='STOPPING' AND NOT EXISTS (SELECT 1 FROM orders WHERE orders.market_id=markets.id AND status IN ('open','partially_filled'))");
-                return;
-            }
-            $ledger = new Ledger($this->database);
-            $update = $this->database->pdo()->prepare('UPDATE markets SET state=? WHERE id=?');
-            foreach ($this->all() as $market) {
-                if (!in_array($market['state'], ['STOPPED', 'STOPPING'], true)) { continue; }
-                $state = $ledger->openOrdersCount($market['account_id'], $market['id']) > 0
-                    || $this->pendingExecution($market) ? 'STOPPING' : 'STOPPED';
-                if ($state !== $market['state']) { $update->execute([$state, $market['id']]); }
-            }
+        if ($this->settlementChanges()===[]) { return; }
+        // The precheck is only a hint. Re-read under the writer lock before mutation.
+        $this->database->transaction(function ():void {
+            $update=$this->database->pdo()->prepare('UPDATE markets SET state=? WHERE id=? AND state=?');
+            foreach($this->settlementChanges() as $row) { $update->execute([$row['next'],$row['id'],$row['state']]); }
         });
+    }
+
+    private function settlementChanges():array
+    {
+        $rows=$this->database->pdo()->query("SELECT m.id,m.account_id,a.exchange,m.symbol,m.state,
+            EXISTS(SELECT 1 FROM orders o WHERE o.market_id=m.id AND o.status IN ('open','partially_filled')) AS has_open
+            FROM markets m JOIN exchange_accounts a ON a.id=m.account_id WHERE m.state IN ('STOPPED','STOPPING')")->fetchAll();
+        if (!$rows) { return []; }
+        $blocked=null;
+        if ($this->settlementBatch!==null) {
+            try { $blocked=($this->settlementBatch)($rows); } catch (\Throwable) { $blocked=[]; }
+        }
+        $changes=[];
+        foreach($rows as $row) {
+            $pending=$blocked!==null?($blocked[$row['id']]??true)!==false:$this->pendingExecution($row);
+            $row['next']=$row['has_open'] || $pending?'STOPPING':'STOPPED';
+            if ($row['state']!==$row['next']) { $changes[]=$row; }
+        }
+        return $changes;
     }
 
     private function pendingExecution(array $market): bool

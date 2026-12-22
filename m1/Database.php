@@ -11,7 +11,7 @@ use Throwable;
 /** SQLite is the durable authority; all financial writers serialize with BEGIN IMMEDIATE. */
 final class Database
 {
-    public const SCHEMA_VERSION = 11;
+    public const SCHEMA_VERSION = 12;
 
     private PDO $connection;
     private int $depth = 0;
@@ -90,6 +90,11 @@ final class Database
             $expected[] = 'checkpoint_nodes'; sort($expected);
             $columns=array_column($connection->query('PRAGMA table_info(checkpoint_nodes)')->fetchAll(PDO::FETCH_ASSOC),'name');
             if ($columns!==['account_id','digest','payload']) { throw new RuntimeException('Incomplete checkpoint tree schema.'); }
+        }
+        if ($version >= 12) {
+            $expected[]='order_observations';sort($expected);
+            $columns=array_column($connection->query('PRAGMA table_info(order_observations)')->fetchAll(PDO::FETCH_ASSOC),'name');
+            if ($columns!==['order_id','account_id','sequence','payload']) { throw new RuntimeException('Incomplete order observation schema.'); }
         }
         if (($version >= 1 && $tables !== $expected) || ($version === 0 && $tables !== ['schema_migrations'])) { throw new RuntimeException('Unrecognized or incomplete client database schema.'); }
         if ($version >= 10) {
@@ -431,6 +436,16 @@ SQL);
                 }
                 $this->connection->exec("CREATE INDEX operations_checkpoint_lots ON operations(account_id) WHERE lot_consumptions_json<>'{}' AND lot_consumptions_json<>'[]'");
                 $this->connection->prepare('INSERT INTO schema_migrations(version,applied_at) VALUES(11,?)')->execute([gmdate('c')]);
+            }
+            if ($version < 12) {
+                OrderObservations::install($this->connection);
+                $this->connection->exec("CREATE INDEX allocations_market ON buys_vs_sells(market_id,id);
+                    CREATE INDEX orders_account_side_time ON orders(account_id,side,occurred_at,id);
+                    CREATE INDEX orders_market_side_time ON orders(market_id,side,occurred_at,id);
+                    CREATE INDEX orders_market_filled_time ON orders(market_id,occurred_at DESC,id DESC) WHERE filled_quantity<>'0';
+                    CREATE INDEX operations_account_kind ON operations(account_id,kind);
+                    CREATE INDEX orders_open_market ON orders(market_id) WHERE status IN ('open','partially_filled')");
+                $this->connection->prepare('INSERT INTO schema_migrations(version,applied_at) VALUES(12,?)')->execute([gmdate('c')]);
             }
             if (!$this->integrityCheck()['ok']) { throw new RuntimeException('M3 migration failed database integrity checks.'); }
         });

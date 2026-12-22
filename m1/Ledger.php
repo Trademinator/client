@@ -245,9 +245,8 @@ final class Ledger
                 if (in_array($existing['status'], ['filled','cancelled','rejected','expired'], true) && in_array($status, ['open','partially_filled'], true)) { throw new RuntimeException('Closed order cannot reopen.'); }
                 $row['occurred_at'] = $existing['occurred_at'];
                 if ($row['updated_at'] < $existing['updated_at']) { throw new RuntimeException('Out-of-order order update rejected.'); }
-                $observations = self::decode($existing['observations_json']);
-                $observations[] = $this->orderObservation($row);
-                $row['observations_json'] = self::json($observations);
+                OrderObservations::append($this->database->pdo(),$existing,$this->orderObservation($row));
+                $row['observations_json']='[]';
                 $sets = implode(',', array_map(static fn ($key) => $key . '=?', array_keys($row)));
                 $this->execute('UPDATE orders SET ' . $sets . ' WHERE id=?', [...array_values($row), $existing['id']]);
                 $id = $existing['id'];
@@ -691,6 +690,7 @@ final class Ledger
             $snapshot = ['account' => $this->account($accountId)];
             foreach (self::TABLES as $table) { $snapshot[$table] = $table === 'checkpoints' ? $this->checkpointHistory($accountId)
                 : $this->rows('SELECT * FROM ' . $table . ' WHERE account_id=? ORDER BY id', [$accountId]); }
+            $snapshot['orders']=OrderObservations::hydrate($this->database->pdo(),$snapshot['orders']);
             // Review annotations are optional archive material, never financial evidence.
             if ($includeTransferLabels) {
                 $snapshot['transfer_labels'] = \Trademinator\Client\M3\ReviewArchive::history($this->database->pdo(),'transfer_labels',$accountId);

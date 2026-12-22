@@ -9,6 +9,7 @@ use Trademinator\Client\M6\Resources;
 final class ScheduledMaintenance
 {
     private MaintenanceSchedule $schedule;
+    private ?string $reservation=null;
     private mixed $process=null;
     private mixed $output=null;
     private float $started=0;
@@ -45,7 +46,7 @@ final class ScheduledMaintenance
                     if ($mono-$this->started>1800) { throw new \RuntimeException('Maintenance worker exceeded 30 minutes.'); }
                     return; // Do not train on the maintenance worker's own activity.
                 }
-                proc_close($this->process);$this->process=null;
+                proc_close($this->process);$this->process=null;WorkerBudget::release($this->reservation);$this->reservation=null;
                 rewind($this->output);$raw=stream_get_contents($this->output,65537);fclose($this->output);$this->output=null;
                 $result=is_string($raw) && strlen($raw)<=65536?json_decode($raw,true):null;
                 if ($status['exitcode']!==0 || !is_array($result)) { throw new \RuntimeException('Maintenance worker failed.'); }
@@ -72,13 +73,14 @@ final class ScheduledMaintenance
     }
     private function launch(float $now):void
     {
+        $this->reservation=WorkerBudget::reserve($this->dir,'maintenance',1860);if($this->reservation===null){return;}
         $this->output=tmpfile();if (!is_resource($this->output)) { throw new \RuntimeException('Cannot create worker output.'); }
         $null=PHP_OS_FAMILY==='Windows'?'NUL':'/dev/null';
-        $this->process=proc_open([PHP_BINARY,'-d','display_errors=0','-d','memory_limit='.ini_get('memory_limit'),
+        $this->process=proc_open([PHP_BINARY,'-d','display_errors=0','-d','memory_limit='.WorkerBudget::limit('maintenance'),
             dirname(__DIR__).'/tools/scheduled-maintenance.php','--data-dir='.$this->dir],
             [['file',$null,'r'],$this->output,['file',$null,'a']],$pipes,null,null,['bypass_shell'=>true]);
         if (!is_resource($this->process)) { throw new \RuntimeException('Cannot launch maintenance worker.'); }
-        $this->started=$now;
+        WorkerBudget::attach($this->reservation,proc_get_status($this->process)['pid']);$this->started=$now;
         ($this->log)('info','scheduled_maintenance_started',$this->status(),'Starting scheduled storage maintenance in a background worker.');
     }
     public function close():void
@@ -87,6 +89,7 @@ final class ScheduledMaintenance
             if (proc_get_status($this->process)['running']) { @proc_terminate($this->process,9); }
             proc_close($this->process);
         }
+        WorkerBudget::release($this->reservation);$this->reservation=null;
         if (is_resource($this->output)) { fclose($this->output); }
         $this->process=$this->output=null;
     }

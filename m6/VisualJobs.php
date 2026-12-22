@@ -4,7 +4,7 @@ namespace Trademinator\Client\M6;
 
 use RuntimeException;
 use Throwable;
-use Trademinator\Client\M1\Config;
+use Trademinator\Client\M1\{Config,WorkerBudget};
 
 /**
  * Per-daemon read queue. One request is shared by all viewers of identical
@@ -114,7 +114,7 @@ final class VisualJobs
                 $json=stream_get_contents($job['output'],500001);
                 if (is_string($json) && strlen($json)<=500000) { $result=$json; }
             }
-            fclose($job['output']);
+            fclose($job['output']);WorkerBudget::release($job['reservation']??null);
             unset(self::$active[$key]);
             if ($job['read']) { self::remember($key,$result,$now); }
         }
@@ -131,7 +131,7 @@ final class VisualJobs
             if (!$job['read'] && in_array(false,array_column(self::$active,'read'),true)) { continue; }
             unset(self::$waiting[$key]);
             try {
-                self::launch($key,$job,$now);
+                if(!self::launch($key,$job,$now)){self::$waiting[$key]=$job;}
             } catch (Throwable) {
                 if ($job['read']) { self::remember($key,null,$now); }
             }
@@ -140,8 +140,11 @@ final class VisualJobs
         }
     }
 
-    private static function launch(string $key,array $job,float $now):void
+    private static function launch(string $key,array $job,float $now):bool
     {
+        $role=$job['command']==='chart.read'?'chart':($job['read']?'visual':'valuation');
+        $reservation=WorkerBudget::reserve($job['dir'],$role,120);
+        if($reservation===null){return false;}
         $input=tmpfile();
         $output=tmpfile();
         $process=null;
@@ -152,15 +155,20 @@ final class VisualJobs
                 throw new RuntimeException('visual_unavailable');
             }
             $null=PHP_OS_FAMILY==='Windows'?'NUL':'/dev/null';
-            $process=proc_open([PHP_BINARY,'-d','display_errors=0','-d','memory_limit='.ini_get('memory_limit'),
+            $process=proc_open([PHP_BINARY,'-d','display_errors=0','-d','memory_limit='.WorkerBudget::limit($role),
                 __DIR__.'/visual-worker.php'],[$input,$output,['file',$null,'a']],$pipes,null,null,['bypass_shell'=>true]);
             if (!is_resource($process)) { throw new RuntimeException('visual_unavailable'); }
+            WorkerBudget::attach($reservation,proc_get_status($process)['pid']);
             if ($compact) { self::$compactAt=$now+3600; }
-            self::$active[$key]=compact('process','output')+['deadline'=>$now+self::TIMEOUT,
+            self::$active[$key]=compact('process','output','reservation')+['deadline'=>$now+self::TIMEOUT,
                 'lease'=>$job['lease'],'read'=>$job['read']];
+            return true;
+        } catch (\Throwable $error) {
+            if(is_resource($process)){@proc_terminate($process,9);proc_close($process);$process=null;}
+            throw $error;
         } finally {
             if (is_resource($input)) { fclose($input); }
-            if (!is_resource($process) && is_resource($output)) { fclose($output); }
+            if (!is_resource($process)) { if(is_resource($output)){fclose($output);}WorkerBudget::release($reservation); }
         }
     }
 
@@ -178,6 +186,7 @@ final class VisualJobs
         unset(self::$active[$key]);
         if (proc_get_status($job['process'])['running']) { @proc_terminate($job['process'],9); }
         proc_close($job['process']);
+        WorkerBudget::release($job['reservation']??null);
         fclose($job['output']);
     }
 

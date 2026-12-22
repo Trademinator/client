@@ -194,32 +194,48 @@ final class Runtime
         return false;
     }
     /** Hold STOPPING independently of enablement until authoritative M3 terminal evidence exists. */
-    public function pending(array $market): bool
+    public function pending(array $market): bool { return $this->pendingBatch([$market])[$market['id']]; }
+
+    public function pendingBatch(array $markets):array
     {
-        if ($this->execution->job() !== null && self::key($market) === self::key($this->execution->job()['market'])) { return true; }
-        clearstatcache(true, $this->config->dataDir.'/live/live-orders.sqlite');
-        if (is_link($this->config->dataDir.'/live')) { return true; }
-        if (!file_exists($this->config->dataDir.'/live/live-orders.sqlite') && !is_link($this->config->dataDir.'/live/live-orders.sqlite')) { return false; }
-        $this->refreshLocal();
-        if ($this->journalUnavailable) { return true; }
-        $row = $this->journal[self::key($market)] ?? null;
-        if ($row === null || ($row['phase'] ?? null) === 'complete') { return false; }
-        if ($this->recoveryPhase($row)) { return true; }
-        if (($row['phase'] ?? null) !== 'awaiting_evaluation' || ($row['exchange_ids'] ?? []) === []) { return true; }
+        $out=array_fill_keys(array_column($markets,'id'),true);
+        $path=$this->config->dataDir.'/live/live-orders.sqlite';clearstatcache(true,$path);
+        if (is_link(dirname($path)) || is_link($path)) { return $out; }
+        $exists=is_file($path);
+        if ($exists) { $this->refreshLocal();if ($this->journalUnavailable) { return $out; } }
+        $checks=[];$requests=[];
+        foreach($markets as $market) {
+            if ($this->execution->job()!==null && self::key($market)===self::key($this->execution->job()['market'])) { continue; }
+            $row=$exists?($this->journal[self::key($market)]??null):null;
+            if ($row===null || ($row['phase']??null)==='complete') { $out[$market['id']]=false;continue; }
+            if ($this->recoveryPhase($row) || ($row['phase']??null)!=='awaiting_evaluation' || ($row['exchange_ids']??[])===[]) { continue; }
+            $checks[$market['id']]=[$market,$row];
+            foreach($row['exchange_ids'] as $id) { $requests[]=['account'=>$market['account_id'],'market'=>$market['id'],'id'=>$id]; }
+        }
+        if (!$checks) { return $out; }
         try {
-            return $this->readM3(function(PDO $db) use ($market, $row): bool {
-                $account = $db->prepare('SELECT revision,reconciled_revision,reconciled_at FROM exchange_accounts WHERE id=?');
-                $account->execute([$market['account_id']]); $state = $account->fetch();
-                if (!$state || $state['reconciled_revision'] === null || $state['revision'] !== $state['reconciled_revision']
-                    || !is_string($state['reconciled_at']) || $this->timestamp($state['reconciled_at']) < (int)$row['updated_at_ms']) { return true; }
-                $query = $db->prepare('SELECT status FROM orders WHERE account_id=? AND market_id=? AND exchange_order_id=?');
-                foreach ($row['exchange_ids'] as $id) {
-                    $query->execute([$market['account_id'], $market['id'], $id]);
-                    if (!in_array($query->fetchColumn(), ['filled', 'cancelled', 'expired', 'rejected'], true)) { return true; }
-                }
-                return false;
+            $proof=$this->readM3(function(PDO $db)use($checks,$requests):array {
+                $own=!$db->inTransaction();if ($own) { $db->beginTransaction(); }
+                try {
+                    $q=$db->prepare('SELECT id,revision,reconciled_revision,reconciled_at FROM exchange_accounts WHERE id IN (SELECT value FROM json_each(?))');
+                    $q->execute([json_encode(array_values(array_unique(array_map(fn($x)=>$x[0]['account_id'],$checks))),JSON_THROW_ON_ERROR)]);
+                    $accounts=[];foreach($q->fetchAll() as $a) { $accounts[$a['id']]=$a; }$q->closeCursor();
+                    $proof=[];
+                    foreach($checks as $id=>[$market,$row]) {
+                        $a=$accounts[$market['account_id']]??null;
+                        $proof[$id]=$a!==null && $a['reconciled_revision']!==null && $a['revision']===$a['reconciled_revision']
+                            && is_string($a['reconciled_at']) && $this->timestamp($a['reconciled_at'])>=(int)$row['updated_at_ms'];
+                    }
+                    $q=$db->prepare("SELECT json_extract(r.value,'$.market') AS requested_market,o.status FROM json_each(?) r
+                        LEFT JOIN orders o ON o.account_id=json_extract(r.value,'$.account') AND o.exchange_order_id=json_extract(r.value,'$.id') AND o.market_id=json_extract(r.value,'$.market')");
+                    $q->execute([json_encode($requests,JSON_THROW_ON_ERROR)]);
+                    while($r=$q->fetch()) { if (!in_array($r['status'],['filled','cancelled','expired','rejected'],true)) { $proof[$r['requested_market']]=false; } }$q->closeCursor();
+                    return $proof;
+                } finally { if ($own) { $db->commit(); } }
             });
-        } catch (Throwable) { return true; }
+            foreach($proof as $id=>$ready) { $out[$id]=!$ready; }
+        } catch(Throwable) { /* Missing or inconsistent evidence keeps STOPPING. */ }
+        return $out;
     }
     public function commercialOutstanding(): array
     {

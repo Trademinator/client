@@ -148,13 +148,13 @@ final class ChartStore
         return array_reverse($starts);
     }
 
-    private static function publicRead(string $exchange,string $symbol,string $period,int $start,int $count):array
+    private static function publicRead(string $directory,string $exchange,string $symbol,string $period,int $start,int $count):array
     {
         if (!preg_match('/^[a-z][a-z0-9]{1,40}$/D',$exchange)) { return []; }
         $class=$exchange==='ndax'?\Trademinator\Client\M4\NdaxRest::class:'\\ccxt\\'.$exchange;
         $client=new $class(['enableRateLimit'=>true,'timeout'=>7000,'number'=>'strval',
             'options'=>['defaultType'=>'spot','maxRetriesOnFailure'=>0]]);
-        $client->load_markets();
+        MarketMetadata::load($client,$directory,$exchange,$symbol);
         $market=$client->market($symbol);
         if (empty($client->has['fetchOHLCV']) || empty($market['spot']) || $market['symbol']!==$symbol
             || (!empty($client->timeframes) && !isset($client->timeframes[$period]))) { return []; }
@@ -206,7 +206,7 @@ final class ChartStore
             $first=array_key_first($missing);
             $size=$slots[array_key_last($missing)]-$slots[$first]+1;
             try {
-                $fetch??=self::publicRead(...);
+                $fetch??=static fn(...$args)=>self::publicRead($config->dataDir,...$args);
                 $rows=self::rows($fetch($exchange,$symbol,$period,$first,$size),$first,$before);
                 $network=array_intersect_key($rows,$slots);
             } catch (Throwable) {}

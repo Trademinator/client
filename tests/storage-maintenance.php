@@ -11,7 +11,7 @@ try {
     $account=$ledger->createAccount('fixture','Storage',null,['USD'=>'100']);$market=$ledger->registerMarket($account,'BTC/USD','BTC','USD');
     $ledger->reconcileAccount($account,['USD'=>'100']);$ledger->createCheckpoint($market);
     $before=$ledger->accountSnapshot($account);unset($ledger,$db,$pdo);
-    $pdo=new PDO('sqlite:'.$root.'/client.sqlite');$pdo->exec('DROP TABLE checkpoint_nodes; DROP INDEX IF EXISTS checkpoint_archive_legacy; DROP INDEX IF EXISTS orders_checkpoint_quote; DROP INDEX IF EXISTS orders_checkpoint_debits; DROP INDEX IF EXISTS operations_checkpoint_quote; DROP INDEX IF EXISTS operations_checkpoint_debits; DROP INDEX IF EXISTS operations_checkpoint_lots; DELETE FROM schema_migrations WHERE version=11');$pdo=null;
+    $pdo=new PDO('sqlite:'.$root.'/client.sqlite');$pdo->exec('DROP TABLE IF EXISTS order_observations; DROP INDEX IF EXISTS allocations_market; DROP INDEX IF EXISTS orders_account_side_time; DROP INDEX IF EXISTS orders_market_side_time; DROP INDEX IF EXISTS orders_market_filled_time; DROP INDEX IF EXISTS operations_account_kind; DROP INDEX IF EXISTS orders_open_market; DROP TABLE checkpoint_nodes; DROP INDEX IF EXISTS checkpoint_archive_legacy; DROP INDEX IF EXISTS orders_checkpoint_quote; DROP INDEX IF EXISTS orders_checkpoint_debits; DROP INDEX IF EXISTS operations_checkpoint_quote; DROP INDEX IF EXISTS operations_checkpoint_debits; DROP INDEX IF EXISTS operations_checkpoint_lots; DELETE FROM schema_migrations WHERE version>=11');$pdo=null;
     $fault=new PDO('sqlite:'.$root.'/client.sqlite');
     $fault->exec("CREATE TRIGGER fail_eleven BEFORE INSERT ON schema_migrations WHEN NEW.version=11 BEGIN SELECT RAISE(ABORT,'injected'); END");$fault=null;
     rejects(fn()=>new Database($root.'/client.sqlite'),'schema 11 migration failure rolls back');
@@ -19,7 +19,7 @@ try {
     check(Database::schemaVersion($fault)===10,'failed schema 11 migration leaves schema 10 intact');
     $fault->exec('DROP TRIGGER fail_eleven');$fault=null;
     $db=new Database($root.'/client.sqlite');$pdo=$db->pdo();$ledger=new Ledger($db);
-    check(Database::schemaVersion($pdo)===11 && $ledger->accountSnapshot($account)===$before,'schema 10 migration preserves the exact logical snapshot');
+    check(Database::schemaVersion($pdo)===Database::SCHEMA_VERSION && $ledger->accountSnapshot($account)===$before,'schema 10 migration preserves the exact logical snapshot');
     $ids=[];$roots=[];$expected=[];$raw=0;$half=0;
     for ($i=0;$i<160;$i++) {
         for($j=0;$j<20;$j++) { $ids[]=hash('sha256','id-'.$i.'-'.$j); }

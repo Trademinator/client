@@ -35,6 +35,10 @@ final class Daemon
     private bool $recovered = false;
     private ?string $lastError = null;
     private array $componentStatus = [];
+    private ?LogWriter $logWriter=null;
+    private float $componentAt=0;
+    private float $statusAt=0;
+    private ?string $statusDigest=null;
 
     public function __construct(private Config $config, ?callable $onTick = null, ?callable $statusProvider = null, ?callable $onReload = null, ?callable $eventSink = null, private readonly ?\Closure $marketRefresh = null)
     {
@@ -137,6 +141,7 @@ final class Daemon
             } catch (Throwable $error) { $exitCode = 1; $this->state = 'failed'; $this->lastError ??= EventRecord::safeText($error->getMessage()); }
             try { $this->log('info', 'daemon_stopped', ['exit_code' => $exitCode], 'Client process stopped.'); $this->writeStatus(); }
             catch (Throwable $error) { $exitCode = 1; $this->state = 'failed'; $this->lastError ??= EventRecord::safeText($error->getMessage()); }
+            $this->logWriter?->close();
             VisualJobs::close();
             $this->competition?->close();
             try { $this->foundation?->close(); } catch (Throwable) {}
@@ -151,10 +156,13 @@ final class Daemon
     private function tick(): void
     {
         Diagnostics::sample();
+        if(($warning=Diagnostics::takeMemoryWarning())!==null){$this->log('warning','memory_pressure',$warning,'Process memory is high or rising; diagnostics contain the trend.');}
         $started = \Trademinator\Client\M4\Timing::start();
         try {
             if ($this->onTick !== null) { ($this->onTick)($this, $this->config); }
-            if ($this->statusProvider !== null) { $this->componentStatus = ($this->statusProvider)(); }
+            if ($this->statusProvider !== null && hrtime(true)/1e9>=$this->componentAt) {
+                $this->componentStatus = ($this->statusProvider)();$this->componentAt=hrtime(true)/1e9+1;
+            }
             $this->ticks++;
             try {
                 Resources::tick($this->config->dataDir,$this->log(...));
@@ -230,8 +238,9 @@ final class Daemon
         }
     }
 
-    public function status(): array
+    public function status(bool $fresh=true): array
     {
+        if ($fresh && $this->statusProvider!==null) { $this->componentStatus=($this->statusProvider)(); }
         $writes = ($this->componentStatus['live_order_execution'] ?? false) === true;
         return ['milestone' => 'M6', 'web_ui' => $this->foundation?->overview(), 'mode' => $writes ? 'live_execution' : ($this->config->paperTrading['enabled'] ? 'paper_trading' : ($this->config->serverUrl === '' ? 'local_core' : 'server_intelligence')),
             'trading_enabled' => $writes, 'state' => $this->state,
@@ -245,13 +254,25 @@ final class Daemon
 
     private function writeStatus(): void
     {
-        $snapshot = Visibility::publicView($this->status());
+        $snapshot = Visibility::publicView($this->status(false));
         // Server catalog, timers, warnings and intelligence are process-local.
         // Live IPC status can show them; restart never reloads them from disk.
         unset($snapshot['ledger']['server'], $snapshot['ledger']['exchange']);
+        $semantic=self::stableStatus($snapshot);$digest=hash('sha256',json_encode($semantic,JSON_THROW_ON_ERROR));
+        $now=hrtime(true)/1e9;
+        if ($digest===$this->statusDigest && $now<$this->statusAt) { return; }
         $started = \Trademinator\Client\M4\Timing::start();
-        try { Paths::atomicStatusJson($this->paths->statusFile, $snapshot); }
+        try { Paths::atomicStatusJson($this->paths->statusFile, $snapshot,false);$this->statusDigest=$digest;$this->statusAt=$now+30; }
         finally { \Trademinator\Client\M4\Timing::record('daemon.status_publish_ms', \Trademinator\Client\M4\Timing::elapsed($started)); }
+    }
+
+    private static function stableStatus(array $data):array
+    {
+        foreach($data as $key=>$value) {
+            if (in_array($key,['updated_at','updated_at_ms','uptime_seconds','ticks','memory_bytes','heartbeat','elapsed_ms'],true)) { unset($data[$key]); }
+            elseif(is_array($value)) { $data[$key]=self::stableStatus($value); }
+        }
+        return $data;
     }
 
     public function log(string $level, string $event, array $context = [], string $message = ''): void
@@ -266,15 +287,10 @@ final class Daemon
         if ($levels[$level] < $levels[$this->config->logLevel]) { return; }
         $line = json_encode($record, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR)."\n";
         $path = $this->paths->logDir.'/client.jsonl';
-        if (is_link($path)) { throw new RuntimeException('Unsafe log path.'); }
-        clearstatcache(true, $path);
-        if ($this->archive !== null) {
-            $limit = min($this->config->logMaxBytes, $this->config->logging['max_bytes']);
-            if (is_file($path) && (filesize($path) + strlen($line) > $limit
-                || gmdate('Y-m-d', filemtime($path)) !== gmdate('Y-m-d'))) {
-                $this->archive->rotate($path);
-            }
-        } elseif (is_file($path) && filesize($path) + strlen($line) > $this->config->logMaxBytes) {
+        $this->logWriter??=new LogWriter($path);
+        $limit=$this->archive!==null?min($this->config->logMaxBytes,$this->config->logging['max_bytes']):$this->config->logMaxBytes;
+        $this->logWriter->append($line,$limit,$this->archive!==null,function()use($path):void {
+            if ($this->archive!==null) { $this->archive->rotate($path);return; }
             foreach (glob($path.'.*') ?: [] as $older) {
                 $suffix = substr($older, strlen($path) + 1);
                 if (preg_match('/^[0-9]+$/D', $suffix) && (int) $suffix > $this->config->logKeep) {
@@ -289,8 +305,6 @@ final class Daemon
                 $source = $i === 1 ? $path : $path.'.'.($i - 1);
                 if (is_file($source) && !rename($source, $target)) { throw new RuntimeException('Cannot rotate log.'); }
             }
-        }
-        if (file_put_contents($path, $line, FILE_APPEND | LOCK_EX) !== strlen($line)) { throw new RuntimeException('Cannot append daemon log.'); }
-        @chmod($path, 0600);
+        });
     }
 }

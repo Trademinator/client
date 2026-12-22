@@ -56,8 +56,8 @@ $remove = static function (string $path) use (&$remove): void {
 };
 try {
     $check($run('memory', $directory)[1] === '512M', '128M defaults to 512M');
-    $check($run('memory', $directory, '1G')[1] === '1G', 'larger configured limit preserved');
-    $check($run('memory', $directory, '-1')[1] === '-1', 'explicit unlimited limit preserved');
+    $check($run('memory', $directory, '1G')[1] === '512M', 'role default bounds an inherited large limit');
+    $check($run('memory', $directory, '-1')[1] === '512M', 'role default bounds an inherited unlimited limit');
     $check($run('memory', $directory, '128M', '64M')[1] === '64M', 'explicit environment override supported');
     $check($run('memory', $directory, '128M', 'invalid')[0] !== 0, 'invalid override rejected');
     $check($run('memory', $directory, (string)ini_get('memory_limit'))[1] === ini_get('memory_limit'), 'worker inherits parent budget');

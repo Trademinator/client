@@ -112,9 +112,9 @@ final class Paths
      * The rename remains atomic, but data/directory fsync is intentionally
      * omitted. Never use for configuration, ledgers, manifests, or control.
      */
-    public static function atomicStatusJson(string $path, array $value): void
+    public static function atomicStatusJson(string $path, array $value, bool $pretty=true): void
     {
-        self::atomicWriteInternal($path, json_encode($value, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR).PHP_EOL, false);
+        self::atomicWriteInternal($path, json_encode($value, ($pretty?JSON_PRETTY_PRINT:0) | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR).PHP_EOL, false);
     }
 
     public static function atomicWrite(string $path, string $contents): void

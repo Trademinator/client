@@ -86,7 +86,7 @@ final class Application
                 if (!preg_match('/^[0-9]+$/D', $seconds) || strlen($seconds)>7 || (int)$seconds>604800) {
                     throw new RuntimeException('seconds must be an integer from 0 to 604800.');
                 }
-                $db = null; $backup = null; $backupVerifier = null; $scheduledMaintenance = null; $hard = null; $runtime = null; $exchange = null; $paper = null; $live = null; $nextMaintenance = 0.0; $hardCandidates = [];
+                $db = null; $backup = null; $backupVerifier = null; $backupCreator=null; $valuationPump=null; $scheduledMaintenance = null; $hard = null; $runtime = null; $exchange = null; $paper = null; $live = null; $nextMaintenance = 0.0; $hardCandidates = [];
                 $wallet = static function (string $venue, string $account) use (&$paper, &$live): void {
                     $paper?->requestCheck('wallet', $venue);
                     $live?->requestCheck('wallet', $venue, $account);
@@ -103,11 +103,13 @@ final class Application
                 $valuationAt=0;
                 $valuationSequence=null;
                 $valuationDirty=false;
-                $tick = function (Daemon $daemon, Config $config) use (&$db, &$backup, &$backupVerifier, &$scheduledMaintenance, &$hard, &$runtime, &$exchange, &$paper, &$live, &$nextMaintenance, &$hardCandidates, &$commercial, $wallet, &$valuationAt, &$valuationSequence, &$valuationDirty): void {
+                $tick = function (Daemon $daemon, Config $config) use (&$db, &$backup, &$backupCreator, &$valuationPump, &$backupVerifier, &$scheduledMaintenance, &$hard, &$runtime, &$exchange, &$paper, &$live, &$nextMaintenance, &$hardCandidates, &$commercial, $wallet, &$valuationAt, &$valuationSequence, &$valuationDirty): void {
                     $tickStarted=hrtime(true);
                     if ($db === null) {
                         $db = new Database($config->dataDir.'/client.sqlite');
                         $backup = new Backup($db, $config->dataDir);
+                        $backupCreator=new BackupCreator($config->dataDir,fn($level,$event,$context,$message)=>$daemon->log($level,$event,$context,$message));
+                        $valuationPump=new \Trademinator\Client\M6\ValuationPump($config->dataDir);
                         $backupVerifier = new BackupVerifier($config->dataDir,
                             fn(string $level, string $event, array $context, string $message) => $daemon->log($level, $event, $context, $message));
                         $scheduledMaintenance = new ScheduledMaintenance($config->dataDir,
@@ -178,15 +180,14 @@ final class Application
                             $valuationAt=time()+60;
                             $valuationSequence=$sequence;
                             $ops=Operations::snapshot($db->pdo(),$config->dataDir,$daemon->status()['ledger'],$paper->operations(),$live);
-                            if ($ops['accounts']) { VisualJobs::request($config,'valuations.record',$ops,false); }
+                            if ($ops['accounts']) { $valuationPump->enqueue($ops); }
                         }
-                    } catch (Throwable) { /* A missing valuation cannot interrupt execution. */ }
+                    } catch (Throwable $error) { $daemon->log('warning','valuation_capture_failed',['error'=>$error->getMessage()],'Valuation capture failed; reporting evidence may be incomplete.'); }
+                    try { $valuationPump->poll(); } catch (Throwable) { /* Accepted captures remain durable for retry. */ }
+                    $backupCreator->poll();
                     $scheduledMaintenance->poll($db,(hrtime(true)-$tickStarted)/1000000);
                     $now = hrtime(true) / 1e9;
                     if ($now < $nextMaintenance) { $backupVerifier->poll(); return; }
-                    foreach ($backup->tick() as $reason => $snapshot) {
-                        $daemon->log('info', 'backup_created', ['reason'=>$reason, 'backup_id'=>$snapshot['id'] ?? null], 'Local database backup created.');
-                    }
                     foreach ($db->pdo()->query('SELECT id FROM exchange_accounts')->fetchAll(\PDO::FETCH_COLUMN) as $id) {
                         if (in_array($id, $exchange->configuredAccountIds(), true)) { continue; }
                         $candidate = $hard->proposeT1($id);
@@ -228,7 +229,7 @@ final class Application
                 $daemon = new Daemon($config, $tick, $status, $reload, [$console, 'write'], $refresh);
                 $daemon->setOwnerCheck(static function()use(&$commercial):bool { return $commercial?->owner()??false; });
                 $daemon->setStopHandler(function () use (&$live): void { $live?->stop(); });
-                $daemon->setShutdownHandler(function () use (&$paper, &$exchange, &$live, &$commercial, &$backupVerifier, &$scheduledMaintenance): void { $scheduledMaintenance?->close(); $backupVerifier?->close(); $live?->close(); $paper?->close(); $commercial?->close($live?->commercialOutstanding() ?? []); $exchange?->close(); });
+                $daemon->setShutdownHandler(function () use (&$paper, &$exchange, &$live, &$commercial, &$backupVerifier, &$scheduledMaintenance, &$backupCreator, &$valuationPump): void { $backupCreator?->close(); $valuationPump?->close(); $scheduledMaintenance?->close(); $backupVerifier?->close(); $live?->close(); $paper?->close(); $commercial?->close($live?->commercialOutstanding() ?? []); $exchange?->close(); });
                 $daemon->setHandler(function (string $command, array $arguments) use (&$runtime, &$db, &$exchange, &$commercial, &$paper, &$live, $daemon, $config): array {
                     if ($db === null || $runtime === null) { throw new RuntimeException('Local storage is not ready.'); }
                     if (in_array($command,['reviews.account','reviews.action'],true)) {

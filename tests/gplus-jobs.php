@@ -62,7 +62,8 @@ try {
 } finally {
     VisualJobs::close();
     unset($v,$db);
-    foreach (glob($dir.'/*')?:[] as $file) { unlink($file); }
+    $it=new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir,FilesystemIterator::SKIP_DOTS),RecursiveIteratorIterator::CHILD_FIRST);
+    foreach($it as $file){$file->isDir()?rmdir($file->getPathname()):unlink($file->getPathname());}
     rmdir($dir);
 }
 echo json_encode(['suite'=>'gplus-jobs','checks'=>$checks,'status'=>'passed']).PHP_EOL;

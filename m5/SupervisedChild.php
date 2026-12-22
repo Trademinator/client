@@ -43,7 +43,7 @@ final class SupervisedChild
             Paths::atomicJson($this->directory.'/job.json', $this->job);
             $this->jobHash = hash_file('sha256', $this->directory.'/job.json');
             $this->renew();
-            $command = $workerCommand ?? [PHP_BINARY, '-d', 'memory_limit='.ini_get('memory_limit'), dirname(__DIR__).'/tools/m5-worker.php'];
+            $command = $workerCommand ?? [PHP_BINARY, '-d', 'memory_limit='.\Trademinator\Client\M1\WorkerBudget::limit('execution'), dirname(__DIR__).'/tools/m5-worker.php'];
             $command[] = $this->directory.'/job.json';
             $null = PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null';
             $this->process = proc_open($command, [0 => ['file', $null, 'r'], 1 => ['file', $null, 'w'], 2 => ['file', $null, 'w']], $pipes, null, null, ['bypass_shell' => true]);

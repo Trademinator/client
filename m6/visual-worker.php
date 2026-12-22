@@ -16,6 +16,7 @@ try {
     $config=new Config($packet['settings']);
     $dir=$config->dataDir;
     $command=$packet['command'];
+    ini_set('memory_limit',\Trademinator\Client\M1\WorkerBudget::limit($command==='chart.read'?'chart':($command==='valuations.record'?'valuation':'visual')));
     $args=$packet['args'];
     $owner=$packet['owner']===true;
     if ($command==='valuations.record') {

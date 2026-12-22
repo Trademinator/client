@@ -13,7 +13,7 @@ function runM1LedgerTests(): array
     $db = new Database(':memory:');
     $ledger = new Ledger($db);
     $assert($db->pdo()->query("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")->fetchAll(PDO::FETCH_COLUMN)
-        === ['buys_vs_sells','checkpoint_archive','checkpoint_nodes','checkpoints','exchange_accounts','markets','movement_review_archive','movement_reviews','operations','order_history_cursor','order_history_fills','order_history_index','orders','schema_migrations','signal_decisions','transfer_label_archive','transfer_labels'],
+        === ['buys_vs_sells','checkpoint_archive','checkpoint_nodes','checkpoints','exchange_accounts','markets','movement_review_archive','movement_reviews','operations','order_history_cursor','order_history_fills','order_history_index','order_observations','orders','schema_migrations','signal_decisions','transfer_label_archive','transfer_labels'],
         'Expected financial and review tables exist.');
     $account = $ledger->createAccount('fixture', 'main', null, ['USD'=>'1000','ATOM'=>'0']);
     $market = $ledger->registerMarket($account, 'ATOM/USD', 'ATOM', 'USD', null, ['min_quantity'=>'0.01','min_notional'=>'1','reference_price'=>'10']);
@@ -26,12 +26,12 @@ function runM1LedgerTests(): array
     $buy = $ledger->recordOrder($buyData);
     $revision = $db->revision($account);
     $assert($ledger->recordOrder($buyData) === $buy && $db->revision($account) === $revision, 'Order replay idempotent.');
-    $history = json_decode($db->pdo()->query("SELECT observations_json FROM orders WHERE exchange_order_id='buy1'")->fetchColumn(), true, 512, JSON_THROW_ON_ERROR);
+    $history = \Trademinator\Client\M1\OrderObservations::all($db->pdo(),$db->pdo()->query("SELECT * FROM orders WHERE exchange_order_id='buy1'")->fetch(PDO::FETCH_ASSOC));
     $assert(count($history)===1 && $history[0]['filled_quantity']==='4','Duplicate replay does not append an observation.');
     $reject(fn () => $ledger->createCheckpoint($market), 'Open order blocks checkpoint.');
     $buyData['filled_quantity']='10'; $buyData['remaining_quantity']='0'; $buyData['status']='filled';
     $ledger->recordOrder($buyData);
-    $history = json_decode($db->pdo()->query("SELECT observations_json FROM orders WHERE exchange_order_id='buy1'")->fetchColumn(), true, 512, JSON_THROW_ON_ERROR);
+    $history = \Trademinator\Client\M1\OrderObservations::all($db->pdo(),$db->pdo()->query("SELECT * FROM orders WHERE exchange_order_id='buy1'")->fetch(PDO::FETCH_ASSOC));
     $assert(count($history)===2 && $history[0]['filled_quantity']==='4' && $history[1]['filled_quantity']==='10','Partial and final cumulative observations both persist.');
     $ledger->reconcileAccount($account,['USD'=>'900','ATOM'=>'10']);
     $ledger->createCheckpoint($market);
@@ -69,7 +69,7 @@ function runM1LedgerTests(): array
     $ledger->restoreAccountSnapshot($before);
     $assert($ledger->expectedBalances($account)===['ATOM'=>'2','USD'=>'1010'],'Restore reconstructs prior wallet.');
     $assert($db->integrityCheck()['ok'],'Restored foreign keys and SQLite integrity.');
-    $restoredHistory=json_decode($db->pdo()->query("SELECT observations_json FROM orders WHERE exchange_order_id='buy1'")->fetchColumn(),true,512,JSON_THROW_ON_ERROR);
+    $restoredHistory=\Trademinator\Client\M1\OrderObservations::all($db->pdo(),$db->pdo()->query("SELECT * FROM orders WHERE exchange_order_id='buy1'")->fetch(PDO::FETCH_ASSOC));
     $assert($restoredHistory===$history,'Archive-source snapshot restore preserves cumulative order observation history.');
     $other=$ledger->createAccount('fixture','other',null,['USD'=>'100']);
     $otherMarket=$ledger->registerMarket($other,'ATOM/USD','ATOM','USD');
