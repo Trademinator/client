@@ -26,7 +26,7 @@ final class Lots
         $n = '0';
         foreach (self::fees($row) as $fee) {
             if ($fee['currency'] === $currency) {
-                $n = Numbers::add($n, $fee['cost']);
+                $n = Fees::add($n, $fee['cost']);
             }
         } return $n;
     }
@@ -51,6 +51,7 @@ final class Lots
                     + (isset($m['evidence']['exchange_event']) ? ['exchange_event'=>$m['evidence']['exchange_event']] : [])
                     + (isset($m['evidence']['income']) ? ['income'=>$m['evidence']['income']] : [])]];
         }
+        if((in_array('exchange_conversion',[$m['basis']['source']??null,$m['basis']['reviewed_source']??null],true) || !empty($m['basis']['confirmed'])) && isset($m['basis']['cost_amount']) && empty($m['basis']['requires_confirmation'])){$parts[0]['cost_amount']=$m['basis']['cost_amount'];}
         if (isset($m['evidence']['ndax_dust'])) {
             $parts[0]['origin']['kind']='ndax_dust';
             $parts[0]['origin']['conversion_id']=$m['evidence']['ndax_dust']['id'];
@@ -63,15 +64,14 @@ final class Lots
                 $otherFee = '0';
                 foreach ($part['fees'] as $fee) {
                     if ($fee['currency'] === $market['base_currency']) {
-                        $baseFee = Numbers::add($baseFee, $fee['cost']);
+                        $baseFee = Fees::add($baseFee, $fee['cost']);
                     }
                     if ($fee['currency'] === $market['quote_currency']) {
-                        $quoteFee = Numbers::add($quoteFee, $fee['cost']);
+                        $quoteFee = Fees::add($quoteFee, $fee['cost']);
                     }
                     if (!in_array($fee['currency'],[$market['base_currency'],$market['quote_currency']],true) && bccomp($fee['cost'],'0',24)>0) { $otherFee=null; }
                 }
-                $normalized=Profit::calculator()->acquisition(['gross_base'=>$part['amount'],'gross_quote_cost'=>$part['cost'],
-                    'base_fee'=>$baseFee,'quote_fee'=>$quoteFee,'other_fee_quote_cost'=>$otherFee]);
+                $normalized=Profit::calculator()->acquisition(Fees::acquisition($part['amount'],$part['cost'],$baseFee,$quoteFee,$otherFee));
                 $quantity = $normalized['acquisition_quantity'];
                 // Display the evidenced fill price; unknown third-asset fees still
                 // leave the authoritative acquisition basis null in the receipt.
@@ -108,6 +108,23 @@ final class Lots
         return $lots;
     }
 
+    public static function rebateAcquisitions(array $order,array $market):array
+    {
+        $m=Numbers::decode($order['metadata_json'])['m3']??[];$out=[];
+        if(($m['rebate_inventory'][$market['base_currency']]??null)!==$market['id']){return [];}
+        foreach($m['fills']??[] as $fill){
+            $credit=Fees::credit(Fees::cost($fill['fees'],$market['base_currency']));if($credit==='0'){continue;}
+            $basis=$m['rebate_basis'][$fill['id']][$market['base_currency']]??null;
+            $key='order:'.$order['id'].':rebate:'.$fill['id'].':'.$market['base_currency'];
+            $cost=$basis===null?null:Numbers::decimal(bcmul($credit,$basis['price'],24));
+            $out[]=['id'=>$key,'source_key'=>$key,'source_type'=>'order','source_id'=>$order['id'],
+                'quantity'=>$credit,'cost_amount'=>$cost,'acquisition_quantity'=>$credit,'acquisition_cost'=>$cost,
+                'unit_cost'=>$basis['price']??null,'acquired_at'=>Numbers::iso($fill['timestamp']),
+                'origin'=>['kind'=>'maker_rebate','order_id'=>$order['id'],'trade_id'=>$fill['id'],'basis'=>$basis,'review_reason'=>$basis===null?'rebate_basis_required':null]];
+        }
+        return $out;
+    }
+
     /** The acquired quote leg of a real SELL; never a fabricated BUY or deposit. */
     public static function quoteAcquisitions(array $order, array $sourceMarket, array $inventoryMarket): array
     {
@@ -120,14 +137,13 @@ final class Lots
             $spent = $fill['amount'];
             $baseFee='0';$quoteFee='0';$otherFee='0';
             foreach ($fill['fees'] as $fee) {
-                if ($fee['currency'] === $sourceMarket['quote_currency']) { $baseFee=Numbers::add($baseFee,$fee['cost']); }
-                if ($fee['currency'] === $sourceMarket['base_currency']) { $spent = Numbers::add($spent, $fee['cost']);$quoteFee=Numbers::add($quoteFee,$fee['cost']); }
+                if ($fee['currency'] === $sourceMarket['quote_currency']) { $baseFee=Fees::add($baseFee,$fee['cost']); }
+                if ($fee['currency'] === $sourceMarket['base_currency']) { $spent = Numbers::add($spent, $fee['cost']);$quoteFee=Fees::add($quoteFee,$fee['cost']); }
                 if (!in_array($fee['currency'],[$sourceMarket['base_currency'],$sourceMarket['quote_currency']],true) && bccomp($fee['cost'],'0',24)>0) { $otherFee=null; }
             }
             // The fill directly prices the quote in the sold base only. Never
             // reuse that price as a cost in an unrelated valuation currency.
-            $normalized=Profit::calculator()->acquisition(['gross_base'=>$fill['cost'],'gross_quote_cost'=>$fill['amount'],
-                'base_fee'=>$baseFee,'quote_fee'=>$quoteFee,'other_fee_quote_cost'=>$otherFee]);
+            $normalized=Profit::calculator()->acquisition(Fees::acquisition($fill['cost'],$fill['amount'],$baseFee,$quoteFee,$otherFee));
             if (!$normalized['creates_lot']) { continue; }
             $quantity = $normalized['acquisition_quantity'];
             $cost = $inventoryMarket['quote_currency'] === $sourceMarket['base_currency'] ? $normalized['acquisition_cost'] : null;

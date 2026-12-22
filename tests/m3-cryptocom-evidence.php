@@ -61,6 +61,13 @@ $report = CryptocomLedgerEvidence::audit($entries, $trades, []);
 $check($report['cryptocom_trade_ledger_verified'] && $report['cryptocom_ledger_entry_count'] === 3
     && $report['cryptocom_trade_fee_entry_count'] === 1, 'distinct native journal IDs verify BUY gross legs and actual base fee');
 
+$rebates=[$trade('T1','O1','BUY','2','20',[['currency'=>'ETH','cost'=>'-0.01']])];
+$creditEntries=$entries;$creditEntries[2]['direction']='in';
+CryptocomLedgerEvidence::verifyOrders($orders,$rebates);
+$check(CryptocomLedgerEvidence::audit($creditEntries,$rebates,[])['cryptocom_trade_ledger_verified'],
+    'maker rebate requires matching incoming fee evidence and cumulative fee magnitude');
+$reject(static fn()=>CryptocomLedgerEvidence::audit($entries,$rebates,[]), 'outgoing fee evidence cannot substantiate a rebate');
+
 $sell = [$trade('T2', 'O2', 'SELL', '1', '12', [['currency' => 'USD', 'cost' => '0.02']])];
 CryptocomLedgerEvidence::verifyOrders(['O2' => $order('O2', 'SELL', '1', '1', '12', 'USD', '0.02')], $sell);
 $sellEntries = [

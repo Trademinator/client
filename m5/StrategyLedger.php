@@ -71,7 +71,7 @@ final class StrategyLedger
         // A compacted financial baseline is not evidence that the prior
         // same-side campaign was empty. This reader has no archive capability;
         // full, verified ancestry must be supplied by a future explicit path.
-        if (($target['hard_t0_json']!==null && self::decode($target['hard_t0_json'])!==[])
+        if (($target['hard_t0_json']!==null && array_diff_key(self::decode($target['hard_t0_json']),array_flip(['financial_semantics','financial_corrections']))!==[])
             || (int)$target['baseline_completed_trades']!==0) {
             throw new RuntimeException('Strategy campaign history requires verified hard-point ancestry.');
         }

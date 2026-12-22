@@ -114,7 +114,7 @@ try {
     $bare = $dir.'/without-vendor';
     mkdir($bare.'/bin', 0700, true);
     mkdir($bare.'/m1', 0700, true);
-    foreach (['bin/client.php', 'm1/bootstrap.php', 'm1/Application.php'] as $file) { copy($root.'/'.$file, $bare.'/'.$file); }
+    foreach (['bin/client.php', 'm1/bootstrap.php', 'm1/Application.php', 'm1/Diagnostics.php', 'm1/WorkerBudget.php'] as $file) { copy($root.'/'.$file, $bare.'/'.$file); }
     $result = cli(['doctor'], $bare);
     $doctor = jsonDocument($result['out']);
     check($result['code'] === 1 && $result['err'] === '' && $doctor['status'] === 'missing_requirements', 'Doctor fails readiness when the dependency installation is missing.');

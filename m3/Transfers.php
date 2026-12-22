@@ -118,11 +118,11 @@ final class Transfers
     public function upgradeLinked(): void
     {
         $this->db->transaction(function():void {
-            $cache=$this->cache();$context=[$this->dataDir,Profit::identity()];$token=$cache->token($context);
+            $cache=$this->cache();$context=[$this->dataDir,Profit::identity(),FinancialSemantics::VERSION];$token=$cache->token($context);
             if ($cache->get('upgraded',$token)!==null) { return; }
             foreach ($this->operations() as $operation) {
                 $m=Numbers::decode($operation['metadata_json'])['m3']??[];
-                if (isset($m['transfer']) && ($m['transfer']['profit']??null)!=Profit::identity()) { $this->refreshLinked();break; }
+                if (isset($m['transfer']) && (($m['transfer']['profit']??null)!=Profit::identity() || ($m['transfer']['semantics']??null)!==FinancialSemantics::VERSION)) { $this->refreshLinked();break; }
             }
             $cache->put('upgraded',$cache->token($context),[]);
         });
@@ -175,7 +175,7 @@ final class Transfers
             }
             if (isset($dm['m3']['evidence']['income'])) { throw new RuntimeException('Income acquisitions cannot be linked as external transfers.'); }
             $alreadyLinked = ($wm['m3']['transfer']['counterpart'] ?? null) === $deposit && ($dm['m3']['transfer']['counterpart'] ?? null) === $withdrawal;
-            if ($alreadyLinked && !$refresh && ($dm['m3']['transfer']['profit']??null)==Profit::identity()) {
+            if ($alreadyLinked && !$refresh && ($dm['m3']['transfer']['profit']??null)==Profit::identity() && ($dm['m3']['transfer']['semantics']??null)===FinancialSemantics::VERSION) {
                 return ['linked' => true,'idempotent' => true];
             }
             if ($alreadyLinked) {
@@ -218,7 +218,7 @@ final class Transfers
             if ($withdrawalReceipt===null) { throw new RuntimeException('Transfer requires a rebuilt exact consumption receipt.'); }
             $exact=array_column($withdrawalReceipt['inputs']['lots'],null,'lot_id');
             $left = Numbers::sub($d['amount'], Lots::fee($d, $d['currency']));
-            $lots = [];
+            $lots = [];$moved=[];$movedCosts=[];
             foreach (Numbers::decode($w['lot_consumptions_json']) as $key => $quantity) {
                 $lot = $sources[$key] ?? throw new RuntimeException('Transfer source lot is missing.');
                 $take = Numbers::min($quantity, $left);
@@ -228,7 +228,7 @@ final class Transfers
                 $rate = null;
                 if ($lot['acquisition_cost'] !== null && $lot['quote_currency'] !== $targetMarket['quote_currency']) {
                     $rate = $dm['m3']['fx_rates'][$lot['quote_currency']] ?? null;
-                    if ($rate === null || ($rate['quote'] ?? null) !== $targetMarket['quote_currency']) {
+                    if ($rate === null || !empty($rate['requires_confirmation']) || ($rate['quote'] ?? null) !== $targetMarket['quote_currency']) {
                         throw new RuntimeException('Transfer quote currencies differ; an audited historical conversion is required.');
                     }
                     $rate['price'] = Ledger::decimal($rate['price'], true);
@@ -237,6 +237,7 @@ final class Transfers
                 $split=Profit::calculator()->split(['lot'=>$exact[$key]??throw new RuntimeException('Missing transfer source basis.'),
                     'quantity'=>$take,'destination_lot_id'=>'operation:'.$deposit.':'.$id,'destination_scope_id'=>$d['account_id']]);
                 $fragment=$split['destination'];
+                $moved[$key]=$take;$movedCosts[$key]=$fragment['remaining_cost'];
                 $cost=$fragment['remaining_cost'];$originalCost=$fragment['acquisition_cost'];
                 if ($rate!==null && $cost!==null) {
                     $cost=Numbers::decimal(bcmul($cost,$rate['price'],24));
@@ -262,14 +263,24 @@ final class Transfers
             if (bccomp($left, '0', 24) !== 0) {
                 throw new RuntimeException('Transfer inventory is incomplete.');
             }
-            if ($alreadyLinked && ($dm['m3']['acquisition_lots'] ?? null) === $lots
-                && (Numbers::decode($d['metadata_json'])['m3']['transfer']['profit']??null)==Profit::identity()) {
+            $feeLots=[];$feeQuantity='0';
+            foreach($withdrawalReceipt['matches'] as $match){
+                $key=$match['lot_id'];$quantity=Numbers::sub($match['quantity'],$moved[$key]??'0');
+                if($quantity==='0'){continue;}$feeQuantity=Numbers::add($feeQuantity,$quantity);
+                $cost=$match['cost']===null || ($movedCosts[$key]??'0')===null?null:Numbers::sub($match['cost'],$movedCosts[$key]??'0');
+                $feeLots[]=['source_key'=>$key,'quantity'=>$quantity,'cost'=>$cost,'quote_currency'=>$match['quote_currency']];
+            }
+            $expectedFees=Numbers::add(Lots::fee($w,$w['currency']),Lots::fee($d,$d['currency']));
+            if(bccomp($feeQuantity,$expectedFees,24)!==0){throw new RuntimeException('Transfer fee consumption does not conserve inventory.');}
+            if ((Numbers::decode($w['metadata_json'])['m3']['transfer']['fee_consumptions']??null)===$feeLots && $alreadyLinked && ($dm['m3']['acquisition_lots'] ?? null) === $lots
+                && (Numbers::decode($d['metadata_json'])['m3']['transfer']['profit']??null)==Profit::identity() && (Numbers::decode($d['metadata_json'])['m3']['transfer']['semantics']??null)===FinancialSemantics::VERSION) {
                 return ['linked' => true,'idempotent' => true];
             }
             $transferId = hash('sha256', $withdrawal.'|'.$deposit);
             $at = gmdate('c');
-            $wm['m3']['transfer'] = ['id' => $transferId,'counterpart' => $deposit,'approved' => $approved,'at' => $at,'profit'=>Profit::identity()];
-            $dm['m3']['transfer'] = ['id' => $transferId,'counterpart' => $withdrawal,'approved' => $approved,'at' => $at,'profit'=>Profit::identity()];
+            $wm['m3']['transfer'] = ['id' => $transferId,'counterpart' => $deposit,'approved' => $approved,'at' => $at,'profit'=>Profit::identity(),'semantics'=>FinancialSemantics::VERSION];
+            $dm['m3']['transfer'] = ['id' => $transferId,'counterpart' => $withdrawal,'approved' => $approved,'at' => $at,'profit'=>Profit::identity(),'semantics'=>FinancialSemantics::VERSION];
+            $wm['m3']['transfer']['fee_consumptions']=$feeLots;
             $dm['m3']['basis_audit'][] = ['at' => $at,'previous_basis' => $d['price_basis'],'previous_lots' => $dm['m3']['acquisition_lots'] ?? null,'reason' => 'linked_transfer'];
             $dm['m3']['acquisition_lots'] = $lots;
             foreach ([[$w,$wm],[$d,$dm]] as [$row,$meta]) {

@@ -291,6 +291,14 @@ final class Store
             if ($through!==null && $sequence!==$through) { throw new RuntimeException('Incomplete paper event history.'); }
         } finally { $q->closeCursor(); }
     }
+    /** A distinct comparison run; never replaces the original event stream or replay result. */
+    public function compareCurrent(string $source,string $target):array
+    {
+        $run=$this->run($source);$this->create($target,$run['config']);
+        foreach($this->events($source,$run['state']['sequence']) as $event){$event['engine']=TwoOrderEngine::VERSION;$this->apply($target,$event);}
+        return ['source'=>$source,'source_sequence'=>$run['state']['sequence'],'source_state_sha256'=>hash('sha256',json_encode($run['state'],JSON_THROW_ON_ERROR)),
+            'run'=>$target,'report'=>Report::build($this->run($target))];
+    }
     public function replay(string $source, string $target): array
     {
         $run=$this->run($source);$this->create($target,$run['config'],($run['state']['upgraded_from']??$run['state']['version'])===Engine::VERSION);

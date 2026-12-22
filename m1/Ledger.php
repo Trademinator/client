@@ -124,6 +124,7 @@ final class Ledger
         $this->database->transaction(function () use ($id, $exchange, $label, $balances, $now): void {
             $this->insert('exchange_accounts', ['id' => $id, 'exchange' => $exchange, 'label' => $label,
                 'opening_balances_json' => self::json((object) $balances), 'wallet_balances_json' => self::json((object) $balances),
+                'hard_t0_json'=>self::json(['financial_semantics'=>\Trademinator\Client\M3\FinancialSemantics::VERSION]),
                 'created_at' => $now, 'updated_at' => $now]);
         });
         return $id;
@@ -389,11 +390,11 @@ final class Ledger
             $buy = $order['side'] === 'BUY';
             $add($order['base_currency'], ($buy ? '' : '-') . $order['filled_quantity']);
             $add($order['quote_currency'], ($buy ? '-' : '') . $order['cost_amount']);
-            foreach (\Trademinator\Client\M3\Lots::fees($order) as $fee) { $add($fee['currency'], '-' . $fee['cost']); }
+            foreach (\Trademinator\Client\M3\Lots::fees($order) as $fee) { $add($fee['currency'], bcsub('0',$fee['cost'],self::SCALE)); }
         }
         foreach ($this->rows('SELECT currency,kind,amount,fee_currency,fee_amount,metadata_json FROM operations WHERE account_id=?', [$accountId]) as $operation) {
             $add($operation['currency'], ($operation['kind'] === 'deposit' ? '' : '-') . $operation['amount']);
-            foreach (\Trademinator\Client\M3\Lots::fees($operation) as $fee) { $add($fee['currency'], '-' . $fee['cost']); }
+            foreach (\Trademinator\Client\M3\Lots::fees($operation) as $fee) { $add($fee['currency'], bcsub('0',$fee['cost'],self::SCALE)); }
         }
         $balances = array_filter($balances, static fn ($amount) => bccomp($amount, '0', self::SCALE) !== 0);
         ksort($balances);
@@ -466,6 +467,9 @@ final class Ledger
             if (($metadata['m3']['quote_inventory_market_id'] ?? null) !== $marketId) { continue; }
             $sourceMarket = $this->market($order['market_id'], $market['account_id']);
             foreach (\Trademinator\Client\M3\Lots::quoteAcquisitions($order, $sourceMarket, $market) as $fragment) { $lots[$fragment['source_key']] = $fragment; }
+        }
+        foreach($this->rows("SELECT * FROM orders WHERE account_id=? AND json_type(metadata_json,'$.m3.rebate_inventory') IS NOT NULL",[$market['account_id']]) as $order){
+            foreach(\Trademinator\Client\M3\Lots::rebateAcquisitions($order,$market) as $lot){$lots[$lot['source_key']]=$lot;}
         }
         foreach ($lots as &$lot) {
             $lot['lifo_key'] ??= \Trademinator\Client\M3\Lots::originalKey($lot);
@@ -602,7 +606,8 @@ final class Ledger
         $expected = $this->expectedBalances($accountId);
         $inventoryBalanced = $this->inventoryBalanced($accountId, $expected, $markets);
         return ['account_id' => $accountId, 'inventory_balanced' => $inventoryBalanced, 'revision' => (int) $account['revision'], 'wallet_balances' => $wallet,
-            'expected_balances' => $expected, 'reconciled' => $inventoryBalanced && $account['reconciled_revision'] !== null && (int) $account['reconciled_revision'] === (int) $account['revision'] && $wallet === $expected,
+            'financial_semantics_current'=>(self::decode($account['hard_t0_json'])['financial_semantics']??null)===\Trademinator\Client\M3\FinancialSemantics::VERSION,
+            'expected_balances' => $expected, 'reconciled' => (self::decode($account['hard_t0_json'])['financial_semantics']??null)===\Trademinator\Client\M3\FinancialSemantics::VERSION && $inventoryBalanced && $account['reconciled_revision'] !== null && (int) $account['reconciled_revision'] === (int) $account['revision'] && $wallet === $expected,
             'open_orders' => $this->openOrdersCount($accountId), 'completed_trades' => $this->completedTrades($accountId), 'markets' => $markets,
             'all_markets_checkpointed' => $markets !== [] && count(array_filter($markets, static fn ($m) => $m['checkpoint_current'])) === count($markets)];
     }
@@ -858,6 +863,7 @@ final class Ledger
                 $this->execute('UPDATE exchange_accounts SET opening_balances_json=wallet_balances_json,baseline_completed_trades=? WHERE id=?', [$completed, $accountId]);
             }
             $revision = $this->touch($accountId);
+            $baseline['financial_semantics']=self::decode($account['hard_t0_json'])['financial_semantics']??null;
             $this->execute('UPDATE exchange_accounts SET hard_t0_json=?,reconciled_revision=? WHERE id=?', [self::json($baseline), $wasReconciled ? $revision : null, $accountId]);
             if ($archiveRebase) {
                 $this->execute('UPDATE markets SET activity_revision=? WHERE account_id=?', [$revision, $accountId]);

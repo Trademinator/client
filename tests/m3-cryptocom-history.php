@@ -501,8 +501,11 @@ check($trade['amount'] === '0.123456789012345678901234'
     && $trade['cost'] === '0.123456789012345678901234' && $trade['fees'] === [],
     '24-place financial decimals survive the real parser without a floating-point round trip');
 
+$client->results['private/get-trades'] = ['data' => [array_replace(cryptoRawTrade(), ['fees'=>'0.03'])]];
+$rebate = cryptoTransportPage($client, 'trades')['rows'][0]['data'];
+check($rebate['fees'][0]['cost'] === '-0.03', 'positive raw maker rebate becomes a signed fee credit');
+
 $badTrades = [
-    'positive raw fee rebate' => ['fees' => '0.03'],
     'nonzero fee credits' => ['fee_credits' => '0.01'],
     'inconsistent nanosecond timestamp' => ['create_time_ns' => cryptoNs($base + 1)],
     'unknown native spot market' => ['instrument_name' => 'UNKNOWN_USD'],

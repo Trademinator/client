@@ -90,7 +90,7 @@ class KrakenReadClient extends \ccxt\async\kraken
                     $trade['fee']=null;$trade['fees']=[];
                     $trade['cost']=Numbers::decimal($row['cost']);
                     $entry=Normalize::trade($trade);
-                    $entry['quoted_fee']=Numbers::decimal($row['fee']);
+                    $entry['quoted_fee']=Fees::decimal($row['fee']);
                 } else {
                     $type=$row['type']??null;
                     $subtype=$row['subtype']??'';
@@ -107,7 +107,7 @@ class KrakenReadClient extends \ccxt\async\kraken
                         'currency'=>Normalize::currency($ledger['currency']??null),
                         'direction'=>$ledger['direction']??null,'timestamp'=>Normalize::timestamp($ledger),
                         'amount'=>Numbers::decimal($ledger['amount']??null),
-                        'fee'=>Numbers::decimal($row['fee']),'type'=>$type,'subtype'=>$subtype,'asset'=>$asset];
+                        'fee'=>Fees::decimal($row['fee']),'type'=>$type,'subtype'=>$subtype,'asset'=>$asset];
                     // Keep only numeric cross-checks within this capture. No raw
                     // response, balances or amounts enter the qualification report.
                     $after=$row['balance']??null;
@@ -165,13 +165,13 @@ class KrakenReadClient extends \ccxt\async\kraken
                     throw new RuntimeException('Kraken ledger movement differs from trade evidence.');
                 }
                 unset($expected[$currency]);
-                if (bccomp($entry['fee'],'0',24)>0) {
+                if (bccomp($entry['fee'],'0',24)!==0) {
                     $fees[]=['currency'=>$currency,'cost'=>$entry['fee']];
                 }
             }
             if ($expected!==[]) { throw new RuntimeException('Kraken trade requires matching base and quote ledger evidence.'); }
             usort($fees,static fn($a,$b)=>strcmp($a['currency'],$b['currency']));
-            if ($fees===[] && isset($trade['quoted_fee']) && bccomp($trade['quoted_fee'],'0',24)>0) {
+            if ($fees===[] && isset($trade['quoted_fee']) && bccomp($trade['quoted_fee'],'0',24)!==0) {
                 throw new RuntimeException('Kraken fee credit or missing fee evidence requires review.');
             }
             unset($trade['quoted_fee']);

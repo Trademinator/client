@@ -176,8 +176,11 @@ $cases=[
     'non-object metadata'=>'"not evidence"',
 ];
 foreach ($cases as $label=>$bad) {
-    strategyLedgerSetMetadata($db,$account,'partial-buy',$bad);
-    strategyLedgerRejects(fn()=>$reader->snapshot($market),$label.' is refused');
+    strategyLedgerRejects(function()use($db,$account,$bad,$reader,$market):void {
+        // Expression indexes may reject malformed evidence before the reader can see it.
+        strategyLedgerSetMetadata($db,$account,'partial-buy',$bad);
+        $reader->snapshot($market);
+    },$label.' is refused');
     strategyLedgerSetMetadata($db,$account,'partial-buy',$original);
 }
 foreach (['order'=>'wrong-order','symbol'=>'ETH/USD','side'=>'SELL','timestamp'=>8000.5,

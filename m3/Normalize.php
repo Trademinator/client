@@ -20,12 +20,12 @@ final class Normalize
             if (!isset($fee['cost'])) {
                 throw new RuntimeException('Exchange fee amount is missing.');
             }
-            $amount = Numbers::decimal($fee['cost']);
+            $amount = Fees::decimal($fee['cost']);
             if (bccomp($amount, '0', 24) === 0) {
                 continue;
             }
             $currency = self::currency($fee['currency'] ?? null);
-            $result[$currency] = Numbers::add($result[$currency] ?? '0', $amount);
+            $result[$currency] = Fees::add($result[$currency] ?? '0', $amount);
         }
         ksort($result);
         return array_map(static fn ($c, $n) => ['currency' => $c,'cost' => $n], array_keys($result), array_values($result));
@@ -113,6 +113,9 @@ final class Normalize
             'fees' => self::fees($row),'timestamp' => self::timestamp($row),
             'txid' => self::optional($row['txid'] ?? null),'address' => self::optional($row['address'] ?? null),
             'tag' => self::optional($row['tag'] ?? null),'network' => self::optional($row['network'] ?? null)];
+        foreach ($operation['fees'] as $fee) {
+            if (bccomp($fee['cost'], '0', 24)<0) { throw new RuntimeException('Funding rebate requires explicit incoming movement evidence.'); }
+        }
         if (isset($row['m3_fee_evidence'])) {
             $evidence = $row['m3_fee_evidence'];
             if (is_array($evidence) && ($evidence['source'] ?? null) === 'bitso_spei_contract') {

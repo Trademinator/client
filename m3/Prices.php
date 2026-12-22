@@ -71,7 +71,7 @@ final class Prices
                 if (!$this->loaded[$id]) { continue; }
                 $price = $this->rate($provider, $currency, $quote, $timestamp);
                 if ($price !== null) {
-                    return ['price' => $price,'source' => 'ccxt:'.$provider->id,'quote' => $quote,'at_ms' => $timestamp,'estimated' => true];
+                    return $price+['source'=>'ccxt:'.$provider->id,'quote'=>$quote,'at_ms'=>$timestamp,'estimated'=>true,'semantics'=>FinancialSemantics::VERSION];
                 }
                 foreach (['USD','USDT','BTC'] as $bridge) {
                     if (in_array($bridge, [$currency,$quote], true)) { continue; }
@@ -79,7 +79,7 @@ final class Prices
                     if ($a === null) { continue; } // A missing first leg cannot be repaired by fetching the second.
                     $b = $this->rate($provider, $bridge, $quote, $timestamp);
                     if ($b !== null) {
-                        return ['price' => Numbers::decimal(bcmul($a, $b, 24)),'source' => 'ccxt:'.$provider->id,'quote' => $quote,'via' => $bridge,'at_ms' => $timestamp,'estimated' => true];
+                        return ['price' => Numbers::decimal(bcmul($a['price'], $b['price'], 24)),'legs'=>[$a,$b],'requires_confirmation'=>($a['requires_confirmation']||$b['requires_confirmation']),'semantics'=>FinancialSemantics::VERSION,'source' => 'ccxt:'.$provider->id,'quote' => $quote,'via' => $bridge,'at_ms' => $timestamp,'estimated' => true];
                     }
                 }
             } catch (Throwable) { /* Next source; never substitute today's price. */ }
@@ -102,15 +102,15 @@ final class Prices
                 $data = json_decode((string)$response->getBody(), true, 64, JSON_THROW_ON_ERROR);
                 $price = Numbers::decimal($data['market_data']['current_price'][strtolower($quote)] ?? null);
                 if (!$this->closed && $this->mappings?->coinId($exchange, $currency, $quote) === $id && bccomp($price, '0', 24) > 0) {
-                    return ['price' => $price,'source' => 'coingecko:'.$id,'quote' => $quote,'at_ms' => $timestamp,'date' => $date,'estimated' => true];
+                    return ['price' => $price,'source' => 'coingecko:'.$id,'quote' => $quote,'at_ms' => $timestamp,'date' => $date,'estimated' => true,'requires_confirmation'=>true,'method'=>'daily_history','semantics'=>FinancialSemantics::VERSION];
                 }
             } catch (Throwable) { /* Operator basis is the final fallback. */ }
         }
         return null;
     }
-    private function rate(object $client, string $base, string $quote, int $timestamp): ?string
+    private function rate(object $client, string $base, string $quote, int $timestamp): ?array
     {
-        if ($base === $quote) { return '1'; }
+        if ($base === $quote) { return ['price'=>'1','requires_confirmation'=>false,'method'=>'identity']; }
         foreach ([[$base.'/'.$quote,false],[$quote.'/'.$base,true]] as [$symbol,$inverse]) {
             if ($this->closed) { return null; }
             if (!isset($client->markets[$symbol]) || !($client->has['fetchOHLCV'] ?? false)) { continue; }
@@ -126,14 +126,14 @@ final class Prices
                             fn () => $client->fetch_ohlcv($symbol, $period, $start, 2));
                         foreach ($bars as $bar) {
                             if ((int)$bar[0] !== $start) { continue; }
-                            $p = Numbers::decimal($bar[4]);
-                            if (bccomp($p, '0', 24) > 0) { $price = $p; break; }
+                            $p = Numbers::decimal($bar[1]);
+                            if (bccomp($p, '0', 24) > 0) { $price = ['price'=>$p,'period'=>$period,'price_time_ms'=>$start,'method'=>'candle_open','requires_confirmation'=>$period==='1d']; break; }
                         }
                     } catch (Throwable) { /* This historical candle remains unavailable. */ }
                     $this->remember($this->rates, $key, $price);
                 }
                 $price = $this->rates[$key];
-                if ($price !== null) { return $inverse ? Numbers::decimal(bcdiv('1', $price, 24)) : $price; }
+                if ($price !== null) { if($inverse){$price['price']=Numbers::decimal(bcdiv('1',$price['price'],24));}$price['inverse']=$inverse;$price['symbol']=$symbol;return $price; }
             }
         }
         return null;

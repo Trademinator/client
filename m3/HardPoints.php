@@ -282,6 +282,9 @@ final class HardPoints
                 }
                 $baseline = $hard;
                 $baseline['profit']=Profit::identity();
+                $parent=Numbers::decode($current['account']['hard_t0_json']);
+                $baseline['financial_semantics']=$parent['financial_semantics']??null;
+                if(isset($parent['financial_corrections'])){$baseline['financial_corrections']=$parent['financial_corrections'];}
                 unset($baseline['snapshot']);
                 $baseline['activation_nonce'] = $nonce;
                 $baseline['approval'] = ['explicit' => true,'token' => $c['token'],'verified_at_ms' => $c['verified_at_ms']];

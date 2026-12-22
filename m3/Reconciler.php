@@ -201,6 +201,9 @@ final class Reconciler
                         $this->ledger->createCheckpoint($market['id']);
                     }
                 }
+                if (!$this->ledger->accountState($account)['financial_semantics_current']) {
+                    return ['reconciled'=>false,'discrepancies'=>[],'review_required'=>'financial_semantics_review_required'];
+                }
                 return ['reconciled' => true,'discrepancies' => []];
             });
         } catch (InventoryEvidenceError $error) {

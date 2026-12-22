@@ -121,6 +121,12 @@ final class History
                         $op['metadata_json'] = $correction['operations'][$op['id']];
                     }
                 }unset($op);
+                foreach ($merged['operations'] as &$op) {
+                    if (array_key_exists($op['id'], $correction['price_bases'] ?? [])) { $op['price_basis']=$correction['price_bases'][$op['id']]; }
+                }unset($op);
+                foreach ($merged['orders'] as &$order) {
+                    if (isset($correction['orders'][$order['id']])) { $order['metadata_json']=$correction['orders'][$order['id']]; }
+                }unset($order);
             }
             $target->restoreAccountSnapshot($merged);
             if ($rebuild) { (new Accounting($out))->rebuild($account); }
@@ -128,12 +134,12 @@ final class History
         return $out;
     }
     /** Apply cost-only reconstruction. Wallet amounts and immutable archive hashes must remain identical. */
-    public function apply(Database $expanded, string $reason): void
+    public function apply(Database $expanded, string $reason, bool $financialCorrection=false): void
     {
         $source = new Ledger($expanded);
         $real = new Ledger($this->db);
         $math = new Accounting($this->db);
-        $this->db->transaction(function () use ($source, $real, $math, $reason): void {
+        $this->db->transaction(function () use ($source, $real, $math, $reason, $financialCorrection): void {
             foreach ($this->db->pdo()->query('SELECT id FROM exchange_accounts')->fetchAll(\PDO::FETCH_COLUMN) as $account) {
                 $current = $real->accountSnapshot($account);
                 $full = $source->accountSnapshot($account);
@@ -190,12 +196,24 @@ final class History
                     }
                     $baseline['profit']=Profit::identity();
                     $baseline['cost_corrections'][] = ['at' => gmdate('c'),'reason' => $reason,'archive_unchanged' => true,'operations' => $changes]
+                        + ($financialCorrection ? ['price_bases'=>array_column($prefix['operations'],'price_basis','id'), 'orders'=>array_column($prefix['orders'],'metadata_json','id')] : [])
                         + ($cashSeeds === [] ? [] : ['cash_inventory_seeds' => $cashSeeds]);
                     $math->execute('UPDATE exchange_accounts SET hard_t0_json=? WHERE id=?', [Numbers::json($baseline),$account]);
                 }
                 foreach ($current['operations'] as $op) {
                     if (isset($fullOps[$op['id']])) {
                         $math->execute('UPDATE operations SET metadata_json=? WHERE id=?', [$fullOps[$op['id']]['metadata_json'],$op['id']]);
+                    }
+                }
+                if ($financialCorrection) {
+                    $baseline['financial_semantics']=FinancialSemantics::VERSION;
+                    $math->execute('UPDATE exchange_accounts SET hard_t0_json=?,reconciled_revision=NULL WHERE id=?',[Numbers::json($baseline),$account]);
+                    foreach ($current['operations'] as $op) {
+                        if (isset($fullOps[$op['id']])) { $math->execute('UPDATE operations SET price_basis=? WHERE id=?',[$fullOps[$op['id']]['price_basis'],$op['id']]); }
+                    }
+                    $fullOrders=array_column($full['orders'],null,'id');
+                    foreach ($current['orders'] as $order) {
+                        if(isset($fullOrders[$order['id']])) { $math->execute('UPDATE orders SET metadata_json=? WHERE id=?',[$fullOrders[$order['id']]['metadata_json'],$order['id']]); }
                     }
                 }
                 foreach ($current['markets'] as $market) {

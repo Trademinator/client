@@ -95,7 +95,7 @@ final class Accounting
                 }
                 $fills[$tradeId] = $trade;
             }
-            uasort($fills, static fn ($a, $b) => [$a['timestamp'],$a['id']] <=> [$b['timestamp'],$b['id']]);
+            uasort($fills, static fn ($a, $b) => ($a['timestamp']<=>$b['timestamp'])?:FinancialSemantics::text($a['id'],$b['id']));
             $order = $orders[$id] ?? null;
             if ($order === null) {
                 throw new RuntimeException('Trade requires authoritative order details.');
@@ -121,7 +121,7 @@ final class Accounting
                 $filled = Numbers::add($filled, $fill['amount']);
                 $cost = Numbers::add($cost, $fill['cost']);
                 foreach ($fill['fees'] as $fee) {
-                    $fees[$fee['currency']] = Numbers::add($fees[$fee['currency']] ?? '0', $fee['cost']);
+                    $fees[$fee['currency']] = Fees::add($fees[$fee['currency']] ?? '0', $fee['cost']);
                 }
             }
             if (bccomp($filled, $order['filled'], 24) !== 0) {
@@ -138,6 +138,13 @@ final class Accounting
             }
             if ($price === null) {
                 throw new RuntimeException('Unpriced open market order: wait for exchange confirmation.');
+            }
+            foreach($fills as $rebateFill){foreach($rebateFill['fees'] as $fee){
+                if(bccomp($fee['cost'],'0',24)<0 && !in_array($fee['currency'],[$market['base_currency'],$market['quote_currency']],true)) {
+                    $owner=$this->currencyMarket($account,$fee['currency'],$settings);
+                    if($owner!==null){$meta['m3']['rebate_inventory'][$fee['currency']]=$owner['id'];}
+                }
+            }
             }
             $meta['m3'] = array_replace($meta['m3'] ?? [], ['origin' => $meta['m3']['origin'] ?? 'manual', 'client_order_id' => $order['client_order_id'],
                 'submission' => 'confirmed','fills' => $fills,'fees' => $feeRows]);
@@ -222,7 +229,7 @@ final class Accounting
                     if ($basis===null) { continue; }
                     $meta['m3']['basis']=$basis;
                     $this->execute('UPDATE operations SET price_basis=?,metadata_json=? WHERE id=?',
-                        [$basis['price'],Numbers::json($meta),$existing['id']]);
+                        [!empty($basis['requires_confirmation'])?null:$basis['price'],Numbers::json($meta),$existing['id']]);
                     $this->touch($account,$existing['market_id']);
                 }
                 continue;
@@ -230,7 +237,7 @@ final class Accounting
             $market = $this->currencyMarket($account, $op['currency'], $settings);
             $basis=self::acquisitionBasis($batch,$op,$market);
             $this->ledger->recordOperation(['account_id' => $account,'market_id' => $market['id'] ?? null,'exchange_operation_id' => $op['id'],
-                'kind' => $op['kind'],'currency' => $op['currency'],'amount' => $op['amount'],'price_basis' => $basis['price'] ?? null,
+                'kind' => $op['kind'],'currency' => $op['currency'],'amount' => $op['amount'],'price_basis' => !empty($basis['requires_confirmation'])?null:($basis['price'] ?? null),
                 'occurred_at' => Numbers::iso($op['timestamp']),
                 'metadata' => ['m3' => ['origin' => 'exchange','evidence' => $op,'fees' => $op['fees'],'basis' => $basis,'fx_rates' => $batch['transfer_rates'][$op['id']] ?? []]
                     + (isset($op['fee_evidence']) ? ['fee_evidence' => $op['fee_evidence']] : [])]]);
@@ -277,12 +284,14 @@ final class Accounting
             // Use the actual debit and net proceeds. Round an indivisible unit
             // cost up at ledger scale, never infer or subtract an embedded fee.
             $cost=bcmul($debit['amount'],$rate['price'],48);
-            $price=bcdiv($cost,$op['amount'],24);
-            if (bccomp(bcmul($price,$op['amount'],48),$cost,48)<0) {
+            $net=$op['amount'];foreach($op['fees']??[] as $fee){if($fee['currency']===$op['currency']){$net=Fees::net($net,$fee['cost']);}}
+            if(bccomp($net,'0',24)<=0){throw new RuntimeException('Conversion has no net acquired inventory; review required.');}
+            $price=bcdiv($cost,$net,24);
+            if (bccomp(bcmul($price,$net,48),$cost,48)<0) {
                 $price=bcadd($price,'0.000000000000000000000001',24);
             }
             return ['price'=>Ledger::decimal($price,true),'source'=>'exchange_conversion','rate'=>$rate,
-                'quote'=>$quote,'at_ms'=>$op['timestamp'],'estimated'=>$debit['currency']!==$quote];
+                'quote'=>$quote,'at_ms'=>$op['timestamp'],'estimated'=>$debit['currency']!==$quote,'requires_confirmation'=>$rate['requires_confirmation']??false,'semantics'=>FinancialSemantics::VERSION,'cost_amount'=>Numbers::decimal($cost),'net_quantity'=>$net];
         }
         return $basis===null?null:self::incomeBasis($basis,$op,$market);
     }
@@ -430,7 +439,7 @@ final class Accounting
                     $meta = Numbers::decode($row['metadata_json']);
                     if (isset($meta['m3']['profit_accounting'])) {
                         $previousProfit[$table.':'.$row['id']]=$meta['m3']['profit_accounting'];
-                        unset($meta['m3']['profit_accounting']);
+                        unset($meta['m3']['profit_accounting'],$meta['m3']['financial_semantics']);
                         $this->execute('UPDATE '.$table.' SET metadata_json=? WHERE id=?',[Numbers::json($meta),$row['id']]);
                     }
                     if (isset($meta['m3']['inventory_debits'])) {
@@ -459,6 +468,7 @@ final class Accounting
                     if (isset($origin['exchange_event']['debit']) && $lot['source_type']==='operation') {
                         $lot['execution']='exchange-event:'.$origin['exchange_event']['id'];
                     }
+                    if(($origin['kind']??null)==='maker_rebate'){$lot['execution']='order:'.$origin['order_id'].':'.$origin['trade_id'];}
                     $pool[$lot['source_key']] = $lot;
                 }
             }
@@ -477,10 +487,11 @@ final class Accounting
                         'execution' => 'order:'.$order['id'].':'.$fill['id']];
                     $baseFee = '0'; $quoteFee = '0'; $otherFee = '0';
                     foreach ($fill['fees'] as $fee) {
-                        if ($fee['currency'] === $market['base_currency']) { $baseFee = Numbers::add($baseFee, $fee['cost']); }
-                        elseif ($fee['currency'] === $market['quote_currency']) { $quoteFee = Numbers::add($quoteFee, $fee['cost']); }
+                        if ($fee['currency'] === $market['base_currency']) { $baseFee = Fees::add($baseFee, $fee['cost']); }
+                        elseif ($fee['currency'] === $market['quote_currency']) { $quoteFee = Fees::add($quoteFee, $fee['cost']); }
                         else {
                             if (bccomp($fee['cost'],'0',24)>0) { $otherFee=null; }
+                            if(bccomp($fee['cost'],'0',24)<0){continue;}
                             $events[] = $event + ['key' => 'fee:'.$order['id'].':'.$fill['id'].':'.$fee['currency'],
                                 'kind' => 'fee', 'currency' => $fee['currency'], 'quantity' => $fee['cost']];
                         }
@@ -489,8 +500,8 @@ final class Accounting
                         $events[] = $event + ['key' => 'sell:'.$order['id'].':'.$fill['id'], 'kind' => 'sell',
                             'market' => $market['id'], 'currency' => $market['base_currency'],
                             'quantity' => Numbers::add($fill['amount'], $baseFee),
-                            'sale'=>['sold_base'=>$fill['amount'],'base_fee'=>$baseFee,'gross_quote_proceeds'=>$fill['cost'],
-                                'quote_fee'=>$quoteFee,'other_fee_quote_cost'=>$otherFee]];
+                            'sale'=>['sold_base'=>Fees::net($fill['amount'],Fees::credit($baseFee)),'base_fee'=>Fees::charge($baseFee),'gross_quote_proceeds'=>Numbers::add($fill['cost'],Fees::credit($quoteFee)),
+                                'quote_fee'=>Fees::charge($quoteFee),'other_fee_quote_cost'=>$otherFee]];
                     } else {
                         $events[] = $event + ['key' => 'quote:'.$order['id'].':'.$fill['id'], 'kind' => 'quote_spend',
                             'currency' => $market['quote_currency'], 'quantity' => Numbers::add($fill['cost'], $quoteFee)];
@@ -515,7 +526,7 @@ final class Accounting
                     }
                 }
             }
-            usort($events, static fn ($a, $b) => [$a['at'],$a['priority'],$a['sequence'],$a['key']] <=> [$b['at'],$b['priority'],$b['sequence'],$b['key']]);
+            usort($events, FinancialSemantics::event(...));
             // Each currency has its own inventory; unrelated currencies cannot
             // create an ambiguous same-timestamp key group for one another.
             $ordered=[];
@@ -645,7 +656,7 @@ final class Accounting
                 if ($cooperate) { $cooperate(); }
                 [$table,$id]=explode(':',$key,2);
                 $meta=Numbers::decode($this->rows('SELECT metadata_json FROM '.$table.' WHERE id=?',[$id])[0]['metadata_json']);
-                $meta['m3']['profit_accounting']=$receipts;
+                $meta['m3']['profit_accounting']=$receipts;$meta['m3']['financial_semantics']=FinancialSemantics::VERSION;
                 $this->execute('UPDATE '.$table.' SET metadata_json=? WHERE id=?',[Numbers::json($meta),$id]);
             }
             $canonical = static function (array $rows): array {

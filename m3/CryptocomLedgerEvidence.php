@@ -56,7 +56,7 @@ final class CryptocomLedgerEvidence
             self::check(is_array($row), $message);
             $currency = self::currency($row['currency'] ?? null, $message);
             self::check(!array_key_exists($currency, $fees), $message);
-            $fees[$currency] = self::decimal($row['cost'] ?? null, $message);
+            $fees[$currency] = Fees::decimal($row['cost'] ?? null);
         }
         return $fees;
     }
@@ -115,7 +115,7 @@ final class CryptocomLedgerEvidence
             $created = self::timestamp($order['timestamp'] ?? null, $message);
             $updated = self::timestamp($wrapper['updated_ms'] ?? null, $message);
             $feeCurrency = self::currency($wrapper['fee_currency'] ?? null, $message);
-            $feeAmount = self::decimal($wrapper['fee_amount'] ?? null, $message);
+            $feeAmount = Fees::decimal($wrapper['fee_amount'] ?? null);
             $actualFilled = $actualCost = $actualFee = '0';
             foreach ($byOrder[$id] ?? [] as $fill) {
                 self::check($fill['symbol'] === $symbol && $fill['side'] === $order['side']
@@ -128,7 +128,7 @@ final class CryptocomLedgerEvidence
                 }
             }
             self::check(bccomp($actualFilled, $filled, 24) === 0
-                && bccomp($actualCost, $cost, 24) === 0 && bccomp($actualFee, $feeAmount, 24) === 0, $message);
+                && bccomp($actualCost, $cost, 24) === 0 && bccomp(ltrim($actualFee,'-'), ltrim($feeAmount,'-'), 24) === 0, $message);
             unset($byOrder[$id]);
         }
         self::check($byOrder === [], $message);
@@ -186,9 +186,9 @@ final class CryptocomLedgerEvidence
                     self::add($gross[$tradeId], $currency, $amount);
                     ++$tradeRows;
                 } else {
-                    self::check(!$nonzero || $direction === 'out', self::TRADE_ERROR);
+                    self::check(in_array($direction,['in','out'],true), self::TRADE_ERROR);
                     $fees[$tradeId] ??= [];
-                    self::add($fees[$tradeId], $currency, $amount);
+                    self::add($fees[$tradeId], $currency, $direction==='in'?'-'.$amount:$amount);
                     ++$feeRows;
                 }
                 continue;

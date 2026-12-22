@@ -90,10 +90,10 @@ final class OrderHistory
         $db=self::reader($dir.'/paper/paper.sqlite');
         if (!$db) { return []; }
         $runs=[];
-        foreach ($db->query('SELECT id,simulation_uuid,config FROM runs ORDER BY id') as $row) {
+        foreach ($db->query("SELECT id,simulation_uuid,config,json_extract(state,'$.version') AS engine,json_extract(state,'$.upgraded_from') AS upgraded FROM runs ORDER BY id") as $row) {
             if (str_starts_with($row['id'],'damaged-')) { continue; }
             $config=json_decode($row['config'],true,512,JSON_THROW_ON_ERROR);
-            $runs[]=['id'=>$row['id'],'simulation'=>$row['simulation_uuid'],'exchange'=>$config['execution_exchange']];
+            $runs[]=['id'=>$row['id'],'simulation'=>$row['simulation_uuid'],'exchange'=>$config['execution_exchange'],'comparable_to_live'=>$row['engine']===\Trademinator\Client\M4\TwoOrderEngine::VERSION && $row['upgraded']===null];
         }
         return $runs;
     }
@@ -523,7 +523,7 @@ final class OrderHistory
     }
 
     /** A provisional funding basis must never count as verified profit. */
-    private static function verified(array $receipt, PDO $db, string $account, array &$verified):bool
+    private static function verified(array $receipt, PDO $db, string $account, array &$verified,array $newer=[]):bool
     {
         foreach ($receipt['matches'] as $match) {
             $key=$match['lot_id'];
@@ -536,7 +536,8 @@ final class OrderHistory
                     $q->execute([$account,$source[1]]);
                     $json=$q->fetchColumn();
                     if (is_string($json)) {
-                        $m=Numbers::decode($json)['m3']??[];
+                        $corrected=\Trademinator\Client\M3\HistoricalCorrections::row($newer,'operations',['id'=>$source[1],'account_id'=>$account,'metadata_json'=>$json]);
+                        $m=Numbers::decode($corrected['metadata_json'])['m3']??[];
                         if (isset($m['basis'])) { $origin=['basis'=>$m['basis'],'estimated'=>$m['basis']['estimated']??true]; }
                         foreach ($m['acquisition_lots']??[] as $lot) {
                             if (($lot['id']??null)===($source[2]??'')) { $origin=$lot['origin']??null;break; }
@@ -602,6 +603,7 @@ final class OrderHistory
         $remaining=$archive===null?($args['_remaining']??null):null;
         $identity=$journal?ManagedArchive::reader($journal):null;
         while ($row=$query->fetch(PDO::FETCH_ASSOC)) {
+            if($archive!==null){$row=\Trademinator\Client\M3\HistoricalCorrections::row($args['_newer']??[],'orders',$row);}
             $id=$row['exchange_order_id'];
             $symbol=$row['symbol'];
             $superseded=false;
@@ -653,7 +655,7 @@ final class OrderHistory
                 } else {
                     $receipt=$meta['profit_accounting']['sell:'.$row['id'].':'.$raw['id']]??null;
                     if (isset($receipt['realized_profit'],$receipt['total_basis'],$receipt['matches'])) {
-                        if (self::verified($receipt,$db,$account,$verified)) {
+                        if (self::verified($receipt,$db,$account,$verified,$args['_newer']??[])) {
                             $fill=self::sale($fill,$receipt['matches'],$receipt['realized_profit'],$receipt['total_basis']);
                             if (isset($remaining)) {
                                 foreach ($fill['matches']??[] as $index=>$match) {

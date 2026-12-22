@@ -308,7 +308,7 @@ final class Performance
     {
         $archiveSession=new ArchiveSession();
         $orders=$filled=$partial=$cancelled=$expired=$rejected=$incomplete=$wins=$losses=$flat=$excluded=0;
-        $profit=$cost=$fees=$expenses=$contributions=$gains=$lost=$traded='0';
+        $profit=$cost=$fees=$expenses=$contributions=$gains=$lost=$traded='0';$transferFeeBasis='0';$transferFeeBasisComplete=true;
         $feeComplete=$flowComplete=$ratesComplete=$tradeComplete=true;
         $fxEffect='0';
         $ratios=$series=$markets=$exchanges=$transactions=$flows=$native=$values=$inventory=$assets=$ages=$delays=$errors=[];
@@ -328,6 +328,7 @@ final class Performance
         $tradeFilter=!empty($args['role']) || !empty($args['model']);
         $narrow=$tradeFilter || !empty($args['symbol']) || !empty($args['asset']) || !empty($args['base']) || !empty($args['quote']);
         foreach ($accounts as $a) {
+            if(($a['mode']??null)==='paper' && ($a['comparable_to_live']??false)!==true){$this->warnings['legacy_paper_not_comparable']=true;}
             $venue=$a['exchange'];$id=$a['id'];
             $this->scope=self::scope($a);
             $profitByQuote=[];
@@ -408,6 +409,10 @@ final class Performance
                         || (!empty($args['base']) && $asset!==$args['base']) || (!empty($args['quote']) && $asset!==$args['quote'])) { continue; }
                     $meta=json_decode($row['metadata_json'],true)['m3']??[];
                     $internal=isset($meta['transfer']);
+                    foreach($meta['transfer']['fee_consumptions']??[] as $feeLot){
+                        $basisRate=$this->convert($venue,$feeLot['quote_currency'],$at);
+                        if($feeLot['cost']===null || $basisRate===null){$transferFeeBasisComplete=false;}else{$transferFeeBasis=D::add($transferFeeBasis,D::mul($feeLot['cost'],$basisRate));}
+                    }
                     $event=isset($meta['evidence']['exchange_event']) || isset($meta['evidence']['income']) || isset($meta['evidence']['ndax_dust']);
                     $kind=$internal?'transfer':($event?'exchange event':$row['kind']);
                     $rate=$this->convert($venue,$asset,$at);
@@ -495,7 +500,8 @@ final class Performance
         sort($ratios,SORT_NUMERIC);$n=count($ratios);
         $pct=static fn($a,$b)=>(float)$b>0?100*(float)$a/(float)$b:null;
         $avg=static fn($list)=>$list?array_sum($list)/count($list):null;
-        $summary=compact('profit','cost','fees','expenses','count','wins','losses','flat','excluded','incomplete',
+        $transferFeeBasis=$transferFeeBasisComplete?$transferFeeBasis:null;
+        $summary=compact('transferFeeBasis','profit','cost','fees','expenses','count','wins','losses','flat','excluded','incomplete',
             'orders','filled','cancelled','partial','expired','rejected','contributions','balance','reserved','free','traded','fxEffect','firstSample','lastSample')
             +$metrics+['weighted'=>$pct($profit,$cost),'winRate'=>$pct($wins,$count),'fillRate'=>$pct($filled,$orders),
                 'turnover'=>$traded!==null && $historyComplete?$pct($traded,$avg($points)):null,
@@ -518,12 +524,13 @@ final class Performance
         $sources=static function()use($db,$dir,$account,$session):iterable {
             yield $db;yield from OrderHistory::archives($dir,$account,$session);
         };
-        $versions=new OperationVersions();
+        $versions=new OperationVersions();$newer=[];
         try {
             foreach ($sources() as $source) {
                 $query=$source->prepare('SELECT * FROM operations WHERE account_id=? AND occurred_at>=? AND occurred_at<? ORDER BY occurred_at,id');
                 $query->execute([$account,Numbers::iso($from),Numbers::iso($to)]);$batch=[];$bytes=0;
                 while($row=$query->fetch(PDO::FETCH_ASSOC)) {
+                    $row=\Trademinator\Client\M3\HistoricalCorrections::row($newer,'operations',$row);
                     $batch[]=$row;$bytes+=strlen(json_encode($row,JSON_THROW_ON_ERROR));
                     if(count($batch)>=128 || $bytes>=1048576){
                         foreach($versions->unseen($batch) as $item){yield $item+['ms'=>self::ms($item['occurred_at'])];}$batch=[];$bytes=0;
@@ -531,7 +538,7 @@ final class Performance
                 }
                 $query->closeCursor();
                 foreach($versions->unseen($batch) as $item){yield $item+['ms'=>self::ms($item['occurred_at'])];}
-                $versions->remember($source,$account);unset($query,$source,$batch);
+                $versions->remember($source,$account);$newer[]=$source;unset($query,$source,$batch);
             }
         } finally {unset($versions);}
     }

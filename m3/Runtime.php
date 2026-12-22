@@ -469,7 +469,7 @@ final class Runtime
                         unset($this->balanceBaseline[$id]);
                     }
                     $financial = array_intersect_key($result, array_flip(['reconciled','discrepancies','at_ms','balances']));
-                    $this->states[$id] = array_replace($this->states[$id], $financial, ['quotes' => $batch['quotes'] ?? $this->states[$id]['quotes'],'rest_ok' => $result['reconciled'],'state' => $result['reconciled'] ? 'READY' : 'RECONCILING','warning' => $result['reconciled'] ? null : 'wallet_discrepancy','failures' => 0,'due' => (int)floor(microtime(true) * 1000) + $this->settings['sync_interval_ms']]);
+                    $this->states[$id] = array_replace($this->states[$id], $financial, ['quotes' => $batch['quotes'] ?? $this->states[$id]['quotes'],'rest_ok' => $result['reconciled'],'state' => $result['reconciled'] ? 'READY' : (isset($result['review_required'])?'REVIEW_REQUIRED':'RECONCILING'),'warning' => $result['reconciled'] ? null : ($result['review_required']??'wallet_discrepancy'),'failures' => 0,'due' => (int)floor(microtime(true) * 1000) + $this->settings['sync_interval_ms']]);
                     if ($result['reconciled']) {
                         $this->states[$id]['cursor_ms'] = $batch['started_at_ms'] ?? $batch['at_ms'];
                     }

@@ -70,7 +70,7 @@ final class AccountingReplay
         // PHP caches outlive a SQL rollback. A later, different write can reuse
         // the same revision number, but must never reuse that abandoned key.
         $row['key'] = Numbers::json([(int) $row['revision'], $row['nonce'],
-            (int) $pdo->query('PRAGMA main.data_version')->fetchColumn(), Profit::identity()]);
+            (int) $pdo->query('PRAGMA main.data_version')->fetchColumn(), Profit::identity(),FinancialSemantics::VERSION]);
         return $row;
     }
 

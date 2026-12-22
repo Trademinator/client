@@ -37,7 +37,9 @@ final class Report
         foreach($c['balances'] as $currency=>$amount) { if($currency!==$c['reporting_currency'] && D::cmp($amount,$represented[$currency]??'0')!==0) { $basisComplete=false; } }
         $complete=$basisComplete && $coverage===$sells;
         $continuous = $s['gaps']===[] && !isset($s['assumptions']['checkpoint_sampling']);
-        return ['recovery'=>$c['recovery']??null,'engine'=>$run['state']['version']??Engine::VERSION,'reporting_currency'=>$c['reporting_currency'],'source_exchange'=>$c['source_exchange'],'execution_exchange'=>$c['execution_exchange'],
+        return ['comparable_to_live'=>($s['version']??Engine::VERSION)===TwoOrderEngine::VERSION && !isset($s['upgraded_from']),
+            'comparison_reason'=>isset($s['upgraded_from'])?'mixed_engine_history':(($s['version']??Engine::VERSION)===Engine::VERSION?'legacy_engine':null),
+            'recovery'=>$c['recovery']??null,'engine'=>$run['state']['version']??Engine::VERSION,'reporting_currency'=>$c['reporting_currency'],'source_exchange'=>$c['source_exchange'],'execution_exchange'=>$c['execution_exchange'],
             'intelligence'=>array_map(static fn(array $m): ?array => $m['intelligence'] ?? null, ($run['resolved_config'] ?? $c)['markets']),
             'realized_net_profit'=>$coverage===$sells?$profit:null,'converted_realized_subtotal'=>$profit,'realized_profit_by_currency'=>$original,'fees_by_currency'=>$fees,
             'capital_at_cost'=>$basisComplete?$initial:null,'realized_capital'=>$complete?D::add($initial,$profit):null,

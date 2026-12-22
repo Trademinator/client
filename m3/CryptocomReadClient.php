@@ -165,7 +165,7 @@ class CryptocomReadClient extends \ccxt\async\cryptocom
         // exact-decimal boundary. Significant excess precision is rejected.
         $cost = self::exactDecimal(bcmul($price, $amount, 48));
         [, $fee, $sign] = self::signed($row['fees'] ?? null);
-        if ($sign > 0) { throw new RuntimeException('Crypto.com rebates require explicit review.'); }
+
         $feeCurrency = $this->currencyCode($row['fee_instrument_name'] ?? null);
         // Only canonical private-trade fields reach CCXT's dual public/private
         // parser, so short public aliases cannot override private evidence.
@@ -182,7 +182,7 @@ class CryptocomReadClient extends \ccxt\async\cryptocom
             $parsed['price'] = $price;
             $parsed['amount'] = $amount;
             $parsed['cost'] = $cost;
-            $parsed['fee'] = ['currency' => $feeCurrency, 'cost' => $fee];
+            $parsed['fee'] = ['currency' => $feeCurrency, 'cost' => $sign>0?'-'.$fee:$fee];
             $parsed['fees'] = [$parsed['fee']];
             $data = Normalize::trade($parsed);
         } catch (Throwable) {
