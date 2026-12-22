@@ -10,23 +10,21 @@ Content-defined splitting shares unchanged regions even when preceding bytes mov
 
 Existing archives can be converted in passes of at most 32 rows/4 MiB of decoded input. One oversized first row is processed alone. Conversion, shared blocks and root replacement commit together. A partial index avoids rescanning already converted history. There is no automatic garbage collection of blocks: ordinary checkpoint history is permanent.
 
-## Separate scheduled maintenance
+## Client-managed scheduled maintenance
 
-The CLI accepts exactly one existing database per invocation. Run it as the Client user, with the same PHP extensions. Schedule active stores only, never backup or permanent hard-point files. Examples (replace paths with your configured paths):
+The Client now schedules maintenance itself. Restart after applying the scheduling patch. No cron or Task Scheduler job is required; remove any external jobs you previously configured for `tools/sqlite-maintenance.php`. The manual CLI remains available for diagnostics.
 
-```sh
-php tools/sqlite-maintenance.php --database="$HOME/.local/share/trademinator/client/client.sqlite" --repack-checkpoints
-php tools/sqlite-maintenance.php --database="$HOME/.local/share/trademinator/client/paper/paper.sqlite"
-php tools/sqlite-maintenance.php --database="$HOME/.local/share/trademinator/client/live/live-orders.sqlite"
-```
+The initial weekly window is Saturday at 23:00 in `America/Toronto`, with daylight-saving changes handled by calendar time. For an installation started on December 21, 2026, the initial date is December 26 at 23:00 EST. The schedule is persisted in `maintenance-schedule.json`; a missed window remains due after restart. Nothing runs while the Client is stopped. Due work starts once current resource measurements show normal headroom. Failures, contention or unfinished legacy repacking retry after 15 minutes rather than marking the week complete.
 
-Schedule these commands every 15 minutes, staggered, using cron or Task Scheduler. Include active `valuations.sqlite` and `queue-estimates.sqlite` stores at their actual configured locations. Add `--optimize` to a separate daily invocation. No scheduler is installed by the patch. `--max-load=4` is the default one-minute system-load threshold on systems exposing load averages; adjust it for your host. Skipped runs return JSON and can be retried at the next interval. On platforms without load averages, the overlap lock and non-waiting checkpoint still apply.
+Once per minute the supervisor samples existing host CPU/loop-lag measurements and a lightweight ledger-change indicator. It stores aggregate counts and activity scores in 30-minute weekly buckets, retaining four weeks. Unknown measurements and offline time are not zero activity. A candidate window needs at least 20 observed minutes in each of three weeks, as does the current window. A switch requires an average score at least 20% lower, and is chosen only after a completed run. The score is CPU percentage plus capped loop-lag penalty plus a penalty for observed ledger writes; it is a resource/activity heuristic, not a prediction of market volume. At least six days separate successful runs when moving weekdays. Routine runs remain weekly thereafter. Unobserved windows are never selected.
 
-Maintenance uses PASSIVE checkpointing with zero busy timeout, a per-file nonblocking overlap lock and reduced process priority where available. It reports SQLite version, WAL bytes, busy result, log/checkpointed/remaining frames, page/free-page counts, synchronous mode and elapsed time. PASSIVE may perform substantial I/O; it has no strict execution-time guarantee. Repeated remaining frames indicate readers or ongoing write load and should be investigated rather than forcing readers to close.
+The daemon only samples small counters and supervises one child. PASSIVE checkpoints, bounded optimize, and legacy checkpoint repacking run in that child, with reduced priority and resource checks between stores and batches. The worker covers existing `client.sqlite`, `paper/paper.sqlite`, `live/live-orders.sqlite`, `valuations.sqlite`, and the two paper/live `queue-estimates.sqlite` files under this instance's data directory. It never traverses backups or permanent hard points. One pass repacks at most 32 batches of 32 checkpoints/4 MiB each, preserving the existing one-oversized-record exception. Remaining backlog is retried in another pass.
 
-All relevant writer connections retain `synchronous=FULL`. Automatic checkpointing remains enabled (500 pages for paper, 1,000 for the others). A 16 MiB `journal_size_limit` controls recycled WAL allocation, not WAL growth while readers pin frames. Checkpointing and optimize never weaken durability.
+A per-instance nonblocking worker lock and per-database locks prevent concurrent maintenance. A child exceeding 30 minutes is stopped; shutdown also stops the child. SQLite transactions preserve rollback/recovery on interruption. Completion is persisted only after all present stores finish successfully. Client status includes `ledger.maintenance` with next local date, timezone, last success, observed weeks and running/adaptive state; structured logs record starts, results and retries.
 
-Only after stopping users of a database, use `--idle-truncate` to request TRUNCATE checkpointing. A busy result means it could not finish. Never delete a WAL file manually. Database free pages are normally reused; VACUUM is deliberately not scheduled. If physical database shrinking is necessary, stop all users, verify a backup, ensure enough free disk for a full rewrite and run VACUUM in a maintenance window. Retained history itself is not reclaimable free space.
+All writer connections retain `synchronous=FULL`. Automatic checkpoints continue between weekly maintenance windows (500 pages for paper, 1,000 elsewhere), so WAL handling does not wait a week. The 16 MiB journal-size limit controls recycled allocation, not growth caused by pinned readers. A PASSIVE checkpoint may still perform substantial I/O; no strict duration is promised inside one SQLite call.
+
+The scheduled worker never runs VACUUM or forced TRUNCATE. Free pages are normally reused. If physical shrinking is required, stop all users, verify a backup, ensure enough space and use an explicit maintenance window. Never delete WAL files manually. Backup verification retains its existing independent supervision and verification at creation/recovery.
 
 ## Paper compaction and observation
 
@@ -38,4 +36,4 @@ Use `--paper-run=RUN_ID` with the paper database for on-demand active JSON bytes
 
 ## Validation
 
-`composer test:storage-maintenance` covers schema upgrades, shared-block reconstruction and corruption, rollback, legacy repacking, pinned readers, oversized state/events, replay, checkpoint recovery, hard points, financial preparation and archive-aware reporting. No live exchange orders are submitted by these fixtures.
+`composer test:scheduled-maintenance` covers scheduling, learning, DST, restart, resource deferral, locking, failure retries and child supervision. `composer test:storage-maintenance` covers schema upgrades, shared-block reconstruction and corruption, rollback, legacy repacking, pinned readers, oversized state/events, replay, checkpoint recovery, hard points, financial preparation and archive-aware reporting. No live exchange orders are submitted by these fixtures.

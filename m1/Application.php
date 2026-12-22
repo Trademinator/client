@@ -86,7 +86,7 @@ final class Application
                 if (!preg_match('/^[0-9]+$/D', $seconds) || strlen($seconds)>7 || (int)$seconds>604800) {
                     throw new RuntimeException('seconds must be an integer from 0 to 604800.');
                 }
-                $db = null; $backup = null; $backupVerifier = null; $hard = null; $runtime = null; $exchange = null; $paper = null; $live = null; $nextMaintenance = 0.0; $hardCandidates = [];
+                $db = null; $backup = null; $backupVerifier = null; $scheduledMaintenance = null; $hard = null; $runtime = null; $exchange = null; $paper = null; $live = null; $nextMaintenance = 0.0; $hardCandidates = [];
                 $wallet = static function (string $venue, string $account) use (&$paper, &$live): void {
                     $paper?->requestCheck('wallet', $venue);
                     $live?->requestCheck('wallet', $venue, $account);
@@ -103,11 +103,14 @@ final class Application
                 $valuationAt=0;
                 $valuationSequence=null;
                 $valuationDirty=false;
-                $tick = function (Daemon $daemon, Config $config) use (&$db, &$backup, &$backupVerifier, &$hard, &$runtime, &$exchange, &$paper, &$live, &$nextMaintenance, &$hardCandidates, &$commercial, $wallet, &$valuationAt, &$valuationSequence, &$valuationDirty): void {
+                $tick = function (Daemon $daemon, Config $config) use (&$db, &$backup, &$backupVerifier, &$scheduledMaintenance, &$hard, &$runtime, &$exchange, &$paper, &$live, &$nextMaintenance, &$hardCandidates, &$commercial, $wallet, &$valuationAt, &$valuationSequence, &$valuationDirty): void {
+                    $tickStarted=hrtime(true);
                     if ($db === null) {
                         $db = new Database($config->dataDir.'/client.sqlite');
                         $backup = new Backup($db, $config->dataDir);
                         $backupVerifier = new BackupVerifier($config->dataDir,
+                            fn(string $level, string $event, array $context, string $message) => $daemon->log($level, $event, $context, $message));
+                        $scheduledMaintenance = new ScheduledMaintenance($config->dataDir,
                             fn(string $level, string $event, array $context, string $message) => $daemon->log($level, $event, $context, $message));
                         $hard = new HardPoints($db, $config->dataDir);
                         $hard->recover();
@@ -178,6 +181,7 @@ final class Application
                             if ($ops['accounts']) { VisualJobs::request($config,'valuations.record',$ops,false); }
                         }
                     } catch (Throwable) { /* A missing valuation cannot interrupt execution. */ }
+                    $scheduledMaintenance->poll($db,(hrtime(true)-$tickStarted)/1000000);
                     $now = hrtime(true) / 1e9;
                     if ($now < $nextMaintenance) { $backupVerifier->poll(); return; }
                     foreach ($backup->tick() as $reason => $snapshot) {
@@ -195,9 +199,9 @@ final class Application
                     $nextMaintenance = $now + 60;
                     $backupVerifier->poll();
                 };
-                $status = function () use (&$db, &$runtime, &$exchange, &$paper, &$live, &$commercial): array {
+                $status = function () use (&$db, &$runtime, &$exchange, &$paper, &$live, &$commercial, &$scheduledMaintenance): array {
                     $executionStatus = $live?->status();
-                    return ['ready'=>$db!==null,'live_order_execution'=>($executionStatus['writes_enabled'] ?? false) === true,'exchange_connected'=>!empty($exchange?->status()['accounts']),
+                    return ['maintenance'=>$scheduledMaintenance?->status(),'ready'=>$db!==null,'live_order_execution'=>($executionStatus['writes_enabled'] ?? false) === true,'exchange_connected'=>!empty($exchange?->status()['accounts']),
                         'exchange'=>$exchange?->status(), 'accounts'=>$db ? (int)$db->pdo()->query('SELECT COUNT(*) FROM exchange_accounts')->fetchColumn() : 0,
                         'commercial'=>$commercial?->status(), 'server'=>$runtime?->status(), 'paper_trading'=>$paper?->status(), 'live_execution'=>$executionStatus];
                 };
@@ -224,7 +228,7 @@ final class Application
                 $daemon = new Daemon($config, $tick, $status, $reload, [$console, 'write'], $refresh);
                 $daemon->setOwnerCheck(static function()use(&$commercial):bool { return $commercial?->owner()??false; });
                 $daemon->setStopHandler(function () use (&$live): void { $live?->stop(); });
-                $daemon->setShutdownHandler(function () use (&$paper, &$exchange, &$live, &$commercial, &$backupVerifier): void { $backupVerifier?->close(); $live?->close(); $paper?->close(); $commercial?->close($live?->commercialOutstanding() ?? []); $exchange?->close(); });
+                $daemon->setShutdownHandler(function () use (&$paper, &$exchange, &$live, &$commercial, &$backupVerifier, &$scheduledMaintenance): void { $scheduledMaintenance?->close(); $backupVerifier?->close(); $live?->close(); $paper?->close(); $commercial?->close($live?->commercialOutstanding() ?? []); $exchange?->close(); });
                 $daemon->setHandler(function (string $command, array $arguments) use (&$runtime, &$db, &$exchange, &$commercial, &$paper, &$live, $daemon, $config): array {
                     if ($db === null || $runtime === null) { throw new RuntimeException('Local storage is not ready.'); }
                     if (in_array($command,['reviews.account','reviews.action'],true)) {
