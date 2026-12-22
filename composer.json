@@ -41,6 +41,7 @@
         ]
     },
     "scripts": {
+        "test:durable-captures": "@php tests/durable-captures.php",
         "test:accounting-scale": "@php tests/accounting-scale.php",
         "test:execution-consistency": "@php tests/execution-consistency.php",
         "test:financial-correctness": "@php tests/financial-correctness.php",
@@ -215,6 +216,7 @@
         ],
         "test:m61a": ["@php tests/m61a.php", "@php tests/m61a-storage.php"],
         "test": [
+            "@test:durable-captures",
             "@php tests/scheduled-maintenance.php",
             "@php tests/storage-maintenance.php",
             "@php tests/performance-iteration.php",

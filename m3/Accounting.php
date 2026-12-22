@@ -410,7 +410,7 @@ final class Accounting
     private function replay(string $account,?callable $cooperate,?array $marketIds):void
     {
         // Only an isolated replay may yield while holding a write transaction.
-        if ($cooperate!==null && $this->db->path()!==':memory:') {
+        if ($cooperate!==null && !in_array($this->db->path(),[':memory:',''],true)) {
             throw new RuntimeException('Cannot yield while rebuilding a persistent ledger.');
         }
         $this->db->transaction(function () use ($account,$cooperate,$marketIds): void {

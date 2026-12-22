@@ -22,13 +22,13 @@ final class Database
             throw new RuntimeException('M1 requires PDO SQLite and BCMath.');
         }
         $directory = dirname($filename);
-        if ($filename !== ':memory:' && is_file($directory . '/backups/restore-pending.json')) {
+        if ($filename !== '' && $filename !== ':memory:' && is_file($directory . '/backups/restore-pending.json')) {
             throw new RuntimeException('Backup restore interrupted; run recover-backup --approve=yes.');
         }
         if ($readOnly && (is_link($filename) || !is_file($filename))) {
             throw new RuntimeException('Existing ledger required.');
         }
-        if (!$readOnly && $filename !== ':memory:' && !is_dir($directory) && !mkdir($directory, 0700, true) && !is_dir($directory)) {
+        if (!$readOnly && $filename !== '' && $filename !== ':memory:' && !is_dir($directory) && !mkdir($directory, 0700, true) && !is_dir($directory)) {
             throw new RuntimeException('Unable to create database directory.');
         }
         $options = [
@@ -57,9 +57,17 @@ final class Database
             WHERE json_extract(metadata_json,'$.m3.submission')='uncertain';
             CREATE INDEX IF NOT EXISTS operations_account_time ON operations(account_id,occurred_at,id);
             CREATE INDEX IF NOT EXISTS transfer_candidate_window ON operations(kind,currency,occurred_at,id)");
-        if ($filename !== ':memory:') {
+        if ($filename !== '' && $filename !== ':memory:') {
             @chmod($filename, 0600);
         }
+    }
+
+    /** SQLite owns this disk-backed temporary database and removes it on close. */
+    public static function temporary():self
+    {
+        $db=new self('');
+        $db->pdo()->exec('PRAGMA cache_size=-8192; PRAGMA temp_store=FILE; PRAGMA mmap_size=0; PRAGMA synchronous=FULL');
+        return $db;
     }
 
     public function pdo(): PDO { return $this->connection; }
@@ -184,7 +192,7 @@ final class Database
     {
         $level = $this->depth++;
         try {
-            $this->connection->exec($level === 0 ? 'BEGIN IMMEDIATE' : 'SAVEPOINT m1_' . $level);
+            $this->connection->exec($level === 0 ? ($this->readOnly?'BEGIN':'BEGIN IMMEDIATE') : 'SAVEPOINT m1_' . $level);
             try {
                 $result = $callback($this);
                 $this->connection->exec($level === 0 ? 'COMMIT' : 'RELEASE SAVEPOINT m1_' . $level);

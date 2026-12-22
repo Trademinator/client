@@ -193,6 +193,7 @@ final class Comptability implements StrategyAccountingPort, ProfitAccountingPort
             // identities explicitly present in this successfully applied snapshot receive receipts.
             $journal->recordClosures($market,$scan,$receipts,$batch['at_ms'],$this->verified[$account][$account],fn()=>$this->assertCurrent($market));
         }
+        $this->ownedReader?->acceptCapture($batch);
         return ['reconciled'=>true,'balances'=>$result['balances'],'at_ms'=>$batch['at_ms'],
             'financial_preparation'=>'shared_m3_completed'];
     }

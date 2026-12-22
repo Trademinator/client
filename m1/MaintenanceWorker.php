@@ -47,6 +47,14 @@ final class MaintenanceWorker
                         if($moved>0){$complete=false;}
                         unset($db);
                     }
+                    if($relative==='reconciliation/forward-history.sqlite' && $result['status']==='ok'){
+                        $spool=new \Trademinator\Client\M3\HistorySpool(dirname($path));$removed=0;$moved=0;
+                        for($batch=0;$batch<32;$batch++){
+                            if(!Resources::allow($dir,'maintenance')){$complete=false;break;}
+                            $moved=$spool->cleanup(256);$removed+=$moved;if($moved<256){break;}
+                        }
+                        if($moved===256){$complete=false;}$result['capture_records_removed']=$removed;unset($spool);
+                    }
                     $results[$relative]=$result;
                 } catch(Throwable $e) { $complete=false;$results[$relative]=['status'=>'error','error'=>$e->getMessage()]; }
             }

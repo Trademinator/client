@@ -19,7 +19,7 @@ final class InventoryPreview
 
     public function __construct(Database $live, string $account)
     {
-        $this->ephemeral = $live->path() === ':memory:';
+        $this->ephemeral = in_array($live->path(),[':memory:',''],true);
         $this->directory = $this->ephemeral
             ? sys_get_temp_dir().'/trademinator-inventory-'.bin2hex(random_bytes(12))
             : (realpath(dirname($live->path())) ?: dirname($live->path())).'/reconciliation';

@@ -13,7 +13,7 @@ final class WorkerBudget
             if ($value!=='-1' && (!preg_match('/^[1-9][0-9]{0,9}[KMG]?$/iD',$value) || ini_parse_quantity($value)<16777216)) { throw new \RuntimeException('Invalid process memory budget.'); }
             return $value;
         }
-        return match($role) { 'chart','valuation','backup','log'=>'256M','visual'=>'384M',default=>'512M' };
+        return match($role) { 'chart','valuation','backup','log','audit'=>'256M','visual'=>'384M',default=>'512M' };
     }
     public static function reserve(string $dir,string $role,int $seconds=1800):?string
     {

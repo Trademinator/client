@@ -42,6 +42,8 @@ final class CcxtSnapshot
         return await($this->reader->snapshot($context));
     }
 
+    public function acceptCapture(array $batch):void{$this->reader->acceptCapture($batch);}
+
     public function historyIdentity():string{return $this->reader->historyIdentity();}
     public function canUseTradeOverlap():bool{return $this->reader->supports('fetchOrderTrades');}
 

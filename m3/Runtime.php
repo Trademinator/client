@@ -245,6 +245,19 @@ final class Runtime
             }
             $context=$this->reconciler->context($id,$account);
             $context['cutoff_balances']=$balances;
+            if($this->clients[$id] instanceof CcxtAccount && is_file($this->db->path())){
+                $this->audits[$id]=compact('start','cutoff','guard')+['cpu'=>self::cpuMs(),'wait_ms'=>0,'interruptions'=>0];
+                $this->audits[$id]['reader']=new WeeklyWorker($this->dataDir,[
+                    'database'=>$this->db->path(),'directory'=>$this->dataDir,'id'=>$id,'cutoff'=>$cutoff,
+                    'expected'=>WeeklyWorker::stamp($this->db,$id),
+                    'exchange'=>$this->accountExchanges[$id],'settings'=>$this->settings,'account'=>$account,'context'=>$context
+                ],function(array $result)use($id):void{
+                    if(isset($result['history_requests'])){$this->weekly[$id]->observe((int)floor(microtime(true)*1000),[5=>$result['history_requests']]);}
+                    $this->finishAudit($id,$result);
+                });
+                $this->emit('info','weekly_review_started',['account_id'=>$id,'cutoff_ms'=>$cutoff],'Verifying frozen account history in a background worker.');
+                return;
+            }
             $snapshot=(new Ledger($this->db))->accountSnapshot($id,true);
             $this->audits[$id]=compact('start','cutoff','guard')+['cpu'=>self::cpuMs(),'wait_ms'=>0,'interruptions'=>0];
             Loop::futureTick(function()use($id,$account,$snapshot,$context,$start,$cutoff):void {
@@ -265,17 +278,20 @@ final class Runtime
                         'cutoff_ms'=>$cutoff],'Verifying frozen account history.');
                     $reader=($this->factory)($this->accountExchanges[$id],$this->settings,$account);
                     $this->audits[$id]['reader']=$reader;
+                    if($reader instanceof CcxtAccount){$reader->historyDirectory($this->dataDir.'/reconciliation');}
                     $batch=await($reader->weeklyHistory($context));
                     if ($this->closed) { throw new RuntimeException('Review stopped.'); }
                     if (method_exists($reader,'snapshotProgress')) {
                         $this->weekly[$id]->observe((int)floor(microtime(true)*1000),[5=>$reader->snapshotProgress()['requests_started']??0]);
                     }
-                    return $audit->compare($batch,function():void {
+                    $result=$audit->compare($batch,function():void {
                         $deferred=new \React\Promise\Deferred();
                         Loop::futureTick(static fn()=>$deferred->resolve(null));
                         await($deferred->promise());
                         if ($this->closed) { throw new RuntimeException('Review stopped.'); }
                     });
+                    if($result['reconciled'] && $reader instanceof CcxtAccount){$reader->acceptCapture(['complete'=>true]+$batch);}
+                    return $result;
                 })();
                 $promise->then(fn(array $result)=>$this->finishAudit($id,$result),
                     fn(Throwable $error)=>$this->finishAudit($id,['reconciled'=>false,'reason'=>'incomplete_review',
@@ -302,7 +318,7 @@ final class Runtime
         try {
             $duration=max(1,$end-$start);
             $run=$this->audits[$id];
-            $result['cpu_fraction']=min(1,max(0,self::cpuMs()-($run['cpu']??self::cpuMs()))/$duration);
+            $result['cpu_fraction']??=min(1,max(0,self::cpuMs()-($run['cpu']??self::cpuMs()))/$duration);
             $result['interruptions']=$run['interruptions']??0;
             $result['lease_wait_ms']=$run['wait_ms']??0;
             $this->weekly[$id]->finish($start,$end,$result);
@@ -345,10 +361,17 @@ final class Runtime
             $this->syncs[$id] = ['started_at_ms' => $now, 'stage' => 'prepare_reconciliation', 'next_log_at_ms' => $now + self::PROGRESS_INTERVAL_MS];
             $this->states[$id]['due'] = $now + $this->settings['sync_interval_ms'];
             $this->emit('info', 'exchange_sync_started', ['account_id' => $id], 'Synchronizing exchange account; collecting authoritative REST history.');
-            $promise = async(function () use ($id, $account, $captureState): array {
+            $historyContext=null;
+            $promise = async(function () use ($id, $account, $captureState, &$historyContext): array {
                 $context = $this->reconciler->context($id, $account);
                 $context['transfer_since_ms'] = $context['since_ms'];
-                if (!$this->reviews->waiting($id) && $this->states[$id]['cursor_ms'] !== null && !($this->hard?->verificationPending($id) ?? false)) {
+                if($this->clients[$id] instanceof CcxtAccount){
+                    $context['reader_identity']=$this->clients[$id]->historyIdentity();
+                    $context=HistoryWatermark::context($this->db,$id,$context,$this->settings,
+                        $this->states[$id]['cursor_ms']===null || $this->reviews->waiting($id) || ($this->hard?->verificationPending($id)??false)
+                            || !$this->clients[$id]->supports('fetchOrderTrades'),$this->settings['overlap_ms']);
+                    $historyContext=$context;
+                } elseif (!$this->reviews->waiting($id) && $this->states[$id]['cursor_ms'] !== null && !($this->hard?->verificationPending($id) ?? false)) {
                     $context['since_ms'] = max($context['since_ms'], $this->states[$id]['cursor_ms'] - $this->settings['overlap_ms']);
                 }
                 if (!$this->reviews->waiting($id) && $this->states[$id]['cursor_ms'] === null && $this->accountExchanges[$id] === 'ndax'
@@ -426,7 +449,7 @@ final class Runtime
                     }));
             })();
             $this->tasks[$id] = $promise;
-            $promise->then(function (array $batch) use ($id, $account, $generation, $eventSequence, $invalidation, $lease): void {
+            $promise->then(function (array $batch) use ($id, $account, $generation, $eventSequence, $invalidation, $lease, &$historyContext): void {
                 if ($this->closed || $generation !== $this->generation[$id]) {
                     $lease->close();
                     unset($this->financialLeases[$id]);
@@ -473,6 +496,11 @@ final class Runtime
                     $this->states[$id] = array_replace($this->states[$id], $financial, ['quotes' => $batch['quotes'] ?? $this->states[$id]['quotes'],'rest_ok' => $result['reconciled'],'state' => $result['reconciled'] ? 'READY' : (isset($result['review_required'])?'REVIEW_REQUIRED':'RECONCILING'),'warning' => $result['reconciled'] ? null : ($result['review_required']??'wallet_discrepancy'),'failures' => 0,'due' => (int)floor(microtime(true) * 1000) + $this->settings['sync_interval_ms']]);
                     if ($result['reconciled']) {
                         $this->states[$id]['cursor_ms'] = $batch['started_at_ms'] ?? $batch['at_ms'];
+                        if($historyContext!==null){$this->db->transaction(function()use($id,$historyContext,$batch):void{
+                            $this->financialLeases[$id]->assertHeld($this->db);
+                            HistoryWatermark::remember($this->db,$id,$historyContext,$batch);
+                        });}
+                        if($this->clients[$id] instanceof CcxtAccount){$this->clients[$id]->acceptCapture($batch);}
                     }
                     $this->transferCandidates = $result['transfer_candidates'];
                     $this->transferBlocks = $result['transfer_blocks'];

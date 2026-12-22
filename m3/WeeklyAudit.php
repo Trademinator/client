@@ -13,9 +13,8 @@ final class WeeklyAudit
         if ($since<0 || $since>$cutoff) { throw new RuntimeException('Invalid historical boundary.'); }
     }
 
-    private function index(array $rows,bool $trade):array
+    private function index(iterable $rows,bool $trade):iterable
     {
-        $result=[];
         $fields=$trade?['id','order','symbol','side','timestamp','amount','price','cost','fees']:
             ['id','kind','currency','timestamp','amount','fees'];
         foreach ($rows as $row) {
@@ -32,10 +31,8 @@ final class WeeklyAudit
             foreach ($value['fees'] as &$fee) { ksort($fee); }
             unset($fee);
             sort($value['fees']);
-            if (isset($result[$key]) && $result[$key]!==$value) { throw new RuntimeException('Conflicting activity identity.'); }
-            $result[$key]=$value;
+            yield $key=>$value;
         }
-        return $result;
     }
 
     private static function projection(Ledger $ledger,string $id):array
@@ -64,7 +61,7 @@ final class WeeklyAudit
             || !is_array($batch['trades']??null) || !is_array($batch['operations']??null)) {
             throw new RuntimeException('Weekly history is incomplete.');
         }
-        $copy=new Database(':memory:');
+        $copy=Database::temporary();
         $ledger=new Ledger($copy);
         $ledger->restoreAccountSnapshot($this->snapshot);
         $id=$this->snapshot['account']['id'];
@@ -72,12 +69,12 @@ final class WeeklyAudit
         // Its confirmations must also come from the frozen prefix.
         $batch=(new MovementDecisions($copy))->prepare($id,['complete'=>true]+$batch);
         $markets=array_column($this->snapshot['markets'],'symbol','id');
-        $local=['trades'=>[],'operations'=>[]];
+        $local=['trades'=>(function(){
         foreach ($this->snapshot['orders'] as $order) {
             $fills=Numbers::decode($order['metadata_json'])['m3']['fills']??[];
             $quantity='0';$cost='0';
             foreach ($fills as $fill) {
-                $local['trades'][]=$fill;
+                yield $fill;
                 $quantity=Numbers::add($quantity,$fill['amount']);
                 $cost=Numbers::add($cost,$fill['cost']);
             }
@@ -85,11 +82,13 @@ final class WeeklyAudit
                 throw new RuntimeException('Incomplete local fill history.');
             }
         }
+        })(),'operations'=>(function(){
         foreach ($this->snapshot['operations'] as $operation) {
             $meta=Numbers::decode($operation['metadata_json'])['m3']??[];
             if (($meta['origin']??null)==='user_adjustment') { continue; }
-            $local['operations'][]=$meta['evidence']??throw new RuntimeException('Unverified local funding.');
+            yield $meta['evidence']??throw new RuntimeException('Unverified local funding.');
         }
+        })()];
         $issues=[];$affected=[];$counts=[];
         $flag=function(string $reason,array $symbols)use(&$issues,&$affected,$markets):void {
             $issues[$reason]=1+($issues[$reason]??0);
@@ -111,13 +110,24 @@ final class WeeklyAudit
         }
         foreach ($local as $kind=>$rows) {
             $trade=$kind==='trades';
-            $expected=$this->index($rows,$trade);
-            $actual=$this->index($batch[$kind],$trade);
-            $counts[$kind]=count($actual);
-            foreach ($expected+$actual as $key=>$_) {
-                if (($expected[$key]??null)===($actual[$key]??null)) { continue; }
-                $both=array_filter([$expected[$key]??null,$actual[$key]??null]);
-                $problem=!isset($expected[$key])?'missing_local':(!isset($actual[$key])?'missing_exchange':'changed');
+            $p=$copy->pdo();
+            $p->exec('CREATE TEMP TABLE IF NOT EXISTS comparison(side INTEGER,identity TEXT,payload TEXT,PRIMARY KEY(side,identity)); DELETE FROM comparison');
+            $find=$p->prepare('SELECT payload FROM comparison WHERE side=? AND identity=?');
+            $put=$p->prepare('INSERT OR IGNORE INTO comparison VALUES(?,?,?)');
+            foreach([$rows,$batch[$kind]] as $side=>$input){
+                foreach($this->index($input,$trade) as $key=>$value){
+                    $payload=Numbers::json($value);$find->execute([$side,$key]);$old=$find->fetchColumn();
+                    if($old!==false && $old!==$payload){throw new RuntimeException('Conflicting activity identity.');}
+                    $put->execute([$side,$key,$payload]);
+                }
+            }
+            $counts[$kind]=(int)$p->query('SELECT COUNT(*) FROM comparison WHERE side=1')->fetchColumn();
+            $different=$p->query('SELECT e.payload expected,a.payload actual FROM comparison e LEFT JOIN comparison a ON a.side=1 AND e.identity=a.identity
+                WHERE e.side=0 AND (a.identity IS NULL OR a.payload<>e.payload)
+                UNION ALL SELECT NULL,a.payload FROM comparison a WHERE a.side=1 AND NOT EXISTS(SELECT 1 FROM comparison e WHERE e.side=0 AND e.identity=a.identity)');
+            foreach($different as $row){
+                $both=[];foreach(['expected','actual'] as $column){if($row[$column]!==null){$both[]=Numbers::decode($row[$column]);}}
+                $problem=$row['expected']===null?'missing_local':($row['actual']===null?'missing_exchange':'changed');
                 $flag($kind.'_'.$problem,$trade?array_column($both,'symbol'):$funding($both));
             }
         }

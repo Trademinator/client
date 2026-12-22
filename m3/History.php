@@ -15,15 +15,46 @@ final class History
     }
     public function hasArchives(): bool
     {
-        foreach ($this->db->pdo()->query('SELECT hard_t0_json FROM exchange_accounts')->fetchAll() as $row) {
+        foreach ($this->db->pdo()->query('SELECT hard_t0_json FROM exchange_accounts') as $row) {
             if (in_array(Numbers::decode($row['hard_t0_json'])['kind']??null,['HardH0','HardT1'],true)) {
                 return true;
             }
         }return false;
     }
+    /** Matching needs operations, not hydrated orders, checkpoints or a replay of every wallet. */
+    public function operationSource():Database
+    {
+        $out=Database::temporary();$p=$out->pdo();
+        $copy=static function(string $table,iterable $rows)use($p):void{
+            $insert=null;
+            foreach($rows as $row){
+                if($table==='operations'){$meta=Numbers::decode($row['metadata_json']);unset($meta['m3']['profit_accounting'],$meta['m3']['receipt_storage']);$row['metadata_json']=Numbers::json($meta);}
+                $insert??=$p->prepare('INSERT OR IGNORE INTO '.$table.'('.implode(',',array_keys($row)).') VALUES('.implode(',',array_fill(0,count($row),'?')).')');
+                $insert->execute(array_values($row));
+            }
+        };
+        $this->db->transaction(function()use($out,$copy):void{
+            $out->transaction(function()use($copy):void{
+                foreach(['exchange_accounts','markets','operations'] as $table){$copy($table,$this->db->pdo()->query('SELECT * FROM '.$table));}
+                foreach($this->db->pdo()->query('SELECT id,hard_t0_json FROM exchange_accounts') as $account){
+                    $point=Numbers::decode($account['hard_t0_json']);$visited=[];
+                    while(in_array($point['kind']??null,['HardH0','HardT1'],true)){
+                        $id=$point['hardpoint_id'];
+                        if(isset($visited[$id])){throw new RuntimeException('Cyclic hard-point ancestry.');}$visited[$id]=true;
+                        $hard=(new \Trademinator\Client\M1\HardPoints($this->db,$this->dataDir))->verify($account['id'],$id);
+                        $snapshot=$hard['snapshot'];
+                        $copy('markets',$snapshot['markets']);$copy('operations',$snapshot['operations']);
+                        $point=Numbers::decode($snapshot['account']['hard_t0_json']);
+                        unset($hard,$snapshot);
+                    }
+                }
+            });
+        });
+        return $out;
+    }
     public function expand(bool $rebuild = true): Database
     {
-        $out = new Database(':memory:');
+        $out = Database::temporary();
         $target = new Ledger($out);
         $ledger = new Ledger($this->db);
         foreach ($this->db->pdo()->query('SELECT id FROM exchange_accounts')->fetchAll(\PDO::FETCH_COLUMN) as $account) {

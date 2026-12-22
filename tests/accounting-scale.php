@@ -62,7 +62,7 @@ try{
  (new Reconciler($db))->invalidate($cash);
  rejects(fn()=>$db->transaction(fn()=>HistoryWatermark::remember($db,$cash,$full,['complete'=>true,'started_at_ms'=>$now])),'unreconciled wallet cannot advance history coverage');
  $spool=new HistorySpool($root.'/pages');$rows=[['id'=>'1','timestamp'=>1,'amount'=>'0.000000000000000000000001']];$spool->page('scan',1,['fromId'=>'1'],$rows);unset($spool);$spool=new HistorySpool($root.'/pages');
- check($spool->load('scan')['rows']===$rows && $spool->load('scan')['cursor']===1,'bounded forward pages survive restart without decimal loss');
+ check(iterator_to_array($spool->rows('scan'),false)===$rows && $spool->load('scan')['cursor']===1,'bounded forward pages survive restart without decimal loss');
  rejects(fn()=>$spool->page('scan',2,[],[['id'=>'1','timestamp'=>1,'amount'=>'2']]),'conflicting staged identity is rejected');
  check($spool->load('scan')['cursor']===1,'failed staged batch rolls back its continuation cursor');$spool->discard('scan');check($spool->load('scan')===null,'completed staging can be discarded without financial writes');
  $remote=new class {
@@ -77,7 +77,7 @@ try{
  $reader->historyDirectory($root.'/pagination');$method=new ReflectionMethod($reader,'history');
  rejects(fn()=>$method->invoke($reader,'fetch_my_trades','XRP/USD',0),'first bounded backfill remains incomplete');
  rejects(fn()=>$method->invoke($reader,'fetch_my_trades','XRP/USD',0),'next backfill resumes but does not claim premature completion');
- $history=$method->invoke($reader,'fetch_my_trades','XRP/USD',0);
+ $history=iterator_to_array($method->invoke($reader,'fetch_my_trades','XRP/USD',0),false);
  check(array_column($history,'id')===['1','2','3'] && $remote->since===[0,2,3],'real history collector resumes forward pages and deduplicates timestamp overlap');
  $pool=[];for($i=4999;$i>=0;$i--){$pool['lot'.$i]=['currency'=>'XRP','quantity'=>'1','acquired_at'=>Numbers::iso($i+1)];}
  $active=new ActiveLots($pool);$ordered=true;

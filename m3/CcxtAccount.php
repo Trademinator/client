@@ -18,6 +18,23 @@ final class CcxtAccount
     private ?object $pro = null;
     private array $options;
     private ?HistorySpool $historySpool=null;
+    private array $captureScans=[];
+    private array $captureRanges=[];
+    private string $captureBoundary='';
+    /** Called only after the owner has accepted exact reconciliation. */
+    public function acceptCapture(array $batch):void
+    {
+        if(($batch['complete']??false)!==true || ($batch['capture_identity']??null)!==$this->historyIdentity()){return;}
+        foreach($batch['capture_scans']??[] as $id){$this->historySpool?->discard($id);}
+        foreach($batch['capture_ranges']??[] as $id){$this->historySpool?->acceptRange($id);}
+    }
+    private function beginCapture(array $context):void
+    {
+        $this->captureScans=$this->captureRanges=[];
+        $this->historySpool?->cleanup();
+        $this->captureBoundary=hash('sha256',Numbers::json([$context['since_ms']??null,$context['transfer_since_ms']??null,
+            $context['history_proof']['boundary']??null,isset($context['cutoff_ms'])?'weekly':'wallet',$this->account,$this->settings,Profit::identity(),FinancialSemantics::VERSION]));
+    }
     public function historyIdentity():string{return hash('sha256',Numbers::json([$this->exchange,$this->account['account_id']??null,$this->rest->apiKey??null,$this->rest->uid??null]));}
     public function historyDirectory(string $directory):void{$this->historySpool=new HistorySpool($directory);}
     private array $requestContext = [];
@@ -74,6 +91,7 @@ final class CcxtAccount
     {
         return async(function () use ($context, $ndaxCheckpoint): array {
             $started = (int)floor(microtime(true) * 1000);
+            $this->beginCapture($context);
             $this->requestContext = [];
             $this->progress = ['requests_started' => 0, 'requests_finished' => 0];
             $cryptocom = $this->rest instanceof CryptocomReadClient;
@@ -93,9 +111,7 @@ final class CcxtAccount
                     }
                 }
                 $this->rest->cryptocom_begin_capture();
-                $cryptoHistory = new CryptocomHistory(
-                    fn (string $method, array $args, array $meta): mixed => $this->read($method, $args, $meta),
-                    $this->settings['history_limit'], $this->settings['history_max_pages']);
+                $cryptoHistory = $this->cryptoCollector($cryptoSince,$cryptoUntil);
             }
             $loaded = $this->read('load_markets');
             $balanceBefore = Normalize::balances($this->read('fetch_balance', [], ['phase' => 'opening_balance']));
@@ -356,7 +372,7 @@ final class CcxtAccount
                 }
             }
             $at = (int)floor(microtime(true) * 1000);
-            return ['at_ms' => $at,'started_at_ms' => $started,'since_ms' => $since,'balances' => $balance,'orders' => array_values($orders),'trades' => array_values($trades),
+            return ['capture_identity'=>$this->historyIdentity(),'capture_scans'=>array_keys($this->captureScans),'capture_ranges'=>array_keys($this->captureRanges),'at_ms' => $at,'started_at_ms' => $started,'since_ms' => $since,'balances' => $balance,'orders' => array_values($orders),'trades' => array_values($trades),
                 'ndax_cad_tickets' => $tickets ?? [],
                 'operations' => array_values($operations),'transfer_labels' => $transferLabels,
                 'unclassified_movements' => array_values($unclassifiedMovements),
@@ -384,6 +400,7 @@ final class CcxtAccount
     {
         $operations=$transferLabels=$unclassifiedMovements=[];
         $ledgerRows=$this->history('fetch_ledger', null, $ledgerSince);
+        if(!is_array($ledgerRows)){$ledgerRows=iterator_to_array($ledgerRows,false);}
         $referenceCounts=[];
         foreach ($ledgerRows as $row) {
             if (is_string($row['referenceId']??null) && $row['referenceId']!=='') {
@@ -449,6 +466,7 @@ final class CcxtAccount
     public function weeklyHistory(array $context):PromiseInterface
     {
         return async(function () use ($context):array {
+            $this->beginCapture($context);
             $this->progress=['requests_started'=>0,'requests_finished'=>0];
             $since=$context['since_ms'];
             $until=$context['cutoff_ms']+1;
@@ -457,8 +475,7 @@ final class CcxtAccount
             if ($this->rest instanceof CryptocomReadClient) {
                 CryptocomHistory::requireCoverage($since,$until);
                 $this->rest->cryptocom_begin_capture();
-                $history=new CryptocomHistory(fn($method,$args,$meta)=>$this->read($method,$args,$meta),
-                    $this->settings['history_limit'],$this->settings['history_max_pages']);
+                $history=$this->cryptoCollector($since,$until);
                 $trades=array_column($history->collect('trades',$since,$until),'data');
                 foreach (['deposits'=>'deposit','withdrawals'=>'withdrawal'] as $kind=>$type) {
                     foreach ($history->collect($kind,$since,$until) as $entry) {
@@ -507,7 +524,7 @@ final class CcxtAccount
                 }
             }
             $within=static fn($row)=>$row['timestamp']>=$since && $row['timestamp']<$until;
-            return ['history_complete'=>true,'since_ms'=>$since,'at_ms'=>(int)floor(microtime(true)*1000),
+            return ['capture_identity'=>$this->historyIdentity(),'capture_scans'=>array_keys($this->captureScans),'capture_ranges'=>array_keys($this->captureRanges),'history_complete'=>true,'since_ms'=>$since,'at_ms'=>(int)floor(microtime(true)*1000),
                 'trades'=>array_values(array_filter($trades,$within)),'operations'=>array_values(array_filter($operations,$within)),
                 'unclassified_movements'=>array_values(array_filter($reviews,$within)),
                 'movement_scope'=>['account'=>$this->account['account_id'],'exchange'=>$this->exchange,'since_ms'=>$since]]+$extra;
@@ -607,16 +624,69 @@ final class CcxtAccount
     {
         return $this->failureContexts[$error] ?? [];
     }
+    private function cryptoCollector(int $since,int $until):CryptocomHistory
+    {
+        $prefix=$this->capturePrefix('cryptocom',$since,$until);$requests=[];
+        return new CryptocomHistory(function($method,$args,$meta)use($since,$prefix,&$requests){
+            $kind=$args[0];$requests[$kind]??=0;
+            if(in_array($kind,['trades','ledger'],true) && bccomp($args[2],bcmul((string)$prefix,'1000000',0),0)<=0){
+                return $this->cachedHistoryRead('cryptocom:'.$kind.':'.$since.':'.$prefix,$method,$args,$meta,$requests[$kind]);
+            }
+            // Funding status and page offsets can change. Never reuse these as fresh evidence.
+            if($requests[$kind]++ >= $this->settings['history_max_pages']){throw new RuntimeException('Crypto.com history page budget exhausted; history is incomplete.');}
+            return $this->read($method,$args,$meta);
+        },$this->settings['history_limit'],$this->settings['history_max_pages'],$prefix,true);
+    }
+    /** Cache only immutable trade/ledger ranges. Open orders and funding remain fresh. */
+    private function capturePrefix(string $kind,int $since,int $until):int
+    {
+        if($this->historySpool===null){return $until;}
+        $id=hash('sha256',Numbers::json([$this->historyIdentity(),$this->captureBoundary,$kind,$since]));
+        $this->captureRanges[$id]=true;
+        return $this->historySpool->range($id,$until);
+    }
+    private function cachedHistoryRead(string $source,string $method,array $args,array $meta,int &$requests):mixed
+    {
+        $stage=$this->historySpool?->active(hash('sha256',Numbers::json([$this->historyIdentity(),$this->captureBoundary,$source])));
+        $id=hash('sha256',Numbers::json([$method,$args]));
+        if($stage!==null){
+            $this->captureScans[$stage]=true;
+            $cached=$this->historySpool->record($stage,$id);
+            if($cached!==null){return $cached['response'];}
+        }
+        if($requests >= $this->settings['history_max_pages']){throw new RuntimeException('History page budget exhausted; history is incomplete.');}
+        ++$requests;$result=$this->read($method,$args,$meta);
+        if($stage!==null){$this->historySpool->page($stage,null,[],[['id'=>$id,'response'=>$result]]);}
+        return $result;
+    }
     private function krakenHistory(string $kind,int $since,int $until):array
     {
+        $prefix=$this->capturePrefix('kraken:'.$kind,$since,$until);
+        $rows=$this->krakenRange($kind,$since,$prefix,true);
+        if($prefix<$until){
+            // Kraken rounds endpoints to seconds. Re-fetch the boundary and verify overlap.
+            $byId=[];foreach($rows as $row){$byId[$row['id']]=$row;}
+            foreach($this->krakenRange($kind,max($since,$prefix-2000),$until,false) as $row){
+                if(isset($byId[$row['id']]) && $byId[$row['id']]!==$row){throw new RuntimeException('Conflicting Kraken capture boundary.');}
+                $byId[$row['id']]=$row;
+            }
+            $rows=array_values($byId);
+        }
+        return $rows;
+    }
+    private function krakenRange(string $kind,int $since,int $until,bool $cache):array
+    {
+        $requests=0;
         $cursor=null;$cursors=[];$seen=[];$result=[];
         // No custom filters or legacy cursors may narrow account history.
         $method=$kind==='trades'?'fetch_my_trades':'fetch_ledger';
         if (($this->account['history_params'][$method]??[])!==[]) {
             throw new RuntimeException('Kraken account history requires the built-in cursor policy.');
         }
-        for ($page=1;$page<=$this->settings['history_max_pages'];++$page) {
-            $batch=$this->read('kraken_history_page',[$kind,$since,$until,$cursor],
+        for ($page=1;;++$page) {
+            $reader=$cache ? function($method,$args,$meta)use($kind,$since,$until,&$requests){return $this->cachedHistoryRead('kraken:'.$kind.':'.$since.':'.$until,$method,$args,$meta,$requests);}
+                : function($method,$args,$meta)use(&$requests){if($requests++ >= $this->settings['history_max_pages']){throw new RuntimeException('History page budget exhausted; history is incomplete.');}return $this->read($method,$args,$meta);};
+            $batch=$reader('kraken_history_page',[$kind,$since,$until,$cursor],
                 ['phase'=>$kind==='trades'?'kraken_trades':'kraken_wallet_ledger','page'=>$page,
                     'limit'=>$kind==='trades'?KrakenReadClient::TRADE_LIMIT:KrakenReadClient::LEDGER_LIMIT,
                     'pagination_mode'=>'cursor','cursor_present'=>$cursor!==null]);
@@ -643,7 +713,7 @@ final class CcxtAccount
     }
 
     /** Bounded overlapping pagination; full or non-progressing pages never become a complete history. */
-    private function history(string $method, ?string $symbol, ?int $since, ?string $orderId = null): array
+    private function history(string $method, ?string $symbol, ?int $since, ?string $orderId = null): iterable
     {
         $config = $this->account['history_params'][$method] ?? [];
         $mode = $config['mode'] ?? 'time';
@@ -682,12 +752,19 @@ final class CcxtAccount
         $result = [];
         $seen = [];
         $cursor = $since;
-        $stage=$this->historySpool!==null && in_array($mode,['time','forward_id'],true) && $method==='fetch_my_trades'
-            ?hash('sha256',Numbers::json([$this->historyIdentity(),$method,$symbol,$since,$mode,$params,$config,Profit::identity()])):null;
+        $mutable=in_array($method,['fetch_deposits','fetch_withdrawals','fetch_ledger'],true);
+        $stage=$this->historySpool!==null && ($mutable || ((in_array($mode,['time','forward_id'],true) || $bitsoTrades) && $method==='fetch_my_trades'))
+            ?hash('sha256',Numbers::json([$this->historyIdentity(),$this->captureBoundary,$method,$symbol,$since,$mode,$params,$config,Profit::identity(),$mutable?bin2hex(random_bytes(16)):null])):null;
+        $resumeParams=null;
+        if($stage!==null){$stage=$this->historySpool->active($stage);}
         if($stage!==null && ($saved=$this->historySpool->load($stage))!==null){
-            $cursor=$saved['cursor'];$params=$saved['params'];$result=$saved['rows'];
-            foreach($result as $row){$seen[Normalize::id($row['id']??null)]=$row;}
+            if($saved['cursor']!==null || $saved['params']!==[]){
+                $cursor=$saved['cursor'];
+                if($bitsoTrades && isset($saved['params']['marker'])){$resumeParams=$saved['params'];}
+                else{$params=$saved['params'];}
+            }
         }
+        if($stage!==null){$this->captureScans[$stage]=true;}
         for ($page = 0;$page < $this->settings['history_max_pages'];$page++) {
             $requestSince = $mode === 'time' ? $cursor : null;
             $arguments = $orderId === null ? [$symbol, $requestSince, $limit, $params]
@@ -700,12 +777,14 @@ final class CcxtAccount
             if (!is_array($rows)) {
                 throw new RuntimeException('Invalid history page.');
             }
+            $joined=false;
             $new = 0;
             $min = PHP_INT_MAX;
             $max = 0;
             $edge = null;
             foreach ($rows as $row) {
                 $id = Normalize::id($row['id'] ?? null);
+                if($stage!==null && !isset($seen[$id])){$old=$this->historySpool->record($stage,$id);if($old!==null){$seen[$id]=$bitsoTrades?Normalize::trade($old):$old;$joined=true;}}
                 $timestamp = Normalize::timestamp($row);
                 $min = min($min, $timestamp);
                 $max = max($max, $timestamp);
@@ -716,7 +795,7 @@ final class CcxtAccount
                     throw new RuntimeException('Bitso transfer changed during pagination; repeat the account snapshot.');
                 }
                 $evidence = $bitsoTrades ? Normalize::trade($row) : (($bitsoTransfers || $stage!==null) ? $row : true);
-                if($stage!==null && isset($seen[$id]) && $seen[$id]!==$row){throw new RuntimeException('Conflicting resumed trade history.');}
+                if($stage!==null && !$bitsoTrades && isset($seen[$id]) && $seen[$id]!==$row){throw new RuntimeException('Conflicting staged history identity.');}
                 if ($bitsoTrades && isset($seen[$id]) && $seen[$id] !== $evidence) {
                     throw new RuntimeException('Conflicting exchange trade identity.');
                 }
@@ -724,12 +803,24 @@ final class CcxtAccount
                     $seen[$id] = $evidence;
                     $new++;
                     if ($since === null || $timestamp >= $since) {
-                        $result[] = $row;
+                        if($stage===null){$result[] = $row;}
                     }
                 }
             }
+            if($resumeParams!==null){
+                // Reconnect a freshly fetched backward head to the durable older prefix.
+                $this->historySpool->page($stage,$cursor,$resumeParams,$rows);
+                $seen=[];
+                if($joined){$params=$resumeParams;$resumeParams=null;continue;}
+                if(count($rows)<$limit || $edge===null){throw new RuntimeException('Bitso history no longer joins the saved capture.');}
+                $params['marker']=$edge['id'];continue;
+            }
             if ($mode === 'all' || count($rows) < $limit || ($mode === 'backward_id' && $since !== null && $min < $since)) {
-                if($stage!==null){$this->historySpool->discard($stage);}
+                if($stage!==null){
+                    // Preserve the last full-page cursor: retry re-reads the mutable tail.
+                    $this->historySpool->page($stage,$cursor,$params,$rows);
+                    return $this->historySpool->rows($stage,$since);
+                }
                 return $result;
             }
             if ($new === 0 || $edge === null) {
@@ -745,9 +836,9 @@ final class CcxtAccount
             } else {
                 throw new RuntimeException('Unsupported history pagination mode.');
             }
-            if($stage!==null){$this->historySpool->page($stage,$cursor,$params,array_values(array_filter($rows,static fn($row)=>$since===null || Normalize::timestamp($row)>=$since)));}
+            if($stage!==null){$this->historySpool->page($stage,$cursor,$params,$rows);$seen=[];}
         }
-        throw new RuntimeException($stage!==null?'History page budget exhausted; saved forward pages will resume on retry; reconciliation remains incomplete.':'History page budget exhausted; history is incomplete.');
+        throw new RuntimeException($stage!==null && !$mutable?'History page budget exhausted; saved trade pages will resume on retry; reconciliation remains incomplete.':'History page budget exhausted; history is incomplete.');
     }
     public function resetWebSocket(): void
     {

@@ -20,7 +20,7 @@ final class Transfers
     {
         if ($this->dataDir!==null && (new History($this->db,$this->dataDir))->hasArchives()) {
             // Matching needs immutable operation evidence, not a new accounting projection.
-            return (new History($this->db,$this->dataDir))->expand(false);
+            return (new History($this->db,$this->dataDir))->operationSource();
         }
         return $this->db;
     }

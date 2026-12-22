@@ -21,7 +21,7 @@ final class CryptocomHistory
     private readonly array $scope;
 
     public function __construct(private readonly Closure $read, private readonly int $limit,
-        private readonly int $maxPages)
+        private readonly int $maxPages, private readonly ?int $prefixUntil=null, private readonly bool $externalBudget=false)
     {
         if ($limit < 1 || $limit > 1000 || $maxPages < 1 || $maxPages > 10000) {
             throw new RuntimeException('Invalid Crypto.com history budget.');
@@ -81,7 +81,7 @@ final class CryptocomHistory
 
     private function page(string $kind, string $from, string $to, int $limit, int $page = 0): array
     {
-        if ($this->stats[$kind]['requests'] >= $this->maxPages) {
+        if (!$this->externalBudget && $this->stats[$kind]['requests'] >= $this->maxPages) {
             throw new RuntimeException('Crypto.com history page budget exhausted; history is incomplete.');
         }
         ++$this->stats[$kind]['requests'];
@@ -121,6 +121,7 @@ final class CryptocomHistory
         $seen = $leaves = [];
         for ($start = $since; $start < $until; $start = $end) {
             $end = min($until, $start + self::WINDOW_MS);
+            if($this->prefixUntil!==null && $start<$this->prefixUntil){$end=min($end,$this->prefixUntil);}
             ++$this->stats[$kind]['windows'];
             $stack = [[bcmul((string)$start, '1000000', 0), bcmul((string)$end, '1000000', 0)]];
             while ($stack !== []) {
