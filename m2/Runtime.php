@@ -65,7 +65,7 @@ final class Runtime
     private function buildApi(array $settings): ?object
     {
         if (!($settings['enabled'] ?? false)) { return null; }
-        return new ServerApi(new Transport($settings['url'], $settings['token'], $settings['timeout_ms'], instanceId: $settings['instance_id'] ?? null));
+        return new ServerApi(new Transport($settings['url'], $settings['token'], $settings['timeout_ms'], instanceId: $settings['instance_id'] ?? null), $settings['data_dir'] ?? null);
     }
 
     public function reconfigure(array $settings): void
@@ -221,7 +221,7 @@ final class Runtime
         if ($kind === 'market' && isset($this->settings['data_dir'])) {
             $market = $this->markets->get($context['market_id']);
             $authority = CommercialState::read(CommercialState::directory($this->settings['data_dir']).'/snapshot.json');
-            if (!CommercialState::permits($authority, $market['exchange'], $market['symbol'], 'intelligence', intdiv($nowMs, 1000))) {
+            if (Emergency::blocked($this->settings['data_dir'],$market) || !CommercialState::permits($authority, $market['exchange'], $market['symbol'], 'intelligence', intdiv($nowMs, 1000))) {
                 unset($this->cache[$market['id']]);
                 $this->warnings[$market['id']] = 'commercial_permission_required';
                 return;

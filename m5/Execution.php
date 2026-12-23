@@ -56,6 +56,54 @@ final class Execution
             :$this->accounting->reconcile($m,$ids,$after,$retained);
     }
 
+    /** Disputes never authorize the normal all-orders replacement path. */
+    public function cancelManaged(array $market):void
+    {
+        $m=Journal::market($market);
+        $this->owned($m,function()use($m):void {
+            $cycle=$this->journal->state($m);
+            $ids=$cycle['exchange_ids']??[];
+            $open=$this->exchange->openOrders($m);
+            $retained=[];$failed=false;
+            foreach ($open as $id) {
+                try {
+                    $identity=$this->journal->identity($m,$id);
+                    $row=$this->exchange->order($m,$id);
+                    if ($this->terminal($row,$id,$m)) { continue; }
+                    if ($identity===null) { $retained[$id]=$row; continue; }
+                    if (!in_array($identity['role'],['main','backup'],true)
+                        || ($row['type']??null)!=='LIMIT' || strtolower($row['side']??'')!==$identity['side']
+                        || !is_string($row['price']??null) || bccomp($row['price'],$identity['price'],24)!==0
+                        || !in_array($row['status'],['open','partially_filled'],true)) {
+                        throw new RuntimeException('Conflicting managed order evidence.');
+                    }
+                    $ids[]=$id;
+                    $this->authorize($m);
+                    $this->accounting->invalidate($m);
+                    try { $this->exchange->cancel($m,$id); } catch (Throwable) { /* Verify a possible fill or lost response. */ }
+                    if (!$this->terminal($this->exchange->order($m,$id),$id,$m)) { $failed=true; }
+                } catch (Throwable) { $failed=true; }
+            }
+            if ($failed || in_array($cycle['phase']??'', ['submitting_main','submitting_backup','uncertain'],true)) {
+                throw new RuntimeException('Managed orders require further verification.');
+            }
+            foreach ($this->exchange->openOrders($m) as $id) {
+                if (!isset($retained[$id]) || $this->journal->identity($m,$id)!==null) {
+                    throw new RuntimeException('Orders changed during emergency cancellation.');
+                }
+            }
+            $this->authorize($m);
+            $after=$this->now();
+            $result=$this->reconcileAccounting($m,array_values(array_unique([...$ids,...$open])),$after,$retained);
+            if (($result['reconciled']??false)!==true || ($result['at_ms']??0)<$after
+                || !BalanceSnapshot::same($this->exchange->balances($m),$result['balances'])) {
+                throw new RuntimeException('Emergency reconciliation incomplete.');
+            }
+            $this->accounting->assertCurrent($m);
+            if ($cycle) { $this->mark($m,(int)$cycle['slot'],'complete',[]); }
+        });
+    }
+
     /** Before consulting the Server, cancel all market orders, including manual/foreign-origin orders. */
     private function reconcile(array $m,int $slot,array $ids,?bool &$filledDuringCancel=null):array
     {

@@ -456,8 +456,20 @@ async function refreshCredits() {
     if (!active) return;
     el('credit-summary').textContent = t('credit_balance') + ': ' + (data.balance ?? t('unknown'))
         + ' · ' + t('estimated_hours') + ': ' + (data.estimated_hours ?? '—');
+    const coverage = data.coverage;
+    if (coverage?.renewing) {
+        const date = at => at === null ? t('beyond_forecast') : new Date(at * 1000).toLocaleString();
+        el('credit-summary').textContent += ' · ' + t('renewing_markets') + ': ' + coverage.renewing
+            + ' · ' + t('first_coverage_loss') + ': ' + date(coverage.first_at)
+            + ' · ' + t('last_coverage_loss') + ': ' + date(coverage.last_at);
+        if (coverage.affected) el('credit-summary').textContent += ' · ' + t('affected_markets') + ': '
+            + coverage.affected + ' (' + coverage.first_market + ')';
+    }
     el('credit-warning').textContent = data.last_action?.state === 'failed' ? data.last_action.message
         : (data.warning ? t(data.warning) : (data.pending ? t('commercial_queued') : ''));
+    if (coverage?.notice) {
+        el('credit-warning').textContent += ' ' + coverage.notice.title + '. ' + coverage.notice.message;
+    }
     if (data.fallback_required) {
         el('credit-warning').textContent += ' ' + t('fallback_required');
     }

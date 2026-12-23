@@ -2,6 +2,8 @@
 declare(strict_types=1);
 namespace Trademinator\Client\M5;
 
+use Trademinator\Client\M2\Emergency;
+
 use Closure;
 use RuntimeException;
 use Throwable;
@@ -93,6 +95,16 @@ final class Worker
                     $stoppedReason = 'market_scope_changed';
                     throw new RuntimeException('M5 registered market scope changed.');
                 }
+                if (isset($job['emergency_id'])) {
+                    $state=Emergency::read($config->dataDir);
+                    $rule=$state['rules'][$job['emergency_id']]??null;
+                    if ($job['operation']!=='recover' || !$rule || !in_array($rule['action'],Emergency::CANCEL,true)
+                        || !Emergency::matches($rule,$market) || isset($state['done'][$rule['id']][$job['market']['id']])) {
+                        throw new RuntimeException('Emergency scope changed.');
+                    }
+                } elseif ($job['operation']!=='observe' && Emergency::blocked($config->dataDir,$market)) {
+                    throw new RuntimeException('Server suspended this market.');
+                }
                 if ($job['operation']==='evaluate' && \Trademinator\Client\M3\WeeklyReview::blocked(
                     $config->dataDir,$market['account_id'],$market['symbol'])) {
                     $stoppedReason='weekly_reconciliation_required';
@@ -130,6 +142,12 @@ final class Worker
             $execution = new Execution($journal, $ports['exchange'], $ports['accounting'], $authorization, $qualification, $clock, $guard, $observation, $ports['commercial'] ?? null);
             if ($job['operation'] === 'recover') {
                 $publish('recovering', 'recovering_journal');
+                if (isset($job['emergency_id'])) {
+                    $execution->cancelManaged($market);
+                    Emergency::progress($config->dataDir,$job['emergency_id'],'EXECUTING',$job['market']['id']);
+                    $publish('recovered','recovered');
+                    return 0;
+                }
                 $result = $execution->recover($market);
                 $publish('recovered', $result['status'] === 'recovered' ? 'recovered' : 'nothing_to_recover');
                 return 0;

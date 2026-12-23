@@ -4,7 +4,7 @@ require dirname(__DIR__).'/vendor/autoload.php';
 require dirname(__DIR__).'/m1/bootstrap.php';
 
 use Trademinator\Client\M1\{Backup, Config, Database, Ledger, Paths};
-use Trademinator\Client\M2\{CommercialState as State, CommercialRuntime, ServerApi};
+use Trademinator\Client\M2\{Emergency, CommercialState as State, CommercialRuntime, ServerApi};
 use Trademinator\Client\M4\{CommercialPaper, Decimal};
 use Trademinator\Client\M6\Registry;
 
@@ -86,6 +86,61 @@ try {
     check($token!=='' && $token===CommercialPaper::token($config,$free,'bitso'),'Restart preserves the funded fallback simulation identity');
     CommercialPaper::token($config,snapshot($now),'bitso');
     check($token!==CommercialPaper::token($config,$free,'bitso'),'A later funded exhaustion gets a separate simulation history');
+    $alerts=[];
+    $onAlert=static function(string $level,string $event,array $details,string $message)use(&$alerts):void {
+        if (str_starts_with($event,'credits_')) { $alerts[]=[$level,$event]; }
+    };
+    $empty=['catalog'=>[],'local'=>[]];
+    $projection=snapshot($now);
+    $projection['coverage']=['first_at'=>$now+1800,'last_at'=>$now+5400,'affected'=>1,'renewing'=>31,
+        'first_market'=>'bitso · XRP/USD','balance'=>30];
+    $projection['meta']['credits']['balance']=30;
+    check(State::estimate(30,$projection,$now)===0.5,'31 markets with 30 credits lose first coverage after 30 minutes');
+    check(State::estimate(31,$projection,$now)===null,'a new balance invalidates the prior projection');
+    $sequence=['ADVISORY'=>'info','WARNING'=>'warning','CRITICAL'=>'critical','PARTIAL_EXHAUSTION'=>'critical','EXHAUSTED'=>'critical','RESTORED'=>'info'];
+    foreach ($sequence as $name=>$level) {
+        $projection['coverage']['notice']=['id'=>sprintf('01932123-4321-7000-8123-%012d',count($alerts)+1),
+            'code'=>'CREDITS_'.$name,'severity'=>$level,'title'=>'Coverage','message'=>'Updated'];
+        $before=count($alerts);
+        foreach ([1,2] as $attempt) {
+            $t=new TransportFixture();$runtime=new CommercialRuntime($config,$onAlert,$t);
+            $runtime->tick($empty,$now);$t->answer($projection);$runtime->tick($empty,$now);
+        }
+        check(count($alerts)===$before+1 && end($alerts)===[$level,'credits_'.strtolower($name)],$name.' is logged once across restarts at the correct level');
+    }
+    check($runtime->status()['coverage']['last_at']===$now+5400,'CLI retains the final coverage expiry');
+    $bad=$projection;$bad['coverage']['last_at']=$now;
+    refuses(fn()=>State::validate($bad),'reversed forecast is rejected');
+    $bad=$projection;$bad['coverage']['notice']['severity']='critical';
+    refuses(fn()=>State::validate($bad),'notice severity must match the catalogue');
+    $t=new TransportFixture();$runtime=new CommercialRuntime($config,$onAlert,$t);
+    $runtime->tick($empty,$now);$projection['coverage']['notice']['id']='01932123-4321-7000-8123-000000000099';
+    $t->answer($projection,403);$runtime->tick($empty,$now);
+    check(count($alerts)===6 && $runtime->status()['coverage']===null,'HTTP denial overrides coverage data');
+    $eid='01932123-4321-7000-8123-000000000001';
+    $rule=['id'=>$eid,'action'=>'CANCEL_MARKET_ORDERS','reason'=>'PAYMENT_DISPUTE_OPENED','exchange'=>'bitso','symbol'=>'XRP/USD'];
+    $meta=['revision'=>2,'instructions'=>[$rule],'http_status'=>403,'instance_id'=>$id];
+    $t=new TransportFixture();$runtime=new CommercialRuntime($config,static function(){},$t);
+    $empty=['catalog'=>[],'local'=>[]];$runtime->tick($empty,$now);
+    $t->answer(['signal'=>['action'=>'buy'],'meta'=>$meta],403);$runtime->tick($empty,$now);
+    check(end($t->sent)['body']['state']==='DELIVERED' && end($t->sent)['body']['id']===$eid,'403 suppresses signal and queues delivery receipt');
+    check(Emergency::blocked($root,$rule) && !Emergency::blocked($root,['exchange'=>'bitso','symbol'=>'BTC/USD']),'persistent suspension is market scoped');
+    refuses(fn()=>Emergency::receive($root,200,['meta'=>$meta]),'HTTP and envelope must agree');
+    $meta['http_status']=200;$meta['instructions']=[];
+    refuses(fn()=>Emergency::receive($root,200,['meta'=>['revision'=>1]+$meta]),'old policy cannot revive permission');
+    refuses(fn()=>Emergency::receive($root,200,['meta'=>['instructions'=>[['action'=>'UNSUPPORTED']+$rule]]+$meta]),'only catalogued commands are accepted');
+    Emergency::receive($root,200,['meta'=>$meta]);
+    check(Emergency::blocked($root,$rule),'release cannot discard unfinished cancellation');
+    Emergency::progress($root,$eid,'COMPLETED');
+    Emergency::receive($root,200,['meta'=>['revision'=>3]+$meta]);
+    check(!Emergency::blocked($root,$rule),'confirmed completion and release clear the hold');
+    $t=new TransportFixture();$runtime=new CommercialRuntime($config,static function(){},$t);
+    $runtime->tick($empty,$now);$t->answer(['code'=>'REFRESH_ENTITLEMENTS','meta'=>['revision'=>4,'http_status'=>303]+$meta],303);
+    $t->responses[0]['headers']['location']='/api/v1/client/entitlements';
+    $runtime->tick($empty,$now);
+    check(end($t->sent)['path']==='/api/v1/client/entitlements' && end($t->sent)['method']==='GET','303 uses an explicit fixed refresh destination');
+    $t->answer(['api_version'=>1]);$runtime->tick($empty,$now);
+    check(str_ends_with(end($t->sent)['path'],'&revision=4'),'refreshed permission revision is used in the next request');
     echo json_encode(['suite'=>'COM3','assertions'=>$checks,'status'=>'passed'])."\n";
 } finally {
     unset($ledger,$db,$runtime);

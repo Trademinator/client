@@ -99,6 +99,9 @@ final class CommercialState
             }
             $seen[$row['id']] = true;
         }
+        if (array_key_exists('coverage',$snapshot)) {
+            $snapshot['coverage']=self::coverage($snapshot['coverage']);
+        }
         return $snapshot;
     }
     public static function permits(array $snapshot, string $exchange, string $symbol, string $permission, ?int $now = null): bool
@@ -120,10 +123,52 @@ final class CommercialState
         }
         return false;
     }
+    private static function coverage(mixed $forecast): array
+    {
+        if (!is_array($forecast)) { throw new RuntimeException('Invalid coverage.'); }
+        foreach (['balance','renewing','affected'] as $field) {
+            if (!is_int($forecast[$field]??null) || $forecast[$field]<0) { throw new RuntimeException('Invalid coverage count.'); }
+        }
+        foreach (['first_at','last_at'] as $field) {
+            if (!array_key_exists($field,$forecast) || ($forecast[$field]!==null
+                && (!is_int($forecast[$field]) || $forecast[$field]<0 || $forecast[$field]>253402300799))) {
+                throw new RuntimeException('Invalid coverage time.');
+            }
+        }
+        if ($forecast['affected']>$forecast['renewing'] || $forecast['renewing']>10000
+            || ($forecast['last_at']!==null && ($forecast['first_at']===null || $forecast['last_at']<$forecast['first_at']))
+            || (($forecast['affected']>0)!==($forecast['first_at']!==null))
+            || (isset($forecast['first_market']) && (!is_string($forecast['first_market']) || strlen($forecast['first_market'])>200))) {
+            throw new RuntimeException('Inconsistent coverage.');
+        }
+        if (isset($forecast['notice'])) {
+            $event=$forecast['notice'];
+            $levels=['CREDITS_ADVISORY'=>'info','CREDITS_WARNING'=>'warning','CREDITS_CRITICAL'=>'critical',
+                'CREDITS_PARTIAL_EXHAUSTION'=>'critical','CREDITS_EXHAUSTED'=>'critical','CREDITS_RESTORED'=>'info'];
+            if (!$forecast['renewing'] || !is_array($event) || !is_string($event['id']??null)
+                || !preg_match('/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/D',$event['id'])
+                || !is_string($event['code']??null) || !isset($levels[$event['code']])
+                || ($event['severity']??null)!==$levels[$event['code']]) { throw new RuntimeException('Invalid credit event.'); }
+            foreach (['title','message'] as $field) {
+                if (!is_string($event[$field]??null) || strlen($event[$field])>1024 || preg_match('/[\\x00-\\x1f]/',$event[$field])) {
+                    throw new RuntimeException('Invalid credit message.');
+                }
+            }
+            $forecast['notice']=array_intersect_key($event,array_flip(['id','code','severity','title','message']));
+        }
+        return array_intersect_key($forecast,array_flip(['first_at','last_at','balance','renewing','affected','first_market','notice']));
+    }
+
     public static function estimate(?int $balance, array $snapshot, ?int $now = null): ?float
     {
         if ($balance === null) { return null; }
         $now ??= time();
+        if (array_key_exists('coverage',$snapshot)) {
+            $coverage=$snapshot['coverage'];
+            return $coverage['first_at']===null || $coverage['balance']!==$balance
+                ? null : round(max(0,$coverage['first_at']-$now)/3600,2);
+        }
+        // Older Servers supply only the approximate market snapshot.
         $active = array_filter($snapshot['markets'] ?? [], static fn(array $m): bool => ($m['renewal_enabled'] ?? false) === true);
         if (!$active) { return null; }
         $remaining = array_map(static fn(array $m): float => max(0, (strtotime($m['paid_until'] ?? '') - $now) / 3600), $active);

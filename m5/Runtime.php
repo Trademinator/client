@@ -2,6 +2,8 @@
 declare(strict_types=1);
 namespace Trademinator\Client\M5;
 
+use Trademinator\Client\M2\Emergency;
+
 use Closure;
 use PDO;
 use RuntimeException;
@@ -108,7 +110,7 @@ final class Runtime
     public function ready(array $context): bool
     {
         $market = $context['market'] ?? [];
-        if ($this->closed || !$this->owns($market) || $this->execution->busy()) { return false; }
+        if ($this->closed || !$this->owns($market) || $this->execution->busy() || Emergency::blocked($this->config->dataDir,$market)) { return false; }
         if (!$this->qualified($market)) { return true; }
         $this->refreshLocal();
         if ($this->journalUnavailable || $this->conflictingRecovery($market)) { return false; }
@@ -300,16 +302,52 @@ final class Runtime
             }
         } catch (Throwable) { $this->journalUnavailable = true; }
     }
+    private array $emergencyRetry=[];
+
+    private function emergencyWork():void
+    {
+        $dir=$this->config->dataDir;
+        $state=Emergency::read($dir);
+        foreach ($state['rules'] as $id=>$rule) {
+            if (!in_array($rule['action'],Emergency::CANCEL,true) || ($state['progress'][$id]??null)==='COMPLETED') { continue; }
+            $pending=$this->marketsUnavailable || $this->journalUnavailable;
+            $covered=[];
+            foreach ($this->markets as $market) {
+                if (!Emergency::matches($rule,$market)) { continue; }
+                $key=self::key($market);
+                if (isset($state['done'][$id][$market['id']])) { $covered[$key]=true; continue; }
+                if (!$this->owns($market)) { continue; }
+                if (!$this->qualified($market) || !in_array($market['state'],['ACTIVE','STOPPING'],true)) {
+                    if (($this->journal[$key]['phase']??'complete')!=='complete') { $pending=true; }
+                    continue;
+                }
+                $pending=true;
+                if (($this->emergencyRetry[$id][$key]??0)>$this->now()) { continue; }
+                if (!$this->financialReady()) { return; }
+                $this->emergencyRetry[$id][$key]=$this->now()+30000;
+                Emergency::progress($dir,$id,'EXECUTING');
+                $this->start('recover',$market,null,null,0,0,0,['emergency_id'=>$id]);
+                return;
+            }
+            foreach ($this->journal as $key=>$row) {
+                if (Emergency::matches($rule,$row) && $row['phase']!=='complete' && !isset($covered[$key])) { $pending=true; }
+            }
+            $next=$pending?'PARTIAL':'COMPLETED';
+            if (($state['progress'][$id]??'')!==$next) { Emergency::progress($dir,$id,$next); }
+        }
+    }
+
     public function tick(): void
     {
         $this->waitingForFinancial = false;
         if ($this->config->liveExecution['enabled'] || $this->execution->busy() || is_file($this->config->dataDir.'/live/live-orders.sqlite')) { $this->refreshLocal(); }
         $this->supervise($this->execution);
         $this->supervise($this->observer);
+        if (!$this->closed && !$this->execution->busy()) { $this->emergencyWork(); }
         if (!$this->closed && !$this->execution->busy() && !$this->journalUnavailable && $this->now() >= $this->retryRecoveryAt) {
             foreach ($this->markets as $market) {
                 $key = self::key($market); $row = $this->journal[$key] ?? null;
-                if ($row === null || !$this->recoveryPhase($row) || !$this->owns($market) || !$this->qualified($market)
+                if (Emergency::blocked($this->config->dataDir,$market) || $row === null || !$this->recoveryPhase($row) || !$this->owns($market) || !$this->qualified($market)
                     || !in_array($market['state'], ['ACTIVE', 'STOPPING'], true)) { continue; }
                 $fingerprint = (int)$row['slot'];
                 if (($this->recoveryAttempted[$key] ?? null) === $fingerprint) { continue; }
@@ -411,6 +449,7 @@ final class Runtime
     private function start(string $operation, array $market, ?array $subscription, ?string $period, int $slot, int $deadline, int $next,
         array $extra = []): void
     {
+        if ($operation==='evaluate' && Emergency::blocked($this->config->dataDir,$market)) { return; }
         if ($operation==='evaluate' && \Trademinator\Client\M3\WeeklyReview::blocked(
             $this->config->dataDir,$market['account_id'],$market['symbol'])) {
             $this->result('blocked','weekly_reconciliation_required');

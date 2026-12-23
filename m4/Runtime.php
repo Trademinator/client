@@ -98,6 +98,17 @@ final class Runtime
 
     public function tick(): void
     {
+        if ($this->status['enabled'] && isset($this->config->paperTrading['markets'])) {
+            foreach (array_keys($this->config->paperTrading['markets']) as $symbol) {
+                $market=['exchange'=>$this->config->paperTrading['execution_exchange']??'','symbol'=>$symbol];
+                if (\Trademinator\Client\M2\Emergency::blocked($this->config->dataDir,$market)) {
+                    if (is_resource($this->process)) { $this->close(); }
+                    $this->status['state']='suspended';
+                    return;
+                }
+            }
+            if ($this->status['state']==='suspended') { $this->status['state']='pending'; }
+        }
         if ($this->sessions !== null) {
             foreach ($this->sessions as $id => $session) { $session->tick(); $this->status['runs'][$id] = $session->status(); }
         }

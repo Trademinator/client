@@ -35,10 +35,13 @@ final class CommercialRuntime
     private ?array $pending = null;
     private int $due = 0;
     private int $heartbeatDue = 0;
+    private int $controlDue = 0;
+    private int $ackDue = 0;
+    private int $cooldown = 0;
+    private bool $restricted = false;
     private int $sequence = 0;
     private ?string $error = null;
     private ?array $lastAction = null;
-    private ?int $lastBalance = null;
     private bool $closed = false;
     private array $catalog = [];
 
@@ -49,13 +52,13 @@ final class CommercialRuntime
         $dir = CommercialState::directory($config->dataDir);
         $this->credential = $context = hash('sha256', $settings['url']."\0".$settings['token']);
         if ((CommercialState::read($dir.'/context.json')['context'] ?? null) !== $context) {
+            Emergency::resetContext($config->dataDir);
             Paths::atomicJson($dir.'/balance.json', []);
             Paths::atomicJson($dir.'/warnings.json', []);
             Paths::atomicJson($dir.'/context.json', ['context' => $context]);
         }
         $notice = CommercialState::read(CommercialState::directory($config->dataDir).'/warnings.json');
-        $this->lastBalance = $notice['balance'] ?? null;
-        $this->warnings = $notice['thresholds'] ?? [];
+        $this->warnings = is_array($notice['events']??null)?$notice['events']:[];
         $this->transport = $transport ?? new Transport($settings['url'], $settings['token'], $settings['timeout_ms'], instanceId: $this->instance);
         // Never reuse cached authority from an earlier process or account configuration.
         Paths::atomicJson(CommercialState::directory($config->dataDir).'/snapshot.json', []);
@@ -70,7 +73,41 @@ final class CommercialRuntime
             $data = [];
             $this->pending = null;
             try {
+                $http=(int)($response['status']??0);
+                $kind=$request['kind']??'';
+                if ($http===429 || $http===503) {
+                    $delay=(int)ceil(\Trademinator\Client\M4\ServerRequestFailed::retryDelayMs($response['headers']['retry-after']??null,$now*1000)/1000);
+                    if ($kind==='ack') { $this->ackDue=$now+$delay; }
+                    elseif ($kind==='control') { $this->controlDue=$now+$delay; }
+                    else { $this->cooldown=$now+$delay; }
+                }
+                if ($http===401 || $http===403 || in_array($http,[303,409,410,419,503],true)) {
+                    $this->restricted=true;
+                    $this->snapshot=[];
+                    Paths::atomicJson(CommercialState::directory($this->config->dataDir).'/snapshot.json',[]);
+                }
                 $data = json_decode($response['body'] ?? '', true, 64, JSON_THROW_ON_ERROR);
+                if (($response['error']??null)!==null) { throw new RuntimeException('Commercial transport failed.'); }
+                Emergency::receive($this->config->dataDir,$http,$data);
+                if ($http===303 && $kind==='snapshot' && ($data['code']??null)==='REFRESH_ENTITLEMENTS'
+                    && ($response['headers']['location']??null)==='/api/v1/client/entitlements') {
+                    $this->send('refresh','refresh','','GET',null);
+                    continue;
+                }
+                if ($http===200 && $kind==='refresh' && ($data['api_version']??null)===1) {
+                    $this->controlDue=$now+300;
+                    $this->due=0;
+                    continue;
+                }
+                if ($http===200 && $kind==='ack' && ($data['acknowledged']??null)===$request['key'] && ($data['state']??null)===$request['state']) {
+                    Emergency::confirm($this->config->dataDir,$request['key'],$request['state']);
+                    continue;
+                }
+                if ($http===200 && $kind==='control' && ($data['emergency']??false)===true) {
+                    $this->controlDue=$now+300;
+                    $this->due=0;
+                    continue;
+                }
                 $balance = CommercialState::balance($data);
                 if ($balance !== null) { CommercialState::recordBalance($this->config->dataDir, $balance); }
                 if (($response['error'] ?? null) !== null || ($response['status'] ?? 0) !== 200) {
@@ -84,8 +121,11 @@ final class CommercialRuntime
                     $this->lastAction = ['command' => $request['kind'], 'state' => 'saved'];
                 }
                 if (isset($data['protocol_version'])) {
+                    $this->restricted=false;
+                    $this->controlDue=$now+300;
                     $previous = $this->snapshot['fallback_required'] ?? false;
                     $this->snapshot = CommercialState::validate($data);
+                    $this->notify($now);
                     $checked=strtotime($data['checked_at']);
                     $left=$checked>time()+5?0:min(120,max(0,120+$checked-time()));
                     $this->ownerUntil=($data['owner']??false)===true ? hrtime(true)+$left*1000000000 : 0;
@@ -98,10 +138,12 @@ final class CommercialRuntime
                 $this->error = null;
                 $this->due = isset($data['protocol_version']) ? $now + 60 : 0;
                 if (($request['kind'] ?? '') === 'heartbeat' || ($request['kind'] ?? '') === 'claim') {
-                    $this->heartbeatDue = $now + max(30, min(900, (int)($data['heartbeat_seconds'] ?? 900)));
+                    $this->heartbeatDue = $now + max(30, min(300, (int)($data['heartbeat_seconds'] ?? 300)));
                 }
             } catch (Throwable $error) {
                 $this->ownerUntil=0;
+                if (($request['kind']??'')==='ack') { $this->ackDue=max($this->ackDue,$now+30); }
+                if (($request['kind']??'')==='control') { $this->controlDue=max($this->controlDue,$now+60); }
                 if (in_array($request['kind'] ?? '', ['fallback','priority'], true)) {
                     $message = $data['errors']['market_id'][0] ?? $data['errors']['market_ids'][0] ?? null;
                     $this->lastAction = ['command' => $request['kind'], 'state' => 'failed',
@@ -113,8 +155,24 @@ final class CommercialRuntime
                 ($this->log)('warning', 'commercial_request_failed', ['reason' => $this->error], 'Commercial state could not be refreshed. Existing orders remain monitored.');
             }
         }
-        $this->notify($now);
         if ($this->pending !== null) { return; }
+        $policy=Emergency::read($this->config->dataDir);
+        if ($now >= $this->ackDue) {
+            foreach ($policy['progress'] as $id=>$state) {
+                if (($policy['sent'][$id]??null)===$state) { continue; }
+                $this->send('ack',$id,'ack','POST',['id'=>$id,'state'=>$state]);
+                $this->pending['state']=$state;
+                $this->ackDue=$now+1;
+                return;
+            }
+        }
+        if (($this->restricted || $policy['rules']) && $now >= $this->controlDue) {
+            $this->controlDue=$now+300;
+            $this->send('control','control','emergency?instance_id='.$this->instance,'GET',null);
+            return;
+        }
+        if ($now<$this->cooldown) { return; }
+        if ($this->restricted && $now<$this->due) { return; }
         if ($this->queue) { $next = array_shift($this->queue); $this->send(...$next); return; }
         if ($now >= $this->due) {
             $this->send('snapshot', 'snapshot', '', 'GET', null); return;
@@ -148,6 +206,7 @@ final class CommercialRuntime
             }
         }
         foreach ($desired as $key => $sub) {
+            if (Emergency::blocked($this->config->dataDir,$sub)) { continue; }
             $row = $rows[$key] ?? null;
             if ($row && $row['owned_by_this_instance'] && $row['state'] === 'active') { continue; }
             if (($this->retry[$key] ?? 0) > $now) { continue; }
@@ -160,31 +219,32 @@ final class CommercialRuntime
     private function send(string $kind, string $key, string $resource, string $method, ?array $body): void
     {
         $path = '/api/v1/client/commercial'.($resource === '' ? '?instance_id='.$this->instance : '/'.$resource);
+        if ($kind==='snapshot' && ($revision=Emergency::read($this->config->dataDir)['revision'])>0) { $path.='&revision='.$revision; }
+        if ($kind==='refresh') { $path='/api/v1/client/entitlements'; }
         $this->pending = compact('kind', 'key');
         try { $this->transport->start('commercial_'.++$this->sequence, $path, $method, $body === null ? null : $body + ['instance_id' => $this->instance]); }
         catch (Throwable $error) { $this->pending = null; throw $error; }
     }
     private function notify(int $now): void
     {
-        $old = [$this->lastBalance, $this->warnings];
-        $balance = CommercialState::read(CommercialState::directory($this->config->dataDir).'/balance.json')['balance'] ?? null;
-        if ($balance !== null && $this->lastBalance !== null && $balance > $this->lastBalance) { $this->warnings = []; }
-        $this->lastBalance = $balance;
-        $estimate = CommercialState::estimate($balance, $this->snapshot, $now);
-        $threshold = $estimate === null ? null : ($estimate <= 0 ? 0 : ($estimate <= 1 ? 1 : ($estimate <= 24 ? 24 : ($estimate <= 72 ? 72 : null))));
-        if ($threshold !== null && !isset($this->warnings[$threshold])) {
-            $this->warnings[$threshold] = true;
-            ($this->log)('warning', $threshold === 0 ? 'credits_exhausted' : 'credits_low', ['balance' => $balance, 'estimated_hours' => $estimate],
-                $threshold === 0 ? 'Paid market time has ended. Free fallback and order monitoring remain available.' : 'Estimated paid time remaining: '.$estimate.' hours.');
-        }
-        if ($old !== [$this->lastBalance, $this->warnings]) {
-            Paths::atomicJson(CommercialState::directory($this->config->dataDir).'/warnings.json', ['balance' => $this->lastBalance, 'thresholds' => $this->warnings]);
-        }
+        $coverage=$this->snapshot['coverage']??null;
+        $event=$coverage['notice']??null;
+        if (!$event || isset($this->warnings[$event['id']]) || abs($now-strtotime($this->snapshot['checked_at']))>120
+            || $coverage['balance']!==CommercialState::balance($this->snapshot)) { return; }
+        $events=array_slice($this->warnings+[$event['id']=>true],-128,null,true);
+        Paths::atomicJson(CommercialState::directory($this->config->dataDir).'/warnings.json',['events'=>$events]);
+        $this->warnings=$events;
+        ($this->log)($event['severity'],strtolower($event['code']),
+            ['balance'=>$coverage['balance'],'affected'=>$coverage['affected']],$event['title'].'. '.$event['message']);
     }
+
     public function status(): array
     {
         $balance = CommercialState::read(CommercialState::directory($this->config->dataDir).'/balance.json')['balance'] ?? null;
-        return ['instance_id' => $this->instance, 'balance' => $balance, 'estimated_hours' => CommercialState::estimate($balance, $this->snapshot),
+        $coverage=$this->snapshot['coverage']??null;
+        if ($coverage && ($balance!==$coverage['balance'] || abs(time()-strtotime($this->snapshot['checked_at']))>120)) { $coverage=null; }
+        $estimate=isset($this->snapshot['coverage']) && !$coverage ? null : CommercialState::estimate($balance,$this->snapshot);
+        return ['coverage'=>$coverage,'emergency'=>Emergency::read($this->config->dataDir), 'instance_id' => $this->instance, 'balance' => $balance, 'estimated_hours' => $estimate,
             'live_disclosures_current' => $this->snapshot['live_disclosures_current'] ?? false,
             'estimate_is_approximate' => true, 'checked_at' => $this->snapshot['checked_at'] ?? null, 'warning' => $this->error, 'pending' => $this->pending !== null || $this->queue !== [],
             'fallback_required' => $this->snapshot['fallback_required'] ?? false,

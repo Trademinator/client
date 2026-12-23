@@ -82,6 +82,17 @@ final class WorkerFixture {
 $root=sys_get_temp_dir().'/tm-m5-worker-'.bin2hex(random_bytes(8));Backup::ensureDirectory($root);
 try {
  $f=new WorkerFixture($root);
+ $f->run();
+ $f->venue->manual('untouched-manual');
+ $eid='01932123-4321-7000-8123-000000000001';
+ \Trademinator\Client\M2\Emergency::receive($f->data,403,['meta'=>['http_status'=>403,'instance_id'=>\Trademinator\Client\M2\CommercialState::instance($f->data),
+  'revision'=>2,'instructions'=>[['id'=>$eid,'action'=>'CANCEL_MANAGED_ORDERS','reason'=>'PAYMENT_DISPUTE_OPENED']]]]);
+ $f->job['operation']='recover';$f->job['subscription']=null;$f->job['period']=null;$f->job['emergency_id']=$eid;
+ $f->writeJob();$result=$f->run();
+ workerCheck($result['state']==='recovered' && count($f->venue->submissions)===2 && $f->venue->cancellations===['offline-exchange-1','offline-exchange-2']
+  && $f->venue->orders['untouched-manual']['status']==='open','dispute worker cancels both managed orders and preserves manual spot orders');
+ workerCheck(isset(\Trademinator\Client\M2\Emergency::read($f->data)['done'][$eid][$f->market['id']]),'verified cancellation survives a worker restart');
+ $f=new WorkerFixture($root);
  $block=\Trademinator\Client\M3\WeeklyReview::path($f->data,$f->market['account_id']).'.blocks';
  Paths::atomicJson($block,['XRP/USD']);
  $result=$f->run();

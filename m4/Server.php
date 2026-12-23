@@ -79,7 +79,7 @@ final class Server
             $allowed = false;
             foreach ($authority['markets'] ?? [] as $row) {
                 if (($row['subscription_id'] ?? null) === $subscription) {
-                    $allowed = \Trademinator\Client\M2\CommercialState::permits($authority, $row['exchange'], $row['symbol'], 'intelligence');
+                    $allowed = !\Trademinator\Client\M2\Emergency::blocked($this->config->dataDir,$row) && \Trademinator\Client\M2\CommercialState::permits($authority, $row['exchange'], $row['symbol'], 'intelligence');
                     break;
                 }
             }
@@ -107,6 +107,7 @@ final class Server
         $ok=curl_exec($h);$status=curl_getinfo($h,CURLINFO_RESPONSE_CODE);curl_close($h);
         if($ok===false) { throw new ServerRequestFailed(0); }
         $decoded = json_decode($buffer, true);
+        if (is_array($decoded)) { \Trademinator\Client\M2\Emergency::receive($this->config->dataDir,$status,$decoded); }
         $balance = \Trademinator\Client\M2\CommercialState::balance(is_array($decoded) ? $decoded : []);
         if ($balance !== null) { \Trademinator\Client\M2\CommercialState::recordBalance($this->config->dataDir, $balance); }
         if($status!==200) {

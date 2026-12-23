@@ -55,6 +55,10 @@ final class ServerApi
                 elseif (($data['api_version'] ?? null) !== 1) { $row['error'] = 'unsupported_api_version'; }
                 else { $row['data'] = $data; }
             }
+            if ($this->dataDir!==null && ($response['error']??null)===null) {
+                try { Emergency::receive($this->dataDir,$status,self::decode((string)($response['body']??''))??[]); }
+                catch (\Throwable) { $row['error']='invalid_emergency_response'; $row['data']=null; }
+            }
             $row['credits_balance'] = CommercialState::balance(self::decode((string) ($response['body'] ?? '')) ?? []);
             if ($this->dataDir !== null && $row['credits_balance'] !== null) {
                 CommercialState::recordBalance($this->dataDir, $row['credits_balance']);
