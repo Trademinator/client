@@ -6,6 +6,10 @@ password with `php bin/client.php web-setup --config=config.local.json` and find
 its local URL with `php bin/client.php instances`. Web access does not authorize
 orders. Existing paper and exchange settings remain in effect.
 
+## Commercial access
+
+Use the [commercial operating guide](docs/M6-F2.md) for instance identity, credit warnings, dispute recovery and isolated acceptance. The Server controls access to intelligence. The Client enforces local trading safeguards and executes authorized exchange operations.
+
 P5 connects active M3/M5 accounting to the locked `trademinator/profit` package.
 Exact acquisition ratios survive linked transfers and compacted checkpoints;
 new calculations identify their algorithm and package commit. See

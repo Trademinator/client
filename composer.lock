@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "b878d2770b82047ac7dcb24228ef4dd8",
+    "content-hash": "f60df50387fab0a7c53305c08ed03e54",
     "packages": [
         {
             "name": "amphp/amp",
@@ -4253,16 +4253,16 @@
         },
         {
             "name": "trademinator/indicators",
-            "version": "v0.1.0",
+            "version": "v0.1.2",
             "source": {
                 "type": "git",
                 "url": "https://github.com/Trademinator/indicators.git",
-                "reference": "90521bf48a59e66ab7df3c1216898e3ac0e2a001"
+                "reference": "b2a0681a9575c2c3c15a6774a87804f9933ae327"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/Trademinator/indicators/zipball/90521bf48a59e66ab7df3c1216898e3ac0e2a001",
-                "reference": "90521bf48a59e66ab7df3c1216898e3ac0e2a001",
+                "url": "https://api.github.com/repos/Trademinator/indicators/zipball/b2a0681a9575c2c3c15a6774a87804f9933ae327",
+                "reference": "b2a0681a9575c2c3c15a6774a87804f9933ae327",
                 "shasum": ""
             },
             "require": {
@@ -4297,9 +4297,9 @@
             ],
             "support": {
                 "issues": "https://github.com/Trademinator/indicators/issues",
-                "source": "https://github.com/Trademinator/indicators/tree/v0.1.0"
+                "source": "https://github.com/Trademinator/indicators/tree/v0.1.2"
             },
-            "time": "2026-10-04T12:36:52+00:00"
+            "time": "2026-12-23T15:18:35+00:00"
         },
         {
             "name": "trademinator/profit",
