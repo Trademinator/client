@@ -26,11 +26,11 @@ final class LiveFeed
         if(!preg_match('/^[a-z][a-z0-9]{1,40}$/D',$exchange)) { throw new RuntimeException('Invalid exchange.'); }
         $class='\\ccxt\\'.$exchange;if(!class_exists($class)) { throw new RuntimeException('Exchange unavailable in installed CCXT.'); }
         if($exchange==='ndax') { $class=NdaxRest::class; }
+        if($exchange==='poloniex') { $class=PoloniexSpot::class; }
+        if($exchange==='coinbase') { $class=CoinbaseSpot::class; }
         $this->rest=new $class(['enableRateLimit'=>true,'timeout'=>10000,'number'=>'strval']);
-        // CCXT merges constructor option lists by index: replace the list after construction.
-        // This feed admits spot pairs only; derivatives need not occupy its catalogue.
-        if($exchange==='binance') { $this->rest->options['fetchMarkets']['types']=['spot']; }
-        $this->rest->load_markets();$this->rulesLoadedAt=(int)floor(microtime(true)*1000);
+        SpotMarketCatalog::configure($this->rest);
+        SpotMarketCatalog::load($this->rest);$this->rulesLoadedAt=(int)floor(microtime(true)*1000);
         $pro='\\ccxt\\pro\\'.$exchange;
         // Other Pro book implementations still perform float arithmetic in their indexes.
         // Use exact REST snapshots until their delta paths are qualified.
@@ -38,10 +38,8 @@ final class LiveFeed
             if($exchange==='binance') { $pro=BinancePro::class; }
             if($exchange==='ndax') { $pro=NdaxPro::class; }
             $this->ws=new $pro(['enableRateLimit'=>true,'timeout'=>5000,'newUpdates'=>true,'number'=>'strval']);
-            if($exchange==='binance') {
-                $this->ws->options['fetchMarkets']['types']=['spot'];
-                $this->ws->set_markets_from_exchange($this->rest);
-            }
+            SpotMarketCatalog::configure($this->ws);
+            $this->ws->set_markets_from_exchange($this->rest);
         }
     }
     /** Field-qualified conversion: reject missing data, never invent a price or quantity. */
@@ -67,8 +65,8 @@ final class LiveFeed
         if($now-$this->rulesLoadedAt>=60000){
             // Keep the existing freshness deadline and propagate failures. Old metadata
             // must never authorize an evaluation after a failed refresh.
-            $this->rest->load_markets(true);
-            if($this->rest->id==='binance' && $this->ws!==null) {
+            SpotMarketCatalog::load($this->rest, true);
+            if($this->ws!==null) {
                 $this->ws->set_markets_from_exchange($this->rest);
             }
             $this->rulesLoadedAt=$now;

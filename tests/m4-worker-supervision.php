@@ -175,7 +175,15 @@ try {
         static function (string $level, string $event, array $context, string $message) use (&$log): void {
             $log[] = ['event'=>$event, 'context'=>$context];
         }, [PHP_BINARY, __FILE__, '--fixture']);
-    check(awaitWorker($supervisor, 'failed'), 'Supervisor observes actual child memory exhaustion');
+    // Fatal status is published before process exit. Wait for the supervisor's
+    // exit observation as well, rather than racing its failure-event emission.
+    $deadline = microtime(true) + 3;
+    do {
+        $supervisor->tick();
+        if (in_array('paper_worker_failed', array_column($log, 'event'), true)) { break; }
+        usleep(25000);
+    } while (microtime(true) < $deadline);
+    check($supervisor->status()['state'] === 'failed', 'Supervisor observes actual child memory exhaustion');
     $failure = $supervisor->status();
     check(($failure['failure']['kind'] ?? null) === 'memory_exhausted'
         && ($failure['failure']['limit_bytes'] ?? null) === 33554432

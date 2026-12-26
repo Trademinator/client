@@ -19,10 +19,11 @@ $rest=new class {
     public string $id='binance';public int $precisionMode=\ccxt\TICK_SIZE;
     public array $fees=['trading'=>['maker'=>'0.001','taker'=>'0.001','percentage'=>true,'feeSide'=>'get']];
     public int $loads=0;public bool $fail=false;
+    public array $markets=[],$markets_by_id=[],$symbols=[],$ids=[];
     public array $value=['symbol'=>'BTC/USDT','spot'=>true,'active'=>true,
         'precision'=>['price'=>'0.01','amount'=>'0.001'],
         'limits'=>['amount'=>['min'=>'0.001'],'cost'=>['min'=>'1']]];
-    public function load_markets(bool $reload):void { verifyFeed($reload,'Refresh requests fresh metadata');++$this->loads;if($this->fail){throw new RuntimeException('refresh failed');} }
+    public function load_markets(bool $reload):void { verifyFeed($reload,'Refresh requests fresh metadata');++$this->loads;if($this->fail){throw new RuntimeException('refresh failed');} $this->markets=['BTC/USDT'=>$this->value];$this->markets_by_id=['BTCUSDT'=>[$this->value]];$this->symbols=['BTC/USDT'];$this->ids=['BTCUSDT']; }
     public function market(string $symbol):array {return $this->value;}
 };
 $ws=new class {public int $shares=0;public array $value=[];public function set_markets_from_exchange(object $r):void {++$this->shares;$this->value=$r->value;}};
