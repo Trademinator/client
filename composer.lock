@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "f60df50387fab0a7c53305c08ed03e54",
+    "content-hash": "7846fc9e67c0a219d7e0b5abc89620a3",
     "packages": [
         {
             "name": "amphp/amp",
@@ -888,17 +888,11 @@
         },
         {
             "name": "ccxt/ccxt",
-            "version": "dev-trademinator-4.5.98-composer",
+            "version": "dev-trademinator-4.5.99-composer",
             "source": {
                 "type": "git",
                 "url": "https://github.com/daniel-lucio/ccxt.git",
-                "reference": "fd563c7e7beb563aae80965416bac451274d45b7"
-            },
-            "dist": {
-                "type": "zip",
-                "url": "https://api.github.com/repos/daniel-lucio/ccxt/zipball/fd563c7e7beb563aae80965416bac451274d45b7",
-                "reference": "fd563c7e7beb563aae80965416bac451274d45b7",
-                "shasum": ""
+                "reference": "c2b0a3a4ef49be5fb91b78cffd19759fdd752236"
             },
             "require": {
                 "clue/http-proxy-react": "1.10.0",
@@ -942,6 +936,7 @@
                 "ext-ffi": "Required for lighter signing (native signer binary)",
                 "ext-sodium": "Faster ed25519 signing"
             },
+            "default-branch": true,
             "type": "library",
             "autoload": {
                 "psr-4": {
@@ -949,9 +944,6 @@
                     "ccxt\\async\\": "php/async/",
                     "ccxt\\pro\\": "php/pro/"
                 },
-                "classmap": [
-                    "php/protobuf/mexc/"
-                ],
                 "files": [
                     "ccxt.php",
                     "php/pro/base/functions.php"
@@ -1107,16 +1099,16 @@
                 "xrp",
                 "zec"
             ],
-            "support": {
-                "source": "https://github.com/daniel-lucio/ccxt/tree/trademinator-4.5.98-composer"
+            "time": "2026-12-26T10:57:01+00:00",
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/daniel-lucio/ccxt/zipball/c2b0a3a4ef49be5fb91b78cffd19759fdd752236",
+                "reference": "c2b0a3a4ef49be5fb91b78cffd19759fdd752236",
+                "shasum": ""
             },
-            "funding": [
-                {
-                    "type": "open_collective",
-                    "url": "https://opencollective.com/ccxt"
-                }
-            ],
-            "time": "2026-12-19T00:16:43+00:00"
+            "support": {
+                "source": "https://github.com/daniel-lucio/ccxt/tree/trademinator-4.5.99-composer"
+            }
         },
         {
             "name": "clue/http-proxy-react",
@@ -1337,16 +1329,16 @@
         },
         {
             "name": "guzzlehttp/psr7",
-            "version": "2.13.6",
+            "version": "2.13.8",
             "source": {
                 "type": "git",
                 "url": "https://github.com/guzzle/psr7.git",
-                "reference": "2bd3dccf56e99cdacf74b1ad5e06a08a5a7739f2"
+                "reference": "18359f9bc85cd6827f5dc59fc820499fc2ddd9f3"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/guzzle/psr7/zipball/2bd3dccf56e99cdacf74b1ad5e06a08a5a7739f2",
-                "reference": "2bd3dccf56e99cdacf74b1ad5e06a08a5a7739f2",
+                "url": "https://api.github.com/repos/guzzle/psr7/zipball/18359f9bc85cd6827f5dc59fc820499fc2ddd9f3",
+                "reference": "18359f9bc85cd6827f5dc59fc820499fc2ddd9f3",
                 "shasum": ""
             },
             "require": {
@@ -1436,7 +1428,7 @@
             ],
             "support": {
                 "issues": "https://github.com/guzzle/psr7/issues",
-                "source": "https://github.com/guzzle/psr7/tree/2.13.6"
+                "source": "https://github.com/guzzle/psr7/tree/2.13.8"
             },
             "funding": [
                 {
@@ -1452,8 +1444,7 @@
                     "type": "tidelift"
                 }
             ],
-            "time": "2026-11-21T23:48:40+00:00",
-            "published-time": "2026-11-21T23:49:39+00:00"
+            "time": "2026-12-15T23:17:28+00:00"
         },
         {
             "name": "kelunik/certificate",
@@ -1869,16 +1860,16 @@
         },
         {
             "name": "phpseclib/phpseclib",
-            "version": "3.0.59",
+            "version": "3.0.60",
             "source": {
                 "type": "git",
                 "url": "https://github.com/phpseclib/phpseclib.git",
-                "reference": "527959f6f26591d532c07cf1c426585ef7279fa9"
+                "reference": "569e9eb99acf2dc7240bfbabdae237ea8e60d5b5"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/phpseclib/phpseclib/zipball/527959f6f26591d532c07cf1c426585ef7279fa9",
-                "reference": "527959f6f26591d532c07cf1c426585ef7279fa9",
+                "url": "https://api.github.com/repos/phpseclib/phpseclib/zipball/569e9eb99acf2dc7240bfbabdae237ea8e60d5b5",
+                "reference": "569e9eb99acf2dc7240bfbabdae237ea8e60d5b5",
                 "shasum": ""
             },
             "require": {
@@ -1887,6 +1878,7 @@
                 "php": ">=5.6.1"
             },
             "require-dev": {
+                "brianium/paratest": "*",
                 "phpunit/phpunit": "*"
             },
             "suggest": {
@@ -1959,7 +1951,7 @@
             ],
             "support": {
                 "issues": "https://github.com/phpseclib/phpseclib/issues",
-                "source": "https://github.com/phpseclib/phpseclib/tree/3.0.59"
+                "source": "https://github.com/phpseclib/phpseclib/tree/3.0.60"
             },
             "funding": [
                 {
@@ -1975,8 +1967,7 @@
                     "type": "tidelift"
                 }
             ],
-            "time": "2026-11-20T07:39:42+00:00",
-            "published-time": "2026-11-20T07:45:20+00:00"
+            "time": "2026-12-21T05:12:34+00:00"
         },
         {
             "name": "phpseclib/phpseclib2_compat",
@@ -4357,9 +4348,9 @@
     "aliases": [
         {
             "package": "ccxt/ccxt",
-            "version": "dev-trademinator-4.5.98-composer",
-            "alias": "4.5.98",
-            "alias_normalized": "4.5.98.0"
+            "version": "dev-trademinator-4.5.99-composer",
+            "alias": "4.5.99",
+            "alias_normalized": "4.5.99.0"
         }
     ],
     "minimum-stability": "stable",
@@ -4378,7 +4369,7 @@
         "ext-openssl": "*",
         "ext-pdo_sqlite": "*"
     },
-    "platform-dev": {},
+    "platform-dev": [],
     "platform-overrides": {
         "php": "8.3.0"
     },

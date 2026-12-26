@@ -13,7 +13,7 @@
         "ext-mbstring": "*",
         "ext-openssl": "*",
         "ext-pdo_sqlite": "*",
-        "ccxt/ccxt": "dev-trademinator-4.5.98-composer as 4.5.98",
+        "ccxt/ccxt": "dev-trademinator-4.5.99-composer as 4.5.99",
         "guzzlehttp/psr7": "^2.7",
         "ratchet/rfc6455": "^0.4.1",
         "react/async": "^4.3",
