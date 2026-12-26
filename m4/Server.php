@@ -114,7 +114,7 @@ final class Server
             $now=(int)floor(microtime(true)*1000);
             $delay=$status===429 || $retryAfter!==null?ServerRequestFailed::retryDelayMs($retryAfter,$now):0;
             if($status===429) { $this->gate->cooldown($delay,$now); }
-            throw new ServerRequestFailed($status,$delay);
+            throw ServerRequestFailed::fromResponse($status,$delay,$decoded);
         }
         return json_decode($buffer,true,512,JSON_THROW_ON_ERROR);
     }

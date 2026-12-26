@@ -16,11 +16,31 @@ window.ResourceView = (() => {
         if (m.disconnected || m.connected===false || ['offline','disconnected'].includes(m.state)) return 'Disconnected';
         const at = Number(m.observed_at_ms ?? m.at);
         if (!Number.isFinite(at) || at<=0 || at>now+30000 || m.current===null) return 'Unavailable';
+        const due = Number(m.observation_due), sampled = Number(m.sampled_at_ms);
+        // A planned observation is not late just because an older continuous-polling
+        // threshold elapsed. A stopped worker's cached deadline cannot hide a stale sample.
+        if (Number.isFinite(due) && due>at && Number.isFinite(sampled) && sampled>=at && sampled<=now+30000) {
+            if (now-sampled>15000) return 'Stale snapshot';
+            return now>due+30000 ? translated('observation_overdue','Price check overdue') : '';
+        }
         const every = interval(m);
         if (!every) return 'Unavailable';
         if (now-at > 5*every) return 'Stale';
         if (now-at > 2*every) return 'Delayed';
         return '';
+    }
+    function failure(m) {
+        const error=m.inference_error;
+        if (!error) return '';
+        const reason=error.reason ? translated(error.reason,error.reason.replaceAll('_', ' ')) :
+            translated('intelligence_unavailable','Intelligence unavailable');
+        return reason+(Number.isInteger(error.http_status) ? ' (HTTP '+error.http_status+')' : '');
+    }
+    function marketState(m,now=Date.now()) {
+        if (m.disconnected || m.connected===false || ['offline','disconnected'].includes(m.state)) return 'Disconnected';
+        const reason=failure(m);
+        if (m.state==='paused') return translated('paused','Market paused')+(reason ? ' · '+reason : '');
+        return reason || m.warning || freshness(m,now) || m.state;
     }
     function render(container,snapshot) {
         const state = snapshot?.resources;
@@ -55,5 +75,5 @@ window.ResourceView = (() => {
         panel.append(details);
         container.append(panel);
     }
-    return {render,freshness,interval};
+    return {render,freshness,interval,failure,marketState};
 })();

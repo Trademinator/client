@@ -41,6 +41,7 @@
         ]
     },
     "scripts": {
+        "test:market-status": ["@php tests/m4-model-refresh.php", "@php tests/m4-inference-status.php", "node tests/webui/market-freshness.mjs"],
         "test:commercial-state-retry": "@php tests/commercial-state-retry.php",
         "test:seven-history": "@php tests/seven-history.php",
         "test:durable-captures": "@php tests/durable-captures.php",
@@ -218,6 +219,7 @@
         ],
         "test:m61a": ["@php tests/m61a.php", "@php tests/m61a-storage.php"],
         "test": [
+            "@test:market-status",
             "@test:commercial-state-retry",
             "@test:seven-history",
             "@test:durable-captures",
@@ -346,6 +348,7 @@
             "@php tests/m3-financial-preparation.php"
         ],
         "test:m4": [
+            "@test:market-status",
             "@php tests/m4.php",
             "@php tests/m4-market-checks.php",
             "@php tests/m4-fill-estimate.php",

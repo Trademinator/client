@@ -18,7 +18,7 @@ final class Live
         $initial=$store->activeRun($run);$c=$initial['config'];PaperConfig::live($c);
         $lock=$store->acquireLiveLock($run);$execution=null;$source=null;
         $end=$seconds===0?INF:$clock()+$seconds;$next=[];$feedNext=[];$failures=[];$fxNext=[];$cursors=[];$seen=[];
-        $gapped=$initial['state']['paused']??[];$gapSince=[];$expectedLoopAt=null;
+        $gapped=$initial['state']['paused']??[];$gapSince=[];$expectedLoopAt=null;$refreshModels=[];
         // A resumed worker can measure recovery from its persisted gap as well.
         foreach($initial['state']['gaps']??[] as $gap) {
             $symbol=$gap['symbol']??null;$at=$gap['to_ms']??null;
@@ -216,6 +216,20 @@ final class Live
                         if ($evaluate) {
                             // Current transport evidence gates new activity; replay never calls the transport.
                             if($execution instanceof LiveFeed){$stage='rules';$operation='market_rules';$execution->assertPaperRules($symbol,$m);}
+                            if (isset($refreshModels[$symbol])) {
+                                $stage='inference';$operation='server_model_refresh';
+                                $replacement=IntelligenceSetup::refresh($c,$symbol,$server);
+                                if ($keepRunning!==null && !$keepRunning()) { break; }
+                                $previous=$m['intelligence']['model_id'];
+                                $c=$store->replaceResolvedModel($run,$symbol,$previous,$replacement);
+                                $m=$c['markets'][$symbol];unset($refreshModels[$symbol]);
+                                $emit('info','paper_model_refreshed',['symbol'=>$symbol,'previous_model_id'=>$previous,'model_id'=>$replacement]);
+                                // Discovery may consume time or a shared request slot. Re-enter the normal
+                                // evaluation path with a fresh book and fresh market-rule checks.
+                                $next[$symbol]=(int)floor($clock()*1000)+1000;
+                                $check->schedule->plan($next[$symbol]);
+                                continue;
+                            }
                             $now=(int)floor($clock()*1000);
                             $stage='inference';$operation='source_candles';
                             $spec=$m['intelligence']??throw new RuntimeException('Market needs intelligence subscription, period, family, model_id and source.');
@@ -321,8 +335,18 @@ final class Live
                             $next[$symbol]=$now+$retryMs;
                             $check->schedule->plan($next[$symbol]);
                         }
-                        if ($operation==='server_inference') {
-                            $emit('warning','paper_intelligence_unavailable',['symbol'=>$symbol,'retry_after_ms'=>$retryMs]);
+                        if (in_array($operation,['server_inference','server_model_refresh'],true)) {
+                            if ($operation==='server_inference' && $error instanceof ServerRequestFailed && $error->modelUnavailable()
+                                && IntelligenceSetup::followsCurrent($initial['config'],$run,$symbol)) {
+                                $refreshModels[$symbol]=true;
+                            }
+                            $details=FailureDiagnostics::describe($error,$c['source_exchange'],$operation,'https');
+                            // Unexpected decoding/runtime errors may include untrusted response text.
+                            if (!$error instanceof ServerRequestFailed && !$error instanceof CurrentModelUnavailable) {
+                                $details['message']='Server inference response could not be used.';
+                            }
+                            $emit('warning','paper_intelligence_unavailable',['symbol'=>$symbol,'retry_after_ms'=>$retryMs,
+                                'model_id'=>$m['intelligence']['model_id']??null,...$details]);
                             continue;
                         }
                         if(!($gapped[$symbol]??false)) { $apply(['type'=>'gap','time_ms'=>$now,'symbol'=>$symbol,'from_ms'=>$store->activeRun($run)['state']['books'][$symbol]['time_ms']??$now,'reason'=>'live_data_or_inference_unavailable']);$gapped[$symbol]=true;$gapSince[$symbol]=$now; }

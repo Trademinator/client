@@ -210,6 +210,27 @@ final class Store
         });
         return $this->activeRun($id)['resolved_config'];
     }
+    /** Change only the resolved model pointer; original settings and ledger stay immutable. */
+    public function replaceResolvedModel(string $id,string $symbol,string $expected,string $replacement): array
+    {
+        return $this->write(function () use ($id,$symbol,$expected,$replacement): array {
+            $q=$this->db->prepare('SELECT resolved_config FROM runs WHERE id=?');
+            $q->execute([self::id($id)]);$raw=$q->fetchColumn();
+            if (!is_string($raw)) { throw new RuntimeException('Paper model configuration is unresolved.'); }
+            $config=json_decode($raw,true,512,JSON_THROW_ON_ERROR);
+            if (($config['markets'][$symbol]['intelligence']['model_id']??null)!==$expected
+                || !preg_match('/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/Di',$replacement)) {
+                throw new RuntimeException('Paper model selection changed during refresh.');
+            }
+            $config['markets'][$symbol]['intelligence']['model_id']=$replacement;
+            $config=Settings::validate($config);
+            $q=$this->db->prepare('UPDATE runs SET resolved_config=? WHERE id=? AND resolved_config=?');
+            $q->execute([json_encode($config,JSON_THROW_ON_ERROR),$id,$raw]);
+            if ($q->rowCount()!==1) { throw new RuntimeException('Paper model refresh conflicted.'); }
+            return $config;
+        });
+    }
+
     public function exists(string $id): bool
     {
         $q = $this->db->prepare('SELECT 1 FROM runs WHERE id=?'); $q->execute([self::id($id)]); return $q->fetchColumn() !== false;

@@ -29,6 +29,7 @@ final class FailureDiagnostics
         }
         if ($error instanceof ServerRequestFailed) {
             $details['http_status'] = $error->status;
+            if ($error->reason!==null) { $details['reason']=$error->reason; }
         }
         return $details;
     }

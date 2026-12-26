@@ -38,6 +38,29 @@ final class IntelligenceSetup
         return Settings::validate($settings);
     }
 
+    /** Legacy automatic runs persisted the resolved ID in both configuration columns. */
+    public static function followsCurrent(array $settings,string $run,string $symbol): bool
+    {
+        $spec=$settings['markets'][$symbol]['intelligence']??[];
+        if (($spec['source']??'current')!=='current' || ($spec['family']??'production')!=='production') { return false; }
+        return !isset($spec['model_id']) || $spec['model_id']==='auto'
+            || (preg_match('/^auto-[a-z0-9]+-[a-f0-9]{16}$/D',$run)===1
+                && ($settings['account']??null)==='paper-'.($settings['execution_exchange']??''));
+    }
+
+    /** Resolve one affected market through the ordinary permission-checked endpoint. */
+    public static function refresh(array $settings,string $symbol,Server $server): string
+    {
+        $market=$settings['markets'][$symbol];
+        $old=$market['intelligence']['model_id'];
+        $market['intelligence']['model_id']='auto';
+        $settings['markets']=[$symbol=>$market];
+        $resolved=self::resolve($settings,$server);
+        $id=$resolved['markets'][$symbol]['intelligence']['model_id'];
+        if ($id===$old) { throw new CurrentModelUnavailable('The current production model is still the rejected model.'); }
+        return $id;
+    }
+
     public static function period(int $milliseconds): string
     {
         foreach ([604800000 => 'w', 86400000 => 'd', 3600000 => 'h', 60000 => 'm'] as $unit => $suffix) {

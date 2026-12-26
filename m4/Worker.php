@@ -54,6 +54,12 @@ final class Worker
                 if ($record['event'] !== 'paper_market_event') { $status['state'] = 'running'; }
                 $symbol = $record['context']['symbol'] ?? null;
                 if (is_string($symbol)) {
+                    if ($record['event']==='paper_intelligence_unavailable') {
+                        $status['inference_errors'][$symbol]=array_intersect_key($record['context'],
+                            array_flip(['http_status','reason','message','model_id','retry_after_ms']))+['at'=>$record['at']];
+                    } elseif ($record['event']==='paper_evaluated') {
+                        unset($status['inference_errors'][$symbol]);
+                    }
                     $status['markets'][$symbol] = ['state' => $record['event'] === 'paper_paused' ? 'paused' : 'running',
                         'event' => $record['event'], 'at' => $record['at'], ...$record['context']];
                 }
@@ -86,6 +92,8 @@ final class Worker
                             $symbol=$market['symbol'];
                             $market['next']=$next[$symbol]??null;
                             $market['observation_due']=$checks[$symbol]->schedule->nextObservation();
+                            $market['sampled_at_ms']=(int)floor(microtime(true)*1000);
+                            $market['inference_error']=$status['inference_errors'][$symbol]??null;
                         }
                         unset($market);
                         $sample['sampled']=(int)floor(microtime(true)*1000);
