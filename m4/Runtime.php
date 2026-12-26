@@ -219,7 +219,7 @@ final class Runtime
                 return;
             }
             $this->status['state'] = 'failed';
-            $this->status['error'] ??= 'Paper worker exited (code '.$process['exitcode'].'). Restart the daemon after correcting its configuration.';
+            $this->status['error'] ??= 'Paper worker exited (code '.$process['exitcode'].'). Inspect the worker diagnostics for the cause.';
             ($this->log)('error', 'paper_worker_failed', $this->status, 'Paper trading stopped; local control remains available.');
             $this->cleanup();
         }
@@ -293,7 +293,7 @@ final class Runtime
             if (!is_resource($this->process)) { $this->process = null; throw new RuntimeException('Cannot start paper worker.'); }
             $this->lastEvent = 0;
             $this->heartbeat = 0; // A fresh worker must not inherit the previous worker's idle time.
-            unset($this->status['error'], $this->status['stop_reason'], $this->status['lease_age_seconds']);
+            unset($this->status['error'], $this->status['failure'], $this->status['stop_reason'], $this->status['lease_age_seconds']);
             $this->status['state'] = 'starting';
             ($this->log)('info', 'paper_'.$outcome, [
                 'paper_run_id' => $this->status['run_id'],

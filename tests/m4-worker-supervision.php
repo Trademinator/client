@@ -16,6 +16,12 @@ if (($argv[1] ?? '') === '--fixture') {
     $mode = getenv('M4_SUPERVISION_FIXTURE_MODE');
     $status = ['state' => 'stopped', 'run_id' => $config->paperTrading['run_id'] ?? 'automatic', 'events' => [],
         'updated_at_ms' => (int) floor(microtime(true) * 1000)];
+    if ($mode === 'oom') {
+        new \Trademinator\Client\M4\WorkerFailure($file, $status);
+        ini_set('memory_limit', '32M');
+        $chunks = [];
+        while (true) { $chunks[] = str_repeat('X', 1048576); }
+    }
     if ($mode === 'expired') {
         $status['stop_reason'] = 'supervisor_heartbeat_expired';
         $status['lease_age_seconds'] = WorkerLease::TIMEOUT_SECONDS;
@@ -160,6 +166,25 @@ try {
         'An unexplained zero-code live worker exit remains a failure');
     check(!in_array('paper_worker_lease_expired', array_column($log, 'event'), true),
         'Unexpected live worker exit cannot masquerade as heartbeat recovery');
+    $supervisor->close();
+    $supervisor = null;
+
+    putenv('M4_SUPERVISION_FIXTURE_MODE=oom');
+    $log = [];
+    $supervisor = new Runtime(new Config($liveSettings),
+        static function (string $level, string $event, array $context, string $message) use (&$log): void {
+            $log[] = ['event'=>$event, 'context'=>$context];
+        }, [PHP_BINARY, __FILE__, '--fixture']);
+    check(awaitWorker($supervisor, 'failed'), 'Supervisor observes actual child memory exhaustion');
+    $failure = $supervisor->status();
+    check(($failure['failure']['kind'] ?? null) === 'memory_exhausted'
+        && ($failure['failure']['limit_bytes'] ?? null) === 33554432
+        && str_contains($failure['error'] ?? '', 'memory limit')
+        && !str_contains($failure['error'] ?? '', 'configuration'),
+        'Supervisor reports the fatal cause instead of blaming configuration');
+    check(($failure['live_order_execution'] ?? null) === false
+        && in_array('paper_worker_failed', array_column($log, 'event'), true),
+        'Fatal reporting retains paper-only execution and the failure event');
     $supervisor->close();
     $supervisor = null;
 

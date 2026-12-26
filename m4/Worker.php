@@ -17,6 +17,7 @@ final class Worker
         $leaseGuard = new WorkerLease($lease);
         $keepRunning = static fn(): bool => $leaseGuard->active();
         $status = ['state' => 'starting', 'updated_at_ms' => (int) floor(microtime(true) * 1000), 'events' => []];
+        $fatal = new WorkerFailure($statusFile, $status);
         $publish = static function () use (&$status, $statusFile): void {
             \Trademinator\Client\M1\Diagnostics::sample();
             $status['updated_at_ms'] = (int) floor(microtime(true) * 1000);
@@ -109,6 +110,8 @@ final class Worker
             \Trademinator\Client\M1\Diagnostics::failure($error);
             $status['state'] = 'failed'; $status['error'] = EventRecord::safeText($error->getMessage());
             $publish(); return 1;
+        } finally {
+            $fatal->finish();
         }
     }
 }
