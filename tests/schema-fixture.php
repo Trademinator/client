@@ -4,6 +4,9 @@ declare(strict_types=1);
 function dropAccountingSchema13(PDO $p):void
 {
     if(!$p->query("SELECT 1 FROM sqlite_master WHERE name='accounting_replay'")->fetchColumn()){return;}
+    if (in_array('supplementary_json',array_column($p->query('PRAGMA table_info(exchange_accounts)')->fetchAll(PDO::FETCH_ASSOC),'name'),true)) {
+        $p->exec('DROP INDEX IF EXISTS supplementary_fill_id; ALTER TABLE exchange_accounts DROP COLUMN supplementary_json');
+    }
     foreach(['orders','operations'] as $table){
         $rows=$p->query("SELECT * FROM $table WHERE json_extract(metadata_json,'$.m3.receipt_storage')=1")->fetchAll(PDO::FETCH_ASSOC);
         foreach(\Trademinator\Client\M3\ReceiptStore::hydrateRows($p,$rows) as $row){$p->prepare("UPDATE $table SET metadata_json=? WHERE id=?")->execute([$row['metadata_json'],$row['id']]);}

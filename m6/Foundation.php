@@ -141,7 +141,7 @@ final class Foundation
             $code = $error instanceof \InvalidArgumentException ? 'invalid_arguments' : $error->getMessage();
             if (!in_array($code, ['invalid_request','invalid_arguments','unknown_command','missing_argument',
                 'authentication_failed','authentication_required','authentication_unavailable','forbidden',
-                'rate_limited','reauthentication_required','confirmation_required','review_busy','review_stale','review_unavailable','visual_unavailable','visual_busy','chart_unavailable','history_unavailable'], true)) { $code = 'request_failed'; }
+                'rate_limited','reauthentication_required','confirmation_required','review_busy','review_stale','review_unavailable','csv_invalid','csv_range','csv_conflict','visual_unavailable','visual_busy','chart_unavailable','history_unavailable'], true)) { $code = 'request_failed'; }
             return $reply + ['ok'=>false,'error'=>$code];
         }
     }
@@ -185,6 +185,8 @@ final class Foundation
                 return ['percent'=>\Trademinator\Client\M5\Competition::profile($this->config->dataDir)];
             case 'backup.configure':
                 return ['percent'=>\Trademinator\Client\M5\Competition::profile($this->config->dataDir,$args['percent']??'')];
+            case 'reviews.preview':
+            case 'reviews.import':
             case 'reviews.account':
             case 'reviews.action':
                 if (!$this->commercialCommand || !preg_match('/^[a-zA-Z0-9_-]{1,128}$/D',$args['account']??'')) {
@@ -192,8 +194,8 @@ final class Foundation
                 }
                 if ($command==='reviews.action') {
                     $action=$args['action']??'';
-                    if (!in_array($action,['refresh','confirm','reject','acknowledge'],true)
-                        || ($action==='refresh'?isset($args['ticket']):!preg_match('/^[a-f0-9]{64}$/D',$args['ticket']??''))
+                    if (!in_array($action,['refresh','confirm','reject','acknowledge','confirm_cost'],true)
+                        || (!isset($args['tickets']) && ($action==='refresh'?isset($args['ticket']):!preg_match('/^[a-f0-9]{64}$/D',$args['ticket']??'')))
                         || (in_array($action,['confirm','reject'],true)?trim($args['reason']??'')==='':isset($args['reason']))) {
                         throw new RuntimeException('invalid_arguments');
                     }
@@ -229,6 +231,11 @@ final class Foundation
                 $payload=json_decode(file_get_contents($path),true,32,JSON_THROW_ON_ERROR);
                 if ($payload['market']!==$market) { throw new RuntimeException('request_failed'); }
                 return $this->owner()?$payload['detail']:Visibility::publicView($payload['detail']);
+            case 'intelligence.refresh':
+                if (!$this->commercialCommand || !preg_match('/^[a-f0-9-]{36}$/Di', $args['market'] ?? '')) {
+                    throw new RuntimeException('invalid_arguments');
+                }
+                return ($this->commercialCommand)('intelligence-refresh', $args);
             case 'market.evaluate':
                 if (!$this->marketRefresh || ($args['confirm']??null)!==true) { throw new RuntimeException('confirmation_required'); }
                 if (!in_array($args['mode']??null,['paper','live'],true) || !isset($args['exchange'],$args['symbol'],$args['account'])) {

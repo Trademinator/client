@@ -38,10 +38,13 @@ final class Registry
         'performance.read'     => ['read',['mode','account','simulation','exchange','symbol','asset','base','quote','role','model',
             'currency','from','to','compareFrom','compareTo','timezone','resolution'],'status'],
         'reviews.account'      => ['read', ['account','page'], 'status'],
-        'reviews.action'       => ['critical', ['account','action','ticket','reason','confirm'], 'ack'],
+        'reviews.preview'      => ['read', ['account','csv'], 'preview'],
+        'reviews.import'       => ['critical', ['account','csv','remove','confirm'], 'ack'],
+        'reviews.action'       => ['critical', ['account','action','ticket','tickets','reason','confirm'], 'ack'],
         'operations.snapshot'  => ['read', [], 'status'],
         'market.detail'        => ['read', ['market'], 'status'],
         'market.evaluate'      => ['reauth', ['exchange','symbol','mode','account','confirm'], 'ack'],
+        'intelligence.refresh' => ['read', ['market'], 'ack'],
         'market.refresh'       => ['read', [], 'ack'],
         'instances.list'       => ['read', [], 'instances'],
         'activity.history'     => ['read', self::FILTERS, 'events'],
@@ -80,9 +83,14 @@ final class Registry
                 'quantity' => is_string($value) && preg_match('/^[0-9]{1,35}(?:\.[0-9]{1,24})?$/D',$value),
                 'order' => is_string($value) && strlen($value)<=512,
                 'page' => is_int($value) && $value>=0 && $value<=10000,
+                'csv' => is_string($value) && strlen($value)<=12000 && !preg_match('/[\x00-\x09\x0b\x0c\x0e-\x1f]/',$value),
+                'tickets' => is_array($value) && array_is_list($value) && count($value)>=1 && count($value)<=100
+                    && ($args['action']??null)==='confirm' && !array_key_exists('ticket',$args)
+                    && !array_filter($value,static fn($v)=>!is_string($v) || !preg_match('/^[a-f0-9]{64}$/D',$v))
+                    && count(array_unique($value))===count($value),
                 'reason' => is_string($value) && strlen($value)<=512 && preg_match('/[[:cntrl:]]/u',$value)===0,
                 'limit' => is_int($value),
-                'remember', 'confirm' => is_bool($value),
+                'remember', 'confirm', 'remove' => is_bool($value),
                 default => is_string($value) && strlen($value) <= ($key === 'markets' ? 8192 : ($key === 'password' ? 1024 : 128)),
             };
             if (!$valid) { throw new InvalidArgumentException('invalid_arguments'); }

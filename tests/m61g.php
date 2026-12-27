@@ -31,7 +31,7 @@ function acceptanceSnapshot(Runtime $runtime,string $id):array
     $now=(int)(microtime(true)*1000);
     $account=$runtime->status()['accounts'][$id];
     $count=$account['unclassified_review']['count'];
-    $market=['id'=>'paper-pair','symbol'=>'ETH/USD','period'=>'4h','current'=>'2444.125','at'=>$now,
+    $market=['id'=>'00000000-0000-0000-0000-000000000001','intelligence_refresh_available'=>true,'intelligence_refresh_pending'=>false,'warning'=>'no_model','symbol'=>'ETH/USD','period'=>'4h','current'=>'2444.125','at'=>$now,
         'state'=>'running','next'=>$now+60000,'observation_due'=>$now+30000,
         'decision'=>['action'=>'buy','model_id'=>'fixture-regression','confidence'=>0.91,'time_ms'=>$now,
             'forecast'=>['method'=>'regression','projection'=>'2432.125']],
@@ -87,24 +87,40 @@ try {
             $daemon->stop();
         }
     });
+    // Simulate synchronization through the checkbox refresh and CSV chooser.
+    $firstView=new ArrayObject(['remaining'=>2]);
+    $intelligenceCalls=new ArrayObject;
     $daemon->setHandler(static fn($command,$args)=>match($command) {
         'chart.read'=>['period'=>'4h','period_ms'=>14400000,'source'=>'Fixture',
             'candles'=>array_map(static fn($i)=>[1700000000000+$i*14400000,2420,2480,2370,2440,20],range(0,119))],
+        'intelligence-refresh'=>(function()use($args,$intelligenceCalls):array {
+            if($args!==['market'=>'00000000-0000-0000-0000-000000000001']) { throw new RuntimeException('Unexpected intelligence scope'); }
+            $intelligenceCalls[]=$args;return ['requested'=>true,'coalesced'=>false];
+        })(),
         'orders.scopes'=>['runs'=>[]],
         'orders.history'=>['orders'=>[],'more'=>false],
         'operations.snapshot'=>acceptanceSnapshot($runtime,$id),
-        'reviews.account','reviews.action'=>$runtime->reviews($command,$args),
+        'reviews.account'=>array_replace($runtime->reviews($command,$args),
+            ($firstView['remaining']-- > 0)?['sync'=>['in_progress'=>true,'stage'=>'rest_snapshot']]:[]),
+        'reviews.action','reviews.preview','reviews.import'=>$runtime->reviews($command,$args),
         'credits'=>['balance'=>321,'choices'=>[],'markets'=>[],'recent_activity'=>[]],
         default=>throw new RuntimeException('Unexpected fixture command')
     });
     if ($daemon->run(100)!==0 || $exit!==0) { throw new RuntimeException('Browser acceptance failed or timed out'); }
+    if(count($intelligenceCalls)!==2) { throw new RuntimeException('Expected exactly two explicit intelligence refreshes'); }
     $history=(new MovementDecisions($db))->history($id,true);
-    if (count($history)!==1 || count($history[0]['audit'])!==1 || $history[0]['status']!=='rejected'
-        || $history[0]['audit'][0]['actor']!=='local_web' || $history[0]['audit'][0]['reason']!=='Synthetic review'
+    $counts=array_count_values(array_column($history,'status'));
+    if (($counts['confirmed']??0)!==2 || ($counts['rejected']??0)!==1 || count($history)!==3
         || (new Ledger($db))->accountSnapshot($id)['operations']) {
-        throw new RuntimeException('Expected exactly one local rejection and no imported financial operations');
+        throw new RuntimeException('Expected two confirmations, one rejection and no financial imports');
     }
-    echo "PASS One audited rejection and no financial operations\n";
+    foreach ($history as $entry) {
+        $reason=$entry['status']==='confirmed'?'Verified both':'Synthetic review';
+        if (count($entry['audit'])!==1 || $entry['audit'][0]['actor']!=='local_web' || $entry['audit'][0]['reason']!==$reason) {
+            throw new RuntimeException('Missing per-event operator audit');
+        }
+    }
+    echo "PASS One rejection, two audited confirmations and no financial operations\n";
 } finally {
     if (is_resource($browser)) { proc_terminate($browser);proc_close($browser); }
     if (isset($runtime)) { $runtime->close(); }

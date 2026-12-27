@@ -168,6 +168,9 @@ final class Transfers
         return $this->db->transaction(function () use ($withdrawal, $deposit, $approved, $refresh): array {
             $w = $this->accounting->rows('SELECT * FROM operations WHERE id=?', [$withdrawal])[0] ?? throw new RuntimeException('Unknown withdrawal.');
             $d = $this->accounting->rows('SELECT * FROM operations WHERE id=?', [$deposit])[0] ?? throw new RuntimeException('Unknown deposit.');
+            if (Conversions::heldSince($this->db,$w['account_id'],$w['currency'],Numbers::ms($w['occurred_at']))) {
+                throw new RuntimeException('conversion_cost_required');
+            }
             if ($w['kind'] !== 'withdrawal' || $d['kind'] !== 'deposit' || $w['account_id'] === $d['account_id'] || $w['currency'] !== $d['currency']) {
                 throw new RuntimeException('Incompatible transfer operations.');
             }

@@ -82,6 +82,8 @@ final class Intelligence
         elseif ($market['period'] !== $period) { $reason = 'candle_period_changed'; }
         elseif ($signal === null) { $reason = 'signal_unavailable'; }
         elseif ($period === null || $signal['period'] !== $period) { $reason = 'signal_period_mismatch'; }
+        // Model-less abstentions describe why no model is published, not a superseded decision.
+        elseif ($signal['model_id'] === null && $signal['evidence_status'] === 'abstaining') { $reason = $signal['reason']; }
         elseif (!$signal['is_current_model']) { $reason = 'signal_superseded'; }
         elseif (!$signal['is_fresh']) { $reason = 'signal_stale'; }
         elseif ($signal['expires_at_ms'] === null || $signal['expires_at_ms'] <= $nowMs) { $reason = 'intelligence_expired'; }

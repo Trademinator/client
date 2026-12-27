@@ -116,7 +116,11 @@ final class FinancialQualification
         $costKnown=$marketState!==null && $marketState['acquisition_cost_known']===true;
         $noUnmatched=$marketState!==null && bccomp($marketState['unmatched_sell_quantity'],'0',24)===0;
         $reconciled=($result['reconciled']??null)===true && $state['reconciled']===true;
-        $unpriced=count(array_filter($state['markets'],static fn($s)=>!$s['acquisition_cost_known']));
+        // A conversion hold is scoped to the received currency. Independent
+        // unknown lot costs retain the original account-wide qualification gate.
+        $unpriced=count(array_filter($state['markets'],static fn($s)=>!$s['acquisition_cost_known']
+            && array_filter($s['lots'],static fn($lot)=>$lot['acquisition_cost']===null)));
+        $held=count(array_filter($state['markets'],static fn($s)=>!$s['acquisition_cost_known']))-$unpriced;
         $pendingTransfers=(new TransferReviews($db))->pending($id,1)['count'];
         $pendingMovements=(new MovementReviews($db))->pending($id,1)['count'];
         $ready=$reconciled && ($registered['state']??null)==='ACTIVE' && $costKnown && $noUnmatched
@@ -151,7 +155,7 @@ final class FinancialQualification
             'wallet_discrepancy_count'=>count($result['discrepancies']??[]),
             'market_registered'=>$registered!==null,'market_state'=>$registered['state']??null,
             'market_acquisition_cost_known'=>$costKnown,'market_no_unmatched_sells'=>$noUnmatched,
-            'markets_with_unknown_cost'=>$unpriced,'pending_transfer_reviews'=>$pendingTransfers,
+            'markets_with_unknown_cost'=>$unpriced,'markets_pending_conversion_cost'=>$held,'pending_transfer_reviews'=>$pendingTransfers,
             'pending_movement_reviews'=>$pendingMovements,
             'pricing_policy'=>'existing_ledger_basis_only','new_transfer_matching'=>'not_run',
             'production_financial_preparation'=>'not_qualified','exchange_orders_submitted'=>0,'exchange_orders_cancelled'=>0,

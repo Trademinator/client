@@ -211,6 +211,8 @@ $missed = $f->status($id)['schedule']['missed_windows'];
 $owner->available = true; $f->tick(21001);
 dispatchCheck($owner->dispatched === [] && $f->status($id)['schedule']['missed_windows'] === $missed + 1,
     'an unclaimed expired window is discarded');
+dispatchCheck(count($f->api->marketRequests())===1, 'Initial read-only intelligence can warm the cache between execution windows.');
+$f->api->respond($f->detail());$f->tick(21002);
 $f->tick(40000);
 dispatchCheck(count($owner->dispatched) === 1 && $owner->dispatched[0]['slot']['at_ms'] === M5DispatchFixture::BASE + 40000,
     'recovery schedules the current evaluation without replaying missed work');
@@ -373,6 +375,18 @@ $minimal = new class {
 $f = new M5DispatchFixture($minimal); $f->ready(); $id = $f->activate(); $f->tick(20000);
 dispatchCheck($f->api->marketRequests() === [] && $f->status($id)['schedule']['next_check_at_ms'] === M5DispatchFixture::BASE + 40000,
     'legacy minimal dispatch fixtures do not require the optional invalidation callback');
+
+$owner = new M5DispatchFixtureOwner();
+$f = new M5DispatchFixture($owner); $f->ready(); $id = $f->activate();
+$f->now=M5DispatchFixture::BASE+1200;$before=$f->status($id)['schedule'];$f->tick(1200);$f->api->respond($f->detail());$f->tick(1201);
+dispatchCheck($owner->dispatched===[] && $f->runtime->opportunities()===[] && $f->status($id)['schedule']===$before,
+    'Startup intelligence for an owned market cannot dispatch or expose an execution opportunity.');
+$f->tick(3300);$f->runtime->command('intelligence-refresh',['market'=>$id]);$f->tick(3301);
+$f->api->respond($f->detail());$f->tick(3302);
+dispatchCheck($owner->dispatched===[] && $f->status($id)['schedule']===$before, 'Manual intelligence refresh cannot evaluate managed orders or alter the timetable.');
+$f->tick(20000);
+dispatchCheck(count($owner->dispatched)===1 && $owner->dispatched[0]['slot']['at_ms']===M5DispatchFixture::BASE+20000,
+    'Owned execution still reaches its original scheduled slot after manual intelligence refresh.');
 
 echo json_encode(['suite' => 'm5-dispatch', 'status' => 'passed', 'checks' => $checks,
     'network_requests' => 0, 'exchange_orders_submitted' => 0, 'exchange_orders_cancelled' => 0], JSON_THROW_ON_ERROR).PHP_EOL;

@@ -29,9 +29,13 @@ $settings=Settings::validate(['accounts'=>[['exchange'=>'kraken','account_id'=>$
     'api_key_env'=>'UNUSED','secret_env'=>'UNUSED']]]);
 $fixture=new class($id) {
     public bool $bad=false;
+    public ?React\Promise\Deferred $hold=null;
+    public int $reads=0;
     public function __construct(public string $id) {}
     public function wsCapabilities():array { return []; }
     public function snapshot(array $ctx):object {
+        ++$this->reads;
+        if ($this->hold) { return $this->hold->promise(); }
         $batch=rawBatch($this->id);
         if ($this->bad) { $batch['balances']['BTC']['total']='100'; }
         return resolve($batch);
@@ -77,6 +81,84 @@ $decide('refresh','');$runtime->tick();
 $decide('confirm',$props()['liquidation']['confirm']);$runtime->tick();
 reviewCheck($view()['outcome']==='review_confirmed' && count((new MovementDecisions($db))->history($id))===3,'Final decision passes isolated replay');
 reviewCheck(!str_contains(json_encode($runtime->status()),'Test confirmation'),'Operator notes stay out of exchange status');
+$runtime->close();
+
+// Exercise a whole selection, including a submission during an older account read.
+$id=$ledger->createAccount('kraken','batch');
+$settings['accounts'][0]['account_id']=$fixture->id=$id;
+$runtime=new Runtime($db,$settings,fn()=>$fixture);
+$view=fn()=>$runtime->reviews('reviews.account',['account'=>$id]);
+$props=fn()=>array_column(array_filter($view()['items'],fn($row)=>$row['type']==='proposal'),null,'kind');
+$submit=fn(array $tickets)=>$runtime->reviews('reviews.action',['account'=>$id,'action'=>'confirm',
+    'tickets'=>$tickets,'reason'=>'Verified selection','confirm'=>true]);
+$history=fn()=>(new MovementDecisions($db))->history($id,true);
+$runtime->tick();
+$rev=$db->revision($id);
+$tickets=array_values(array_column($props(),'confirm'));
+denyReview(fn()=>$submit([]),'invalid_arguments');
+denyReview(fn()=>$submit([$tickets[0],$tickets[0]]),'review_stale');
+denyReview(fn()=>$submit([$tickets[0],$pair['confirm']]),'review_stale');
+denyReview(fn()=>$submit([$tickets[0],$props()['conversion']['reject']]),'review_stale');
+$fixture->hold=new React\Promise\Deferred();
+$submit($tickets);
+$runtime->tick();
+$changed=rawBatch($id);
+$changed['unclassified_movements'][0]['source_ref']=hash('sha256','replaced-posting');
+$fixture->hold->resolve($changed);
+$fixture->hold=null;
+reviewCheck($view()['outcome']==='review_failed' && !$history() && $db->revision($id)===$rev,
+    'One changed posting in fresh evidence invalidates the entire selection');
+$runtime->command('exchange-refresh',['account'=>$id]);
+$runtime->tick();
+$fixture->bad=true;
+$submit($tickets);
+$runtime->tick();
+reviewCheck($view()['outcome']==='review_failed' && !$history() && $db->revision($id)===$rev,
+    'A wallet mismatch cancels the entire batch without changing the revision');
+$fixture->bad=false;
+$runtime->command('exchange-refresh',['account'=>$id]);
+$runtime->tick();
+$fork=$props()['hard_fork']['confirm'];
+$liquidation=$props()['liquidation']['confirm'];
+$fixture->hold=new React\Promise\Deferred();
+$runtime->command('exchange-refresh',['account'=>$id]);
+$runtime->tick();
+$reads=$fixture->reads;
+reviewCheck($view()['sync']['in_progress'] && $submit([$fork,$liquidation])['outcome']==='review_queued',
+    'Selection queues while another read is in flight');
+denyReview(fn()=>$submit([$fork]),'review_busy');
+$fixture->hold->resolve(rawBatch($id));
+$fixture->hold=null;
+reviewCheck(!$history() && $view()['outcome']==='review_queued','An older capture cannot approve the selection');
+$runtime->tick();
+$records=$history();
+reviewCheck($fixture->reads===$reads+1 && $db->revision($id)===$rev+1 && count($records)===2
+    && array_keys($props())===['conversion'] && !$ledger->accountSnapshot($id)['operations'],
+    'Two selected events use one new snapshot and one revision, leaving the third untouched');
+foreach ($records as $record) {
+    reviewCheck($record['status']==='confirmed' && count($record['audit'])===1
+        && $record['audit'][0]['actor']==='local_web' && $record['audit'][0]['reason']==='Verified selection',
+        'Each selected event has its own audit');
+}
+denyReview(fn()=>$submit([$fork,$props()['conversion']['confirm']]),'review_stale');
+$runtime->close();
+
+$id=$ledger->createAccount('kraken','all');
+$settings['accounts'][0]['account_id']=$fixture->id=$id;
+$runtime=new Runtime($db,$settings,fn()=>$fixture);
+$runtime->tick();
+$all=fn()=>array_column($runtime->reviews('reviews.account',['account'=>$id])['items'],'confirm');
+$submit=fn()=>$runtime->reviews('reviews.action',['account'=>$id,'action'=>'confirm',
+    'tickets'=>$all(),'reason'=>'Verified all events','confirm'=>true]);
+$submit();
+(new Trademinator\Client\M3\Accounting($db))->touch($id);
+$runtime->tick();
+reviewCheck($runtime->reviews('reviews.account',['account'=>$id])['outcome']==='review_stale'
+    && !(new MovementDecisions($db))->history($id),'A revision change invalidates all queued approvals');
+$submit();
+$runtime->tick();
+reviewCheck(count((new MovementDecisions($db))->history($id))===3 && !$all()
+    && $ledger->accountState($id)['reconciled'],'Complete batch passes isolated replay and reconciliation');
 $runtime->close();
 
 $ndax=$ledger->createAccount('ndax','receipt');

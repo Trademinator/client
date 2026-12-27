@@ -343,11 +343,52 @@ $readers[$first]->pending->resolve(batch([],[],$now+1));
 $readers[$first]->pending=new Deferred();
 $runtime->command('exchange-refresh',['account'=>$first]);
 $runtime->tick($now+2000);
-check($readers[$first]->calls===1 && $readers[$second]->calls===1
+check($readers[$first]->calls===2 && $readers[$second]->calls===1
     && $runtime->status()['accounts'][$second]['sync']['in_progress'],
-    'round-robin ownership lets the next due account run before a repeatedly invalidated first account');
+    'independent owners keep the second capture running through a first-account retry');
 $readers[$second]->pending->resolve(batch([],[],$now+2001));
 $runtime->close();
 
+// The slow capture must survive repeated failures of an independent peer.
+foreach ([false,true] as $changeRevision) {
+    $db=new Database(':memory:');$ledger=new Ledger($db);
+    $first=$ledger->createAccount('fixture','Slow');
+    $second=$ledger->createAccount('fixture','Retrying');
+    $settings=Settings::validate(['accounts'=>[policy($first),policy($second)]]);
+    $readers=[$first=>new WaitingSnapshot(),$second=>new WaitingSnapshot()];
+    $runtime=new Runtime($db,$settings,fn($exchange,$all,$account)=>$readers[$account['account_id']]);
+    $runtime->tick($now);
+    if ($changeRevision) { (new Accounting($db))->touch($second); }
+    $readers[$second]->pending->reject(new RuntimeException('peer failed'));
+    $readers[$first]->pending->resolve(batch([],[],$now+1));
+    $states=$runtime->status()['accounts'];
+    check(!$states[$second]['rest_ok'] && $states[$first]['rest_ok']===!$changeRevision,
+        $changeRevision?'Peer failure cannot mask a changed financial revision':'Unrelated local failure cannot starve a slow capture');
+    $runtime->close();
+}
+require_once __DIR__.'/movement-fixture.php';
+foreach ([false,true] as $foreignWrite) {
+    $db=new Database(':memory:'); $ledger=new Ledger($db);
+    $slow=$ledger->createAccount('bitso','Slow'); $peer=$ledger->createAccount('kraken','Review');
+    $settings=Settings::validate(['accounts'=>[policy($slow),policy($peer)]]);
+    $readers=[$slow=>new WaitingSnapshot(),$peer=>new WaitingSnapshot()];
+    $runtime=new Runtime($db,$settings,fn($exchange,$all,$account)=>$readers[$account['account_id']]);
+    $runtime->tick($now);
+    $readers[$peer]->pending->resolve(rawBatch($peer));
+    $items=$runtime->reviews('reviews.account',['account'=>$peer])['items'];
+    $ticket=array_values(array_filter($items,fn($i)=>isset($i['confirm'])))[0]['confirm'];
+    $runtime->reviews('reviews.action',['account'=>$peer,'action'=>'confirm','confirm'=>true,
+        'reason'=>'Fixture review','ticket'=>$ticket]);
+    $readers[$peer]->pending=new Deferred();
+    $rev=$db->revision($peer);
+    $runtime->tick($now+10000);
+    $readers[$peer]->pending->resolve(rawBatch($peer));
+    check($db->revision($peer)===$rev+1,'One review annotation committed');
+    if ($foreignWrite) { (new Accounting($db))->touch($peer); }
+    $readers[$slow]->pending->resolve(batch([],[],$now+11000));
+    check($runtime->status()['accounts'][$slow]['rest_ok']===!$foreignWrite,
+        $foreignWrite?'Review cannot hide another financial write':'Independent review preserves slow snapshot');
+    $runtime->close();
+}
 echo json_encode(['suite'=>'m3-financial-preparation','status'=>'passed','checks'=>$checks,
     'network_requests'=>0,'exchange_orders_submitted'=>0,'exchange_orders_cancelled'=>0],JSON_THROW_ON_ERROR).PHP_EOL;

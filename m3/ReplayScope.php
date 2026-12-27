@@ -62,6 +62,9 @@ final class ReplayScope
     }
     public function previewMarkets(string $account,array $batch):?array
     {
+        $q=$this->db->pdo()->prepare("SELECT 1 FROM exchange_accounts WHERE id=? AND supplementary_json<>'{}'");
+        $q->execute([$account]);
+        if ($q->fetchColumn()) { return null; }
         if (!empty($batch['operations']) || isset($batch['movement_input']) || !(new AccountingReplay($this->db))->rebuilt($account)) { return null; }
         $ids=[];$q=$this->db->pdo()->prepare('SELECT id,base_currency,quote_currency FROM markets WHERE account_id=? AND symbol=?');
         foreach (array_merge($batch['orders'],$batch['trades']) as $row) {

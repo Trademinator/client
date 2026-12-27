@@ -7,28 +7,48 @@ use Trademinator\Client\M1\Database;
 use WeakMap;
 
 /**
- * One explicit owner for the whole client ledger. Transfer matching can change
- * several accounts, so an exchange-account lock alone cannot protect preparation.
+ * Maintenance owns the exclusive gate. Account workers share the gate and
+ * reserve individual wallets. Additional commit locks never wait.
  * No SQLite transaction is held while waiting for public/private read requests.
  */
 final class FinancialLease
 {
     /** @var WeakMap<Database,object>|null */
     private static ?WeakMap $memoryOwners = null;
-    private mixed $handle = null;
+    private array $handles = [];
+    private array $keys = [];
+    private ?array $scope=null;
     private readonly object $owner;
     private bool $closed = false;
 
-    private function __construct(private readonly Database $database, private readonly ?string $databasePath)
+    private function __construct(private readonly Database $database, private readonly ?string $databasePath, ?array $accounts)
     {
         $this->owner = new \stdClass();
-        if ($databasePath === null) {
+        try {
+            if ($accounts===null) { $this->reserve('',LOCK_EX); return; }
+            if (!$accounts) { throw new RuntimeException('Empty account scope.'); }
+            if ($databasePath!==null) { $this->reserve('',LOCK_SH); }
+            sort($accounts,SORT_STRING);
+            $this->scope=$accounts;
+            foreach (array_unique($accounts) as $id) {
+                if (!is_string($id) || $id==='') { throw new RuntimeException('Invalid account scope.'); }
+                $this->reserve('.'.hash('sha256',$id),LOCK_EX);
+            }
+        } catch (\Throwable $e) { $this->close(); throw $e; }
+    }
+
+    private function reserve(string $key,int $mode):void
+    {
+        if ($this->databasePath===null) {
             self::$memoryOwners ??= new WeakMap();
-            if (isset(self::$memoryOwners[$database])) { throw new FinancialPreparationBusy(); }
-            self::$memoryOwners[$database] = $this->owner;
+            $owners=self::$memoryOwners[$this->database]??[];
+            if (isset($owners['']) || isset($owners[$key]) || ($key==='' && $owners)) { throw new FinancialPreparationBusy(); }
+            $owners[$key]=$this->owner;
+            self::$memoryOwners[$this->database]=$owners;
+            $this->keys[]=$key;
             return;
         }
-        $path = $databasePath.'.financial.lock';
+        $path = $this->databasePath.'.financial.lock'.$key;
         clearstatcache(true, $path);
         if (is_link($path)) { throw new RuntimeException('Unsafe financial preparation lock path.'); }
         $handle = fopen($path, 'c+b');
@@ -37,11 +57,11 @@ final class FinancialLease
             fclose($handle);
             throw new RuntimeException('Cannot secure financial preparation lock.');
         }
-        if (!flock($handle, LOCK_EX | LOCK_NB)) {
+        if (!flock($handle, $mode | LOCK_NB)) {
             fclose($handle);
             throw new FinancialPreparationBusy();
         }
-        $this->handle = $handle;
+        $this->handles[] = $handle;
     }
 
     /** Canonical identity also makes independent Database handles share the same lock and generations. */
@@ -53,18 +73,19 @@ final class FinancialLease
         return $path;
     }
 
-    public static function acquire(Database $database): self
+    public static function acquire(Database $database, ?array $accounts=null): self
     {
-        return new self($database, self::databasePath($database));
+        return new self($database, self::databasePath($database),$accounts);
     }
 
     /** Possession is explicit; there is no process-wide reentrancy shortcut for unrelated async work. */
-    public function assertHeld(Database $database): void
+    public function assertHeld(Database $database,?string $account=null): void
     {
         $path = self::databasePath($database);
         if ($this->closed || $path !== $this->databasePath
-            || ($path === null && ($database !== $this->database || (self::$memoryOwners[$database] ?? null) !== $this->owner))
-            || ($path !== null && !is_resource($this->handle))) {
+            || ($account!==null && $this->scope!==null && !in_array($account,$this->scope,true))
+            || ($path === null && ($database !== $this->database || !$this->keys || (self::$memoryOwners[$database][$this->keys[0]]??null)!==$this->owner))
+            || ($path !== null && !is_resource($this->handles[0]??null))) {
             throw new RuntimeException('Financial preparation ownership is missing or expired.');
         }
     }
@@ -74,11 +95,13 @@ final class FinancialLease
         if ($this->closed) { return; }
         $this->closed = true;
         if ($this->databasePath === null) {
-            if ((self::$memoryOwners[$this->database] ?? null) === $this->owner) { unset(self::$memoryOwners[$this->database]); }
-        } elseif (is_resource($this->handle)) {
-            flock($this->handle, LOCK_UN);
-            fclose($this->handle);
-            $this->handle = null;
+            $owners=self::$memoryOwners[$this->database]??[];
+            foreach ($this->keys as $key) { unset($owners[$key]); }
+            self::$memoryOwners[$this->database]=$owners;
+        }
+        foreach (array_reverse($this->handles) as $handle) {
+            flock($handle,LOCK_UN);
+            fclose($handle);
         }
     }
 

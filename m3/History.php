@@ -82,6 +82,7 @@ final class History
             $originalOpening = Numbers::decode($merged['account']['opening_balances_json']);
             $cashSeeds = [];
             foreach ($chain() as $snapshot) {
+                $merged['account']['supplementary_json']=$snapshot['account']['supplementary_json']??'{}';
                 $point = Numbers::decode($snapshot['account']['hard_t0_json']);
                 foreach ($point['cash_inventory_seeds'] ?? [] as $marketId => $seed) {
                     $cashSeeds[$marketId] ??= $seed;

@@ -7,6 +7,8 @@ const url='http://127.0.0.1:'+port;
 const browser=await chromium.launch({executablePath:process.env.M61G_CHROME || undefined});
 const errors=[];
 const actions=[];
+const intelligence=[];
+const evaluations=[];
 const page=await browser.newPage({viewport:{width:1360,height:850},serviceWorkers:'block'});
 page.setDefaultTimeout(6500);
 page.on('pageerror',e=>errors.push(e.message));
@@ -15,6 +17,8 @@ page.on('websocket',ws=>{
     ws.on('framesent',({payload})=>{
         const {command,args}=JSON.parse(payload);
         if(command==='reviews.action') actions.push(args.action);
+        if(command==='intelligence.refresh') intelligence.push(args);
+        if(command==='market.evaluate') evaluations.push(args);
     });
 });
 await page.route('**/*',route=>{
@@ -54,6 +58,7 @@ try {
     assert.deepEqual(await find('.op-metric strong').allTextContents().then(a=>a.slice(0,3)),['1','2','1']);
     await contains('#ops-content','2432.125');
     await contains('#ops-content','2401.025');
+    assert.ok(!(await find('#ops-content').innerText()).includes('[object '));
     await check('Desktop authenticated dashboard with Main, Backup and one partial fill');
     await navigate('markets');
     await find('#ops-mode').selectOption('live');
@@ -66,6 +71,10 @@ try {
     await find('.tm-chart canvas').first().waitFor();
     await contains('.tm-level','Main');
     assert.equal((await find('#ops-content').innerText()).includes('fixture-regression'),false);
+    await page.getByRole('button',{name:'Refresh intelligence',exact:true}).click();
+    await contains('#ops-content','Intelligence refresh queued');
+    assert.deepEqual(intelligence,[{market:'00000000-0000-0000-0000-000000000001'}]);
+    assert.deepEqual(evaluations,[]);
     await page.getByRole('button',{name:'Recent matched sales'}).click();
     await click('.op-sale summary');
     await contains('.op-sale','lot-03');
@@ -96,6 +105,36 @@ try {
     await page.setViewportSize({width:390,height:844});
     await check('Session resumes after reload at mobile width');
     await navigate('warnings');
+    await contains('#ops-content','No published intelligence model');
+    await page.getByRole('button',{name:'Refresh intelligence',exact:true}).click();
+    await contains('#ops-content','Intelligence refresh queued');
+    assert.equal(intelligence.length,2);
+    assert.deepEqual(evaluations,[]);
+    await check('Warnings explain no model and refresh intelligence without evaluating orders');
+    await click('#ops-content button:has-text("kraken")');
+    await contains('#review-body','ETHW');
+    const submit=find('.review-selection button');
+    const checks=find('.classification-check');
+    assert.equal(await submit.isDisabled(),true);
+    await checks.first().check();
+    await page.waitForTimeout(3200);
+    assert.equal(await checks.first().isChecked(),true);
+    await checks.first().uncheck();
+    await check('Selection survives a synchronization poll on mobile');
+    const chooser=page.waitForEvent('filechooser');
+    await find('#review-body').getByRole('button',{name:'Import exchange CSV'}).click();
+    await (await chooser).setFiles({
+        name:'spot.csv',mimeType:'text/csv',
+        buffer:Buffer.from('txid,ordertxid,time,pair,type,vol,cost,fee,margin\nT1,O1,2022-07-14 14:48:34,ETH/BTC,sell,1,0.04,0.001,0\nT2,O2,2022-07-15 12:00:00,ETH/BTC,sell,1,0.05,0,0\n')
+    });
+    await find('#review-body input[type=checkbox]').first().check();
+    await page.waitForTimeout(3200);
+    assert.equal(await find('#review-body input[type=checkbox]').first().isChecked(),true);
+    await find('#review-body').getByRole('button',{name:/Preview selected/}).click();
+    await contains('#review-summary','0.039 BTC');
+    await click('#cancel');
+    await check('Native Kraken file previews the selected net credit before confirmation');
+    await click('#review-close');
     await click('#ops-content button:has-text("kraken")');
     await contains('#review-body','ETHW');
     const reject=find('#review-body').getByRole('button',{name:'Reject classification'}).first();
@@ -145,7 +184,28 @@ try {
     await click('#review-close');
     await navigate('reviews');
     await click('#ops-content button:has-text("Review account")');
-    await reject.click();
+    const pending=find('.review-item').filter({has:page.getByRole('button',{name:'Reject classification'})});
+    assert.equal(await submit.isDisabled(),true);
+    await pending.nth(0).locator('.classification-check').check();
+    await pending.nth(1).locator('.classification-check').check();
+    await contains('.review-selection','Confirm selected (2)');
+    await submit.click();
+    await contains('#review-summary','1. Kraken');
+    await contains('#review-summary','2. Kraken');
+    await click('#cancel');
+    assert.deepEqual(actions,['reject']);
+    await submit.click();
+    await find('#review-reason').fill('Verified both');
+    await find('#admin-password').fill(password);
+    await find('#review-consent').check();
+    await click('#verify button[type=submit]');
+    await contains('#review-body','Selection saved');
+    assert.deepEqual(actions,['reject','confirm']);
+    assert.equal(await checks.count(),1);
+    assert.equal(await submit.isDisabled(),true);
+    await check('Two checked classifications require one explicit consent and one confirmation request');
+    await checks.first().check();
+    await submit.click();
     await find('#review-reason').fill('Interrupted');
     await find('#admin-password').fill(password);
     await find('#review-consent').check();
@@ -156,7 +216,7 @@ try {
     assert.equal(await find('#admin-password').inputValue(),'');
     assert.equal(await find('#review-reason').inputValue(),'');
     assert.equal(await find('#review-body').textContent(),'');
-    assert.deepEqual(actions,['reject']);
+    assert.deepEqual(actions,['reject','confirm']);
     await check('Reconnect clears private fields and never resubmits an interrupted action');
     await click('#logout');
     await visible('#password');

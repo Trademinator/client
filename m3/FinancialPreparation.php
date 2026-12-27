@@ -50,9 +50,9 @@ final class FinancialPreparation
 
     /** A null public reader is for already prepared offline fixtures; no price is invented. */
     public function prepare(string $id,array $batch,array $account,?object $publicClient,
-        ?Closure $progress=null):PromiseInterface
+        ?Closure $progress=null,?Closure $compatible=null):PromiseInterface
     {
-        return async(function()use($id,$batch,$account,$publicClient,$progress):array {
+        return async(function()use($id,$batch,$account,$publicClient,$progress,$compatible):array {
             $this->requireOpen();
             $this->requireArchiveData();
             $batch=(new MovementDecisions($this->db))->prepare($id,$batch);
@@ -161,7 +161,9 @@ final class FinancialPreparation
                         $this->report($id,['stage'=>'deposit_pricing','pricing'=>$pricing],$progress);
                     }
                 }
-                $this->assertUnchanged($id,$unchanged);
+                if (!$compatible || !$compatible($id,$unchanged,FinancialGeneration::snapshot($this->db))) {
+                    $this->assertUnchanged($id,$unchanged);
+                }
             } finally {
                 $prices->close();
                 unset($this->priceTasks[$id]);
@@ -177,13 +179,15 @@ final class FinancialPreparation
      * Only this account has a freshly captured wallet; other accounts stay
      * invalidated until their own authoritative synchronization completes.
      */
-    public function apply(string $id,array $batch,array $account,?Closure $progress=null):array
+    public function apply(string $id,array $batch,array $account,?Closure $progress=null,?FinancialLease $owner=null):array
     {
         $this->requireOpen();
         $this->requireArchiveData();
+        $owner?->assertHeld($this->db,$id);
+        $others=null;
         $before=$this->revisions();
         try {
-            return $this->db->transaction(function()use($id,$batch,$account,$progress,$before):array {
+            return $this->db->transaction(function()use($id,$batch,$account,$progress,$before,$owner,&$others):array {
                 $profitUpgraded=ProfitUpgrade::apply($this->db,$this->dataDir,$this->settings);
                 $this->stage($id,'reconcile_account',$progress);
                 $result=$this->reconciler->apply($id,$batch,$account);
@@ -217,6 +221,11 @@ final class FinancialPreparation
                 foreach ($this->revisions() as $other=>$revision) {
                     if (($before[$other]??null)!==$revision) { $affected[]=$other; }
                 }
+                // BEGIN IMMEDIATE protects tentative changes. Acquire every
+                // additional wallet before publishing or roll the whole write back.
+                if ($owner && ($extra=array_diff($affected,[$id]))) {
+                    $others=FinancialLease::acquire($this->db,$extra);
+                }
                 return $result+['profit'=>Profit::identity(),'profit_baseline_upgraded'=>$profitUpgraded,'transfer_links'=>$links,'transfer_candidates'=>$candidates,
                     'transfer_blocks'=>$blocks,'transfer_blocked_accounts'=>array_keys($blockedAccounts),
                     'affected_accounts'=>$affected,'prepared_revision'=>$final['revision']];
@@ -226,7 +235,7 @@ final class FinancialPreparation
             // never survive a failed preparation attempt.
             $this->reconciler->invalidate($id);
             throw $error;
-        }
+        } finally { $others?->close(); }
     }
 
     private function revisions():array

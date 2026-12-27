@@ -75,6 +75,7 @@ final class WeeklyAudit
         $markets=array_column($this->snapshot['markets'],'symbol','id');
         $local=['trades'=>(function(){
         foreach ($this->snapshot['orders'] as $order) {
+            if (Supplement::documented($this->snapshot['account'],$order)) { continue; }
             $fills=Numbers::decode($order['metadata_json'])['m3']['fills']??[];
             $quantity='0';$cost='0';
             foreach ($fills as $fill) {

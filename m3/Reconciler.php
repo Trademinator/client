@@ -14,7 +14,7 @@ final class Reconciler
     private Ledger $ledger;
     private array $inventoryPreviews = [];
     private string $previewScope;
-    public function __construct(private Database $db)
+    public function __construct(private Database $db,private ?BalanceMonitor $monitor=null)
     {
         $this->accounting = new Accounting($db);
         $this->ledger = new Ledger($db);
@@ -167,6 +167,19 @@ final class Reconciler
                     if (bccomp($expected[$currency] ?? '0', $actual[$currency] ?? '0', 24) !== 0) {
                         $discrepancies[$currency] = BalanceResidual::describe($currency,$expected[$currency]??'0',$actual[$currency]??'0',$batch);
                     }
+                }
+                if (count($discrepancies)===2 && $this->monitor
+                    && !$this->ledger->openOrdersCount($account)
+                    && $this->ledger->accountState($account)['financial_semantics_current']
+                    && !((new MovementReviews($this->db))->pending($account,1)['count'])
+                    && !((new TransferReviews($this->db))->pending($account,1)['count'])
+                    && ($conversion=$this->monitor->candidate($account,$batch,$expected,(int)floor(microtime(true)*1000)))) {
+                    (new Conversions($this->db))->infer($account,$conversion);
+                    $this->accounting->ingest($account,$batch,$settings);
+                    $this->accounting->rebuild($account);
+                    $computed=Ledger::normalizeBalances($this->ledger->expectedBalances($account));
+                    if ($computed!==$actual) { throw new RuntimeException('Conversion does not reconcile exactly.'); }
+                    $discrepancies=[];
                 }
                 if ($discrepancies !== []) {
                     if (!empty($batch['operator_confirmed_postings'])) {

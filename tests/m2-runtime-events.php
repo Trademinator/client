@@ -115,6 +115,9 @@ try {
     $schedule = $f->named('market_schedule_updated')[0]['context'];
     eventAssert($schedule['checks_per_candle'] === 3 && $schedule['next_check_at_ms'] === EventFixture::BASE + 20000, 'Schedule event carries effective checks and next check time.');
     eventAssert($schedule['market_id'] === $id && $schedule['exchange'] === 'bitso' && $schedule['symbol'] === 'ATOM/USD', 'Schedule is scoped to a local market and exchange.');
+    $f->tick(1200); $f->api->respond($f->detail()); $f->tick(1201);
+    eventAssert($f->named('market_check_started')[0]['context']['trigger']==='startup', 'Initial intelligence has an explicit startup trigger.');
+    $f->events=array_values(array_filter($f->events,static fn(array $e):bool=>!in_array($e['event'],['market_check_started','market_signal_received'],true)));
     $count = count($f->events);
     for ($offset = 1300; $offset < 19900; $offset += 100) { $f->tick($offset); }
     eventAssert(count($f->events) === $count, 'Routine 100 ms ticks emit no event spam.');

@@ -52,6 +52,16 @@ final class NdaxDustBasis
         $pool[$key]['unit_cost']=$price;
         $meta=Numbers::decode($credit['metadata_json']);
         $basis=['source'=>'ndax_dust','quote'=>$group['quote'],'cost_amount'=>$cost,'net_quantity'=>$net,'price'=>$price];
+        // Retain a reviewed version only while full replay reproduces the
+        // exact source cost, net credit and price. Never certify a changed lot.
+        $reviews=$meta['m3']['financial_reviews']??[];
+        $review=$reviews?end($reviews):null;
+        if (($review['semantics']??null)===FinancialSemantics::VERSION
+            && ($review['decision']['action']??null)==='retain'
+            && array_diff_key($review['before']['basis']??[],['semantics'=>1])===$basis
+            && $cost!==null && $price===($review['before']['price_basis']??null)) {
+            $basis['semantics']=FinancialSemantics::VERSION;
+        }
         if (($meta['m3']['basis']??null)!==$basis) {
             $meta['m3']['basis']=$basis;
             $db->execute('UPDATE operations SET price_basis=?,metadata_json=? WHERE id=?',

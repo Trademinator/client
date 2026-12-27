@@ -171,6 +171,7 @@ final class HardPoints
                 $expectedTrades = [];
                 $expectedOps = [];
                 foreach ($snapshot['orders'] as $row) {
+                    if (Supplement::documented($snapshot['account'],$row)) { continue; }
                     $m = Numbers::decode($row['metadata_json'])['m3'] ?? null;
                     if ($m === null && bccomp($row['filled_quantity'], '0', 24) > 0) {
                         throw new RuntimeException('Legacy orders need exchange-backed reconstruction before H1.');

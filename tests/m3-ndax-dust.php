@@ -59,7 +59,7 @@ foreach (['USDT'=>['0.00042','1'],'DOGE'=>['6.228','0.1'],'ADA'=>['0.0342','2']]
     $key='deposit:'.$asset;
     $ops[$key]=['kind'=>'deposit','id'=>$key,'currency'=>$asset,'amount'=>$amount,'fees'=>[],
         'timestamp'=>$time-10000,'txid'=>null,'address'=>null,'network'=>null,'tag'=>null];
-    $prices[$key]=['price'=>$price,'estimated'=>false];
+    $prices[$key]=['price'=>$price,'estimated'=>false,'source'=>'user'];
 }
 $batch=['orders'=>[],'trades'=>[],'operations'=>array_values($ops),'transfer_labels'=>$labels,'prices'=>$prices,
     'at_ms'=>$time+5000,'since_ms'=>0,'complete'=>true,'markets'=>[],
@@ -85,6 +85,17 @@ $review->observe($id,$batch);
 dustAssert($review->pending($id)['count']===0 && $db->revision($id)===$rev,'Decision survives observation without financial changes');
 dustReject(fn()=>$review->acknowledgeNdax($id,$ref),'Repeated acknowledgement rejected');
 dustAssert($recon->apply($id,$batch,$policy)['reconciled'] && $db->revision($id)===$rev,'Idempotent accounting');
+// A reviewed carry remains derived from its sources on the next rebuild.
+$correction=new \Trademinator\Client\M3\FinancialCorrection($db,sys_get_temp_dir().'/dust-'.bin2hex(random_bytes(12)));
+$audit=$correction->audit(); $plan=$audit['plan']; $plan['reason']='Fixture replay';
+foreach ($audit['price_reviews'] as $oid=>$row) {
+    $plan['operations'][$oid]=['action'=>'retain','reason'=>'Fixture source lots'];
+}
+$prepared=$correction->prepare($plan)['database'];
+$reviewed=$prepared->pdo()->query("SELECT metadata_json FROM operations WHERE json_extract(metadata_json,'$.m3.basis.source')='ndax_dust'")->fetchAll();
+dustAssert(count($reviewed)===2 && !array_filter($reviewed,static fn($row)=>
+    (Numbers::decode($row['metadata_json'])['m3']['basis']['semantics']??null)!==\Trademinator\Client\M3\FinancialSemantics::VERSION),
+    'Two verified dust bases retain their reviewed version after replay');
 $debit=$accounting->rows("SELECT id FROM operations WHERE kind='withdrawal' LIMIT 1")[0]['id'];
 $dest=$ledger->createAccount('fixture','Other');
 $destOp=$ledger->recordOperation(['account_id'=>$dest,'exchange_operation_id'=>'external','kind'=>'deposit',

@@ -421,7 +421,7 @@ el('verify').onsubmit = async event => {
         await rpc('auth.reauthenticate', proof('admin-'));
         if (!el('reauth').open || id !== targetSession || action !== pendingCommercial) return;
         if (action) {
-            if (action.command==='reviews.action') {
+            if (action.command==='reviews.action' || action.command==='reviews.import') {
                 await rpc(action.command,action.args);
                 if (active && el('reauth').open && pendingCommercial===action) {
                     el('reauth').close();
@@ -929,7 +929,11 @@ const operations = (() => {
     }
     const desk=el('review-desk'), content=el('review-body');
     let reviewEpoch=0, reviewTimer;
+    const selectedReviews=new Map();
+    let selectionAccount, selectionRevision;
     function clearReview() {
+        selectedReviews.clear();
+        selectionAccount=selectionRevision=undefined;
         ++reviewEpoch;
         clearTimeout(reviewTimer);
         content.replaceChildren();
@@ -944,10 +948,13 @@ const operations = (() => {
     }
     function reviewAction(a,action,item,summary) {
         const args={account:a.id,action,confirm:true};
-        if (item) args.ticket=item[action];
+        const importing=action==='import' || action==='remove_csv';
+        if (importing) { args.csv=item.csv; args.remove=action==='remove_csv'; delete args.action; }
+        else if (action==='confirm') args.tickets=item.tickets;
+        else if (item) args.ticket=item[action];
         const decision=action==='confirm' || action==='reject';
         targetSession=null;
-        pendingCommercial={command:'reviews.action',args,done:()=>loadReview(a)};
+        pendingCommercial={command:importing?'reviews.import':'reviews.action',args,done:()=>{ selectedReviews.clear(); loadReview(a); }};
         el('review-proof').hidden=false;
         el('review-summary').textContent=[accountName(a),a.id,label('do_'+action),...summary].join('\n');
         el('reason-label').hidden=!decision;
@@ -958,7 +965,7 @@ const operations = (() => {
         displayError('reauth-error');
         el('reauth').showModal();
     }
-    function reviewItem(a,item,disabled) {
+    function reviewItem(a,item,disabled,selection) {
         const card=box('review-item'), header=box('op-top');
         const title=item.type==='gap'?label('funding_gap'):item.type==='proposal'||item.type==='history'
             ?label(item.kind):label('review_'+item.type);
@@ -999,7 +1006,22 @@ const operations = (() => {
             card.append(text('p',note,'subtle'));
         }
         const controls=box('op-top');
-        for (const action of ['confirm','reject','acknowledge']) {
+        if (item.confirm) {
+            const check=document.createElement('input');
+            check.type='checkbox';
+            check.className='form-check-input classification-check';
+            check.checked=selectedReviews.has(item.confirm);
+            check.disabled=selection.disabled;
+            const caption=text('label','','review-check');
+            caption.append(check,text('span',label('select_classification')));
+            check.onchange=()=>{
+                if (check.checked) selectedReviews.set(item.confirm,[label(item.rule),...summary]);
+                else selectedReviews.delete(item.confirm);
+                selection.update();
+            };
+            controls.append(caption);
+        }
+        for (const action of ['reject','acknowledge']) {
             if (!item[action]) continue;
             const b=button(label('do_'+action),()=>reviewAction(a,action,item,summary),
                 action==='reject'?'btn btn-outline-secondary':'btn btn-primary');
@@ -1019,13 +1041,130 @@ const operations = (() => {
         try {
             const data=await rpc('reviews.account',{account:a.id,page:index});
             if (epoch!==reviewEpoch || !active || !desk.open || data.account!==a.id) return;
-            const busy=data.sync.in_progress || data.outcome==='review_queued';
+            const queued=data.csv_status==='csv_queued' || data.outcome==='review_queued';
+            const busy=data.sync.in_progress || queued;
             const disabled=busy || data.state==='AUTH_BLOCKED';
+            const selection={disabled:queued || data.state==='AUTH_BLOCKED'};
+            const changed=selectionAccount===a.id && selectedReviews.size>0 && selectionRevision!==data.revision;
+            if (selectionAccount!==a.id || changed || selection.disabled) selectedReviews.clear();
+            selectionAccount=a.id;
+            selectionRevision=data.revision;
             const header=box('op-top');
             const reload=button(label('do_refresh'),()=>reviewAction(a,'refresh',null,[label('refresh_hint')]),'btn btn-secondary');
             reload.disabled=disabled;
             header.append(tag(data.state,data.state==='READY'?'buy':'amber'),text('span',label('pending_reviews')+' · '+data.pending),reload);
             const nodes=[header,text('small',a.id,'subtle')];
+            if (changed) nodes.push(text('p',label('selection_changed'),'op-amber'));
+            if (selectedReviews.size || data.items.some(item=>item.confirm)) {
+                const bar=box('op-top review-selection');
+                const submit=button('',()=>{
+                    const entries=[...selectedReviews];
+                    if (!entries.length || entries.length>100 || selection.disabled) return;
+                    const summary=entries.flatMap(([,lines],i)=>['', (i+1)+'. '+lines[0],...lines.slice(1)]);
+                    reviewAction(a,'confirm',{tickets:entries.map(([ticket])=>ticket)},summary);
+                },'btn btn-primary');
+                const hint=text('span',label('selection_limit'),'op-amber');
+                selection.update=()=>{
+                    submit.textContent=label('confirm_selected')+' ('+selectedReviews.size+')';
+                    submit.disabled=selection.disabled || !selectedReviews.size || selectedReviews.size>100;
+                    hint.hidden=selectedReviews.size<=100;
+                };
+                selection.update();
+                bar.append(hint,submit);
+                nodes.push(bar);
+            }
+            const upload=document.createElement('input');
+            upload.type='file';
+            upload.accept='.csv,text/csv';
+            upload.hidden=true;
+            const notice=box('op-stack');
+            notice.setAttribute('role','status');
+            const csvDisabled=queued || data.state==='AUTH_BLOCKED';
+            const choose=button(label('do_import'),()=>{
+                clearTimeout(reviewTimer);
+                upload.click();
+            },'btn btn-secondary');
+            choose.disabled=csvDisabled;
+            upload.oncancel=()=>loadReview(a,index);
+            upload.onchange=async()=>{
+                const file=upload.files[0];
+                if (!file) return;
+                choose.disabled=true;
+                try {
+                    if (file.size>16000000) throw new Error('csv_invalid');
+                    const lines=(await file.text()).replace(/[\r\n]+$/,'').split(/\r\n?|\n/);
+                    if (epoch!==reviewEpoch || !active || !desk.open) return;
+                    const head=lines.shift();
+                    if (!lines.length) throw new Error('csv_invalid');
+                    const previewRows=async csv=>{
+                        if (new TextEncoder().encode(csv).length>12000) throw new Error('csv_selection');
+                        const preview=await rpc('reviews.preview',{account:a.id,csv});
+                        if (epoch!==reviewEpoch || !active || !desk.open) return;
+                        if (preview.known) {
+                            notice.replaceChildren(text('span',label('csv_known')+' '),
+                                button(label('do_remove_csv'),()=>reviewAction(a,'remove_csv',{csv},
+                                    [label('csv_remove_hint'),...preview.summary])));
+                        } else reviewAction(a,'import',{csv},[label('csv_hint'),...preview.summary]);
+                    };
+                    if (lines.length===1) {
+                        notice.replaceChildren();
+                        await previewRows(head+'\n'+lines[0]+'\n');
+                    } else {
+                        const list=box('op-stack'), error=text('span','','op-amber'), selected=new Set();
+                        const filter=document.createElement('input');
+                        filter.type='search';
+                        filter.placeholder=label('csv_search');
+                        list.style.maxHeight='16rem';
+                        list.style.overflow='auto';
+                        const next=button(label('csv_preview'),async()=>{
+                            try {
+                                error.textContent='';
+                                const rows=lines.filter((_,i)=>selected.has(i));
+                                if (!rows.length || rows.length>100) throw new Error('csv_selection');
+                                await previewRows([head,...rows,''].join('\n'));
+                            } catch(e) { error.textContent=t(e.message); }
+                        });
+                        const count=()=>{ next.textContent=label('csv_preview')+' ('+selected.size+')'; };
+                        const show=()=>{
+                            list.replaceChildren();
+                            let n=0;
+                            const query=filter.value.toLowerCase();
+                            for (let i=0;i<lines.length;i++) {
+                                if (!lines[i].toLowerCase().includes(query)) continue;
+                                if (++n>200) { list.append(text('span',label('csv_more'))); break; }
+                                const row=document.createElement('label'), check=document.createElement('input');
+                                check.type='checkbox';
+                                check.checked=selected.has(i);
+                                check.onchange=()=>{ if(check.checked) selected.add(i); else selected.delete(i); count(); };
+                                row.append(check,document.createTextNode(' '+lines[i]));
+                                list.append(row);
+                            }
+                        };
+                        filter.oninput=show;
+                        show();
+                        count();
+                        notice.replaceChildren(text('strong',label('csv_pick')),filter,text('small',head),list,next,error);
+                    }
+                } catch(error) { notice.textContent=t(error.message); }
+                finally { choose.disabled=csvDisabled; upload.value=''; }
+            };
+            header.append(choose,upload);
+            nodes.push(notice);
+            if (data.conversions?.length) nodes.push(text('h3',label('conversions')));
+            for (const c of data.conversions || []) {
+                const card=box('review-item');
+                const summary=[(c.start?date(c.start)+' – ':'')+date(c.at),
+                    c.out+' '+c.from+' → '+c.in+' '+c.to,
+                    c.source==='balance_inference'?label('balance_inference'):c.source];
+                card.append(text('p',summary.join(' · ')));
+                if (c.confirm_cost) {
+                    const confirm=button(label('do_confirm_cost'),()=>reviewAction(a,'confirm_cost',c,[...summary,label('cost_consent')]));
+                    confirm.disabled=disabled;
+                    card.append(text('p',label('conversion_cost_required'),'op-amber'),confirm);
+                } else if (c.confirmed_ms) card.append(text('p',label('cost_confirmed')+' · '+date(c.confirmed_ms)));
+                nodes.push(card);
+            }
+            if (data.csv_status) nodes.push(text('p',label(data.csv_status),'review-note'));
             if (data.outcome) nodes.push(text('div',label(data.outcome),'review-note'));
             if (busy) nodes.push(text('p',[label(data.sync.stage || 'review_queued'),data.sync.requests_finished,
                 data.sync.elapsed_ms!=null?Math.floor(data.sync.elapsed_ms/1000)+' s':null].filter(x=>x!=null).join(' · '),'subtle'));
@@ -1037,13 +1176,13 @@ const operations = (() => {
             let history=false;
             for (const item of data.items) {
                 if (item.type==='history' && !history) { history=true;nodes.push(text('h3',label('decision_history'))); }
-                nodes.push(reviewItem(a,item,disabled));
+                nodes.push(reviewItem(a,item,disabled,selection));
             }
             if (!data.total) nodes.push(text('p',label('no_reviews'),'subtle'));
             if (data.truncated) nodes.push(text('p',label('incomplete'),'op-amber'));
             const footer=box('op-top');
             if (index>0) footer.append(button(label('previous_reviews'),()=>loadReview(a,index-1)));
-            if (data.total>(index+1)*20) footer.append(button(label('more_reviews'),()=>loadReview(a,index+1)));
+            if (Math.max(data.total,data.conversion_count || 0)>(index+1)*20) footer.append(button(label('more_reviews'),()=>loadReview(a,index+1)));
             content.replaceChildren(...nodes,footer);
             if (!poll) desk.scrollTop=0;
             if (busy) reviewTimer=setTimeout(()=>loadReview(a,index,true),3000);
@@ -1051,6 +1190,17 @@ const operations = (() => {
             if (epoch===reviewEpoch && desk.open) content.replaceChildren(text('p',t(error.message),'error'),
                 button(label('reload_view'),()=>loadReview(a)));
         }
+    }
+    function intelligenceRefresh(m) {
+        if (!m.id || !m.intelligence_refresh_available) return null;
+        const b=button(label(m.intelligence_refresh_pending?'intelligence_refresh_pending':'intelligence_refresh'),async()=>{
+            b.disabled=true;
+            try { await rpc('intelligence.refresh',{market:m.id}); b.textContent=label('intelligence_refresh_pending'); }
+            catch(error) { b.disabled=false; report(error); }
+        });
+        b.disabled=Boolean(m.intelligence_refresh_pending);
+        b.title=label('intelligence_refresh_help');
+        return b;
     }
     function issues(accounts, markets) {
         const out = snapshot.warnings.map(key => ['—',label(key)]);
@@ -1079,7 +1229,17 @@ const operations = (() => {
             if (m.unconfirmed?.length) flags.add('pending_ids');
             if (m.missed) flags.add('observation_overdue');
             if (m.next && now()-m.next>60000) flags.add('overdue');
-            for (const flag of flags) out.push([pair(a,m), label(flag)]);
+            if (page!=='warnings') {
+                for (const flag of flags) out.push([pair(a,m),label(flag)]);
+                continue;
+            }
+            let refresh=intelligenceRefresh(m);
+            for (const flag of flags) {
+                const message=box('op-top');
+                message.append(text('span',label(flag)));
+                if (refresh) { message.append(refresh); refresh=null; }
+                out.push([pair(a,m),message]);
+            }
         }
         return out;
     }
@@ -1113,6 +1273,8 @@ const operations = (() => {
         const top = box('op-top');
         top.append(button('← '+label('back'),()=>{ history.replaceState(null,'',location.pathname+location.search);selected=null; liveDetail=null; render(); },'btn btn-sm btn-outline-secondary'),
             tag(a.mode), text('span',accountName(a)), tag(m.state));
+        const refresh=intelligenceRefresh(m);
+        if (refresh) top.append(refresh);
         const [base,quote] = m.symbol.split('/');
         const url = exchangeLink(a.exchange,m.symbol);
         if (url) top.append(url);

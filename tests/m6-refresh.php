@@ -25,11 +25,15 @@ try {
     $password = bin2hex(random_bytes(18));
     (new Auth(Settings::directory($config->dataDir)))->provision($password, false);
     $requests = 0;
+    $intelligenceRequests = [];
     $fail = true;
     $web = new Foundation($config, static fn(): array => ['mode'=>'paper_trading'],
         static function () use (&$requests, &$fail): void {
             if ($fail) { throw new RuntimeException('Private worker details'); }
             ++$requests;
+        }, commercialCommand: static function (string $command, array $args) use (&$intelligenceRequests): array {
+            $intelligenceRequests[] = [$command, $args];
+            return ['requested'=>true, 'coalesced'=>false];
         });
     $web->start();
     $call = static fn(string $id, string $command, array $args = []): array => $web->request(
@@ -53,6 +57,10 @@ try {
         && $requests === 1, 'successful manual check after failure');
     refreshCheck($call('b', 'market.refresh')['data']['coalesced'] && $requests === 1,
         'simultaneous requests across tabs coalesce');
+    refreshCheck($call('guest', 'intelligence.refresh', ['market'=>'00000000-0000-0000-0000-000000000001'])['error']==='authentication_required', 'guest cannot pull intelligence');
+    refreshCheck($call('a','intelligence.refresh',['market'=>'invalid'])['error']==='invalid_arguments' && $intelligenceRequests===[], 'invalid intelligence scope is rejected before dispatch');
+    refreshCheck($call('a','intelligence.refresh',['market'=>'00000000-0000-0000-0000-000000000001','confirm'=>true])['error']==='invalid_arguments', 'intelligence refresh rejects execution arguments');
+    refreshCheck($call('a','intelligence.refresh',['market'=>'00000000-0000-0000-0000-000000000001'])['ok'] && $intelligenceRequests===[['intelligence-refresh',['market'=>'00000000-0000-0000-0000-000000000001']]] && $requests===1, 'authenticated intelligence request uses the read-only runtime route, not the evaluation callback');
     refreshCheck($call('a', 'auth.logout')['ok'] && $call('a', 'market.refresh')['error'] === 'authentication_required',
         'authentication required even for coalesced requests');
 } finally {

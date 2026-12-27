@@ -54,6 +54,7 @@ final class SyncDiagnostics
     ];
 
     private const LOCAL = [
+        'csv_invalid','csv_conflict','csv_range',
         'NDAX ledger evidence is incomplete or ambiguous.',
         'NDAX trades or open orders changed during history verification.',
         'NDAX wallet changed during history verification.',

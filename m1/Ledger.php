@@ -201,7 +201,10 @@ final class Ledger
             if ($historyOnly) {
                 if (($input['quantity'] ?? null) !== null || ($input['remaining_quantity'] ?? null) !== null
                     || ($input['order_type'] ?? '') !== 'UNKNOWN' || bccomp($filled, '0', self::SCALE) <= 0
-                    || ($input['metadata']['m3']['history_evidence']['source'] ?? '') !== 'bitso:fetch_order_trades') {
+                    || (($input['metadata']['m3']['history_evidence']['source'] ?? '') !== 'bitso:fetch_order_trades'
+                        && !\Trademinator\Client\M3\Supplement::documented($this->account($accountId),[
+                            'metadata_json'=>self::json($input['metadata']??[]),'exchange_order_id'=>$exchangeId,
+                            'filled_quantity'=>$filled,'cost_amount'=>$input['cost_amount']??null,'side'=>$input['side']??null]))) {
                     throw new RuntimeException('Historical executions require verified fill evidence and unknown original order details.');
                 }
                 $quantity = $remaining = null;
@@ -561,7 +564,8 @@ final class Ledger
     {
         $market = $this->market($marketId);
         $lots = $this->marketLots($marketId);
-        $holdings = '0'; $known = true;
+        $holdings = '0';
+        $known = !\Trademinator\Client\M3\Conversions::held($this->database,$market['account_id'],$market['base_currency'],$market['quote_currency']);
         foreach ($lots as $lot) { $holdings = bcadd($holdings, $lot['quantity'], self::SCALE); $known = $known && $lot['acquisition_cost'] !== null; }
         $unmatched = LedgerCache::remember($this->database, $market['account_id'], 'unmatched:' . $marketId,
             fn(): array => $this->unmatchedSells($marketId))['quantity'];

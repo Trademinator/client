@@ -87,7 +87,14 @@ final class CcxtAccount
     {
         return $this->rest;
     }
-    /** The daemon supplies a checkpoint only while it owns the financial lease. */
+    /** Share CCXT throttling and credentials without altering capture cursors or progress. */
+    public function wallet():PromiseInterface
+    {
+        return async(function():array {
+            return Normalize::balances(await($this->rest->fetch_balance()));
+        })();
+    }
+
     public function snapshot(array $context, ?\Closure $ndaxCheckpoint = null): PromiseInterface
     {
         return async(function () use ($context, $ndaxCheckpoint): array {

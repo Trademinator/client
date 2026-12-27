@@ -260,6 +260,7 @@ final class Accounting
                 $this->touch($account, $op['market_id']);
             }
         }
+        (new Supplement($this->db))->apply($account,$batch,$settings);
         $this->bindCashOperations($account, $settings);
         $this->bindQuoteMarkets($account, $settings);
     }

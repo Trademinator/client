@@ -119,6 +119,21 @@ same-time funding dependencies remain blocked with
 
 ### Operator review of exchange movements
 
+In the WebUI, open **Reviews → Review account** for one exchange account.
+Check **Select for confirmation** on each classification you have verified.
+The **Confirm selected** button at the top shows the number selected across
+pages. Check the amounts and dates in the summary, enter one audit reason
+that applies to all selections, give consent and authenticate. Use separate
+submissions if the reasons differ. Each event retains its own decision history.
+
+You can submit up to 100 classifications together during ordinary synchronization.
+The daemon waits for the next fresh account read. Keep it running until the
+result appears. Only one review or CSV request can be pending per account.
+An unsaved selection expires after five minutes in the queue or on restart.
+If evidence conflicts, the account revision changes or final replay fails,
+none of the selected decisions are committed. Check account readiness separately.
+Rejections, deposit acknowledgments and conversion cost approvals remain individual.
+
 Use this workflow when a complete account snapshot contains actual ledger
 postings that may be an exchange conversion, a forced liquidation or a fork
 distribution. A missing acquisition (`exchange_history_gap`) has no posting

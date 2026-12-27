@@ -325,6 +325,10 @@ pre { padding: 1.1rem; max-height: 64vh; margin: 0; white-space: pre-wrap; overf
 #review-body p { margin: 0; font-size: .9rem; }
 #review-body .op-top .btn { margin-inline-start: auto; }
 .review-item { padding: 1rem; border: 1px solid var(--tr-border); background: #111924; border-radius: .65rem; }
+.review-selection { position: sticky; top: 0; z-index: 1; background: #111924; padding: .5rem; border-radius: .5rem; }
+.review-item:has(.classification-check:checked) { border-color: #69aaff; }
+.review-item .review-check { align-items: center; cursor: pointer; }
+.review-item .classification-check { margin: 0; width: 1.15rem; height: 1.15rem; }
 .review-item small { margin-inline-start: auto; }
 .review-leg { font-variant-numeric: tabular-nums; font-weight: 500; }
 .review-note, #review-summary { background: #162941; color: #c1defe; padding: .8rem; border-radius: .5rem; }

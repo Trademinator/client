@@ -182,6 +182,27 @@ try {
     protocolError($call('commercial','reviews.action',$review),'reauthentication_required','reviews.action');
     protocolError($call('commercial','reviews.account',['account'=>'fixture','page'=>-1]),'invalid_arguments','reviews.account');
     protocolError($call('commercial','reviews.action',['price'=>'185']+$review),'invalid_arguments','reviews.action');
+    protocolData($call('selection','auth.login',['password'=>$password]),'auth.login');
+    $selection=['account'=>'fixture','action'=>'confirm','tickets'=>[str_repeat('a',64),str_repeat('b',64)],
+        'reason'=>'Verified both events','confirm'=>true];
+    foreach ([['tickets'=>[]],['tickets'=>['bad']],['tickets'=>[[]]],['tickets'=>array_fill(0,2,str_repeat('a',64))],
+        ['tickets'=>array_map(fn($n)=>hash('sha256',(string)$n),range(1,101))],['ticket'=>$review['ticket']],['action'=>'reject']] as $bad) {
+        protocolError($call('selection','reviews.action',$bad+$selection),'invalid_arguments','reviews.action');
+    }
+    protocolError($call('selection','reviews.action',$selection),'reauthentication_required','reviews.action');
+    protocolError($call('selection','reviews.action',['confirm'=>false]+$selection),'confirmation_required','reviews.action');
+    protocolData($call('selection','auth.reauthenticate',['password'=>$password]),'auth.reauthenticate');
+    protocolData($call('selection','reviews.action',$selection),'reviews.action');
+    protocolCheck(end($commercialCalls)===['reviews.action',$selection],'One authenticated request covers the exact selected events');
+    protocolError($call('selection','reviews.action',$selection),'reauthentication_required','reviews.action');
+    $upload=['account'=>'fixture','csv'=>"timestamp,from_currency\n",'confirm'=>true];
+    protocolData($call('csv-review','auth.login',['password'=>$password]),'auth.login');
+    protocolError($call('csv-review','reviews.import',$upload),'reauthentication_required','reviews.import');
+    protocolError($call('csv-review','reviews.import',['confirm'=>false]+$upload),'confirmation_required','reviews.import');
+    protocolData($call('csv-review','auth.reauthenticate',['password'=>$password]),'auth.reauthenticate');
+    protocolData($call('csv-review','reviews.import',$upload),'reviews.import');
+    protocolCheck(end($commercialCalls)===['reviews.import',$upload],'Only the confirmed CSV reaches the account handler');
+    protocolError($call('csv-review','reviews.import',$upload),'reauthentication_required','reviews.import');
     echo "M6 protocol passed $checks checks.\n";
 } finally {
     $web?->close();

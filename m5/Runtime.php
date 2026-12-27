@@ -48,7 +48,7 @@ final class Runtime
     private array $periods = [];
     private array $estimates = [];
     private bool $closed = false;
-    private bool $waitingForFinancial = false;
+    private array $waitingForFinancial = [];
     private string $generation;
     private ?string $sourceConfigHash;
     private readonly Closure $clock;
@@ -114,7 +114,7 @@ final class Runtime
         if (!$this->qualified($market)) { return true; }
         $this->refreshLocal();
         if ($this->journalUnavailable || $this->conflictingRecovery($market)) { return false; }
-        if (!$this->financialReady()) { $this->result('deferred', 'financial_preparation_busy'); return false; }
+        if (!$this->financialReady($market['account_id'])) { $this->result('deferred', 'financial_preparation_busy'); return false; }
         return true;
     }
 
@@ -149,12 +149,19 @@ final class Runtime
             isset($context['news'])?['news'=>$context['news']]:[]);
         $this->publish();
     }
-    /** Probe only. The child must reacquire the same whole-ledger lease before I/O. */
-    private function financialReady(): bool
+    /** Probe only. The child must reacquire the same account lease before I/O. */
+    private function financialReady(string $id): bool
     {
-        try { $lease = FinancialLease::acquire($this->database); $lease->close(); return true; }
-        catch (FinancialPreparationBusy) { $this->waitingForFinancial = true; return false; }
+        try { $lease = FinancialLease::acquire($this->database,[$id]); $lease->close(); return true; }
+        catch (FinancialPreparationBusy) { $this->waitingForFinancial[$id]=true; return false; }
         catch (Throwable) { return false; }
+    }
+    public function reservedAccounts():array
+    {
+        $reserved=$this->waitingForFinancial;
+        $account=$this->execution->job()['market']['account_id']??null;
+        if ($account!==null) { $reserved[$account]=true; }
+        return $reserved;
     }
     public function deferFinancialStart(): bool { return $this->hasWorker() || $this->waitingForFinancial; }
     public function hasWorker(): bool { return $this->execution->busy(); }
@@ -324,7 +331,7 @@ final class Runtime
                 }
                 $pending=true;
                 if (($this->emergencyRetry[$id][$key]??0)>$this->now()) { continue; }
-                if (!$this->financialReady()) { return; }
+                if (!$this->financialReady($market['account_id'])) { return; }
                 $this->emergencyRetry[$id][$key]=$this->now()+30000;
                 Emergency::progress($dir,$id,'EXECUTING');
                 $this->start('recover',$market,null,null,0,0,0,['emergency_id'=>$id]);
@@ -340,7 +347,7 @@ final class Runtime
 
     public function tick(): void
     {
-        $this->waitingForFinancial = false;
+        $this->waitingForFinancial = [];
         if ($this->config->liveExecution['enabled'] || $this->execution->busy() || is_file($this->config->dataDir.'/live/live-orders.sqlite')) { $this->refreshLocal(); }
         $this->supervise($this->execution);
         $this->supervise($this->observer);
@@ -352,7 +359,7 @@ final class Runtime
                     || !in_array($market['state'], ['ACTIVE', 'STOPPING'], true)) { continue; }
                 $fingerprint = (int)$row['slot'];
                 if (($this->recoveryAttempted[$key] ?? null) === $fingerprint) { continue; }
-                if (!$this->financialReady()) { $this->execution->result('deferred', 'financial_preparation_busy'); break; }
+                if (!$this->financialReady($market['account_id'])) { $this->execution->result('deferred', 'financial_preparation_busy'); break; }
                 $this->recoveryAttempted[$key] = $fingerprint;
                 $this->start('recover', $market, null, null, 0, 0, 0); break;
             }

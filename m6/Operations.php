@@ -135,6 +135,8 @@ final class Operations
             $quote=$ledger['exchange']['accounts'][$account]['quotes'][$symbol]??[];
             $current=isset($quote['last'])?(string)$quote['last']:null;
             $row=['id'=>$id,'symbol'=>$symbol,'state'=>$m['state'],'period'=>$item['period']??null,
+                'intelligence_refresh_available'=>$item['intelligence_refresh_available']??false,
+                'intelligence_refresh_pending'=>$item['intelligence_refresh_pending']??false,
                 'warning'=>$item['warning']??null,'decision'=>self::decision($item['signal']??[],[]),
                 'next'=>$item['schedule']['next_check_at_ms']??null,'at'=>$quote['timestamp']??$quote['observed_at_ms']??null,
                 'observed_at_ms'=>$quote['observed_at_ms']??null,'subscription'=>$item['subscription_id']??null,

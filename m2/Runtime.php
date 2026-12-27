@@ -25,6 +25,8 @@ final class Runtime
     private array $generation = [];
     private array $configured = [];
     private array $requests = [];
+    private array $intelligenceRefreshes = [];
+    private array $lastIntelligenceRefresh = [];
     private int $requestSequence = 0;
     private int $catalogDue = 0;
     private int $riskDue = 0;
@@ -78,6 +80,7 @@ final class Runtime
         $this->settings = $settings;
         $this->api = $candidate;
         $this->catalog = $this->cache = $this->requests = $this->warnings = $this->configured = [];
+        $this->intelligenceRefreshes = $this->lastIntelligenceRefresh = [];
         $this->catalogAt = $this->riskAt = null;
         $this->risk = null;
         $this->catalogDue = $this->riskDue = $this->nextRequestAt = $this->blockedUntil = $this->failures = 0;
@@ -184,6 +187,7 @@ final class Runtime
                 $this->nextRequestAt = $nowMs + $this->settings['min_request_interval_ms'];
                 try {
                     $this->dispatcher->dispatch($context);
+                    if (($this->intelligenceRefreshes[$id] ?? null) !== 'manual') { unset($this->intelligenceRefreshes[$id]); }
                     $this->warnings[$id] = 'execution_dispatched';
                     $this->emit('info', 'market_execution_dispatched', $this->marketContext($market) + [
                         'trigger'=>$news['trigger']??'scheduled', 'period' => $context['period'], 'generation' => $context['generation'], 'slot' => $slot,
@@ -202,6 +206,49 @@ final class Runtime
                 return;
             }
         }
+        $this->refreshIntelligence($nowMs);
+    }
+
+    /** Additional read-only pulls leave every scheduled slot and execution review untouched. */
+    private function refreshIntelligence(int $nowMs): void
+    {
+        if ($this->intelligenceRefreshes === [] || $this->contextWarning($nowMs) !== null) { return; }
+        // Reserve enough time for this request to finish before any scheduled check is due.
+        foreach (array_keys($this->configured) as $id) {
+            $next = $this->scheduler->status($id, $nowMs)['next_check_at_ms'] ?? null;
+            if ($next !== null && $next <= $nowMs + $this->settings['timeout_ms'] + $this->settings['min_request_interval_ms']) { return; }
+        }
+        foreach ($this->intelligenceRefreshes as $id => $trigger) {
+            $market = $this->markets->get($id);
+            if (!$this->canRefreshIntelligence($market, $nowMs)) { continue; }
+            $subscription = $this->catalog[$market['subscription_id']];
+            unset($this->intelligenceRefreshes[$id]);
+            $this->lastIntelligenceRefresh[$id] = $nowMs;
+            $this->start('market', ['market_id' => $id, 'subscription_id' => $market['subscription_id'],
+                'period' => $subscription['period'], 'generation' => $this->generation[$id] ?? 0,
+                'trigger' => $trigger, 'slot' => null], $nowMs);
+            return;
+        }
+    }
+
+    private function canRefreshIntelligence(array $market, int $nowMs): bool
+    {
+        if ($market['state'] !== 'ACTIVE' || !isset($this->configured[$market['id']])
+            || $this->contextWarning($nowMs) !== null) { return false; }
+        $subscription = $this->catalog[$market['subscription_id']] ?? null;
+        if ($subscription === null || !$subscription['is_active'] || $subscription['exchange'] !== $market['exchange']
+            || $subscription['symbol'] !== $market['symbol'] || $subscription['period'] === null) { return false; }
+        return $this->intelligencePermitted($market, $nowMs);
+    }
+
+    private function intelligencePermitted(array $market, int $nowMs): bool
+    {
+        if (!isset($this->settings['data_dir'])) { return true; }
+        try {
+            $authority = CommercialState::read(CommercialState::directory($this->settings['data_dir']).'/snapshot.json');
+            return !Emergency::blocked($this->settings['data_dir'], $market)
+                && CommercialState::permits($authority, $market['exchange'], $market['symbol'], 'intelligence', intdiv($nowMs, 1000));
+        } catch (Throwable) { return false; }
     }
 
     private function ownsExecution(array $market): bool
@@ -244,8 +291,7 @@ final class Runtime
     {
         if ($kind === 'market' && isset($this->settings['data_dir'])) {
             $market = $this->markets->get($context['market_id']);
-            $authority = CommercialState::read(CommercialState::directory($this->settings['data_dir']).'/snapshot.json');
-            if (Emergency::blocked($this->settings['data_dir'],$market) || !CommercialState::permits($authority, $market['exchange'], $market['symbol'], 'intelligence', intdiv($nowMs, 1000))) {
+            if (!$this->intelligencePermitted($market, $nowMs)) {
                 unset($this->cache[$market['id']]);
                 $this->warnings[$market['id']] = 'commercial_permission_required';
                 return;
@@ -262,7 +308,7 @@ final class Runtime
                 $market = $this->markets->get($context['market_id']);
                 $this->emit('info', 'market_check_started', $this->marketContext($market) + [
                     'request_id' => $id, 'period' => $context['period'], 'started_at_ms' => $nowMs,
-                    'slot' => $context['slot'],
+                    'slot' => $context['slot'], 'trigger' => $context['trigger'] ?? 'scheduled',
                 ], 'Checking '.$market['exchange'].' '.$market['symbol'].' Server signal.');
             } else {
                 $this->emit('debug', 'server_request_started', ['request_id' => $id, 'kind' => $kind, 'started_at_ms' => $nowMs],
@@ -274,6 +320,7 @@ final class Runtime
             }
         } catch (Throwable) {
             unset($this->requests[$id]);
+            if ($kind === 'market' && isset($context['trigger'])) { $this->intelligenceRefreshes[$context['market_id']] = $context['trigger']; }
             $this->communicationFailure('transport_error', $nowMs, 0);
         }
     }
@@ -298,6 +345,9 @@ final class Runtime
                 $this->invalidate($id);
                 $this->warnings[$id] = 'subscription_unavailable';
                 return;
+            }
+            if ($current && $request['kind'] === 'market' && isset($request['trigger'])) {
+                $this->intelligenceRefreshes[$request['market_id']] = $request['trigger'];
             }
             $this->communicationFailure($code, $nowMs, (int) ($response['retry_after_ms'] ?? 0));
             return;
@@ -340,6 +390,11 @@ final class Runtime
                     $this->catalogDue = $nowMs;
                     return;
                 }
+                if (!$this->intelligencePermitted($market, $nowMs)) {
+                    unset($this->cache[$id]);
+                    $this->warnings[$id] = 'commercial_permission_required';
+                    return;
+                }
                 $validated = Intelligence::validate($response['data'], $request['subscription_id'], $request['period'], $nowMs, 5000, $market['exchange'], $market['symbol']);
                 $this->signalEvent($market, $validated, $nowMs);
                 if ($validated['reason'] === 'candle_period_changed') {
@@ -349,6 +404,7 @@ final class Runtime
                     $this->warnings[$id] = 'candle_period_changed';
                     return;
                 }
+                unset($this->intelligenceRefreshes[$id]);
                 $this->cache[$id] = ['detail' => $validated['detail'], 'received_at_ms' => $nowMs,
                     'subscription_id' => $request['subscription_id'], 'period' => $request['period']];
                 $this->warnings[$id] = $validated['eligible'] ? null : $validated['reason'];
@@ -406,7 +462,7 @@ final class Runtime
     {
         $this->invalidateExecution($id);
         $this->generation[$id] = ($this->generation[$id] ?? 0) + 1;
-        unset($this->cache[$id], $this->configured[$id]);
+        unset($this->cache[$id], $this->configured[$id], $this->intelligenceRefreshes[$id], $this->lastIntelligenceRefresh[$id]);
         if (!$keepSchedule) { $this->scheduler->remove($id); }
     }
 
@@ -447,6 +503,7 @@ final class Runtime
                 $this->scheduler->configure($id, $period, $checks, $nowMs);
                 $this->configured[$id] = $signature;
                 $this->warnings[$id] = 'awaiting_intelligence';
+                $this->intelligenceRefreshes[$id] = 'startup';
                 $this->emit('info', 'market_schedule_updated', $this->marketContext($market) + $this->scheduler->status($id, $nowMs),
                     'Scheduled '.$checks.' checks per '.$period.' candle for '.$market['exchange'].' '.$market['symbol'].'.');
             } catch (\InvalidArgumentException) {
@@ -467,6 +524,17 @@ final class Runtime
             return ['fetched_at_ms' => $this->catalogAt, 'warning' => $this->serverWarning] + $this->page('subscriptions', array_values($this->catalog), $arguments);
         }
         if ($command === 'markets') { return $this->page('markets', $this->marketStatus($nowMs), $arguments); }
+        if ($command === 'intelligence-refresh') {
+            $market = $this->markets->get((string) ($arguments['market'] ?? ''));
+            if (!$this->canRefreshIntelligence($market, $nowMs)) { throw new RuntimeException('forbidden'); }
+            $id = $market['id'];
+            $coalesced = isset($this->intelligenceRefreshes[$id]) || $nowMs < ($this->lastIntelligenceRefresh[$id] ?? 0) + 2000;
+            foreach ($this->requests as $request) {
+                if (($request['market_id'] ?? null) === $id && $this->isCurrent($request)) { $coalesced = true; }
+            }
+            if (!$coalesced) { $this->intelligenceRefreshes[$id] = 'manual'; }
+            return ['requested' => true, 'coalesced' => $coalesced];
+        }
         if ($command === 'server-refresh') {
             $this->catalogDue = $this->riskDue = $nowMs;
             $this->emit('info', 'server_refresh_requested', [], 'Server subscriptions and risk refresh requested.');
@@ -515,6 +583,9 @@ final class Runtime
             $entry = $market + ['subscription_active' => in_array($market['state'], ['ACTIVE', 'STOPPING'], true),
                 'period' => $this->catalog[$market['subscription_id']]['period'] ?? null,
                 'warning' => $this->warnings[$id] ?? null, 'intelligence_eligible' => false, 'trade_authorized' => false,
+                'intelligence_refresh_available' => $this->canRefreshIntelligence($market, $nowMs),
+                'intelligence_refresh_pending' => isset($this->intelligenceRefreshes[$id]) || (bool) array_filter($this->requests,
+                    static fn(array $request): bool => ($request['market_id'] ?? null) === $id && isset($request['trigger'])),
                 'signal' => null, 'received_at_ms' => $this->cache[$id]['received_at_ms'] ?? null,
                 'schedule' => $this->scheduler->status($id, $nowMs)];
             if ($market['state'] === 'ACTIVE') {
@@ -562,7 +633,10 @@ final class Runtime
 
     private function discardEvidence(): void
     {
-        foreach (array_keys($this->cache) as $id) { $this->warnings[$id] = 'awaiting_intelligence'; }
+        foreach (array_keys($this->cache) as $id) {
+            $this->warnings[$id] = 'awaiting_intelligence';
+            $this->intelligenceRefreshes[$id] ??= 'recovery';
+        }
         $this->cache = [];
     }
 

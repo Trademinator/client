@@ -131,14 +131,35 @@ final class MovementDecisions
 
     public function decide(string $account,array $batch,string $action,string $token,string $reason,string $actor='local_cli'): array
     {
+        return $this->decideMany($account,$batch,$action,[$token],$reason,$actor)[0];
+    }
+
+    /** Validate the entire selection against one snapshot and advance the revision once. */
+    public function decideMany(string $account,array $batch,string $action,array $tokens,string $reason,string $actor):array
+    {
         $reason=trim($reason);
-        if (!in_array($actor,['local_cli','local_web'],true) || !in_array($action,['confirm','reject'],true) || !preg_match('/^[a-f0-9]{64}$/D',$token)
+        if (!in_array($actor,['local_cli','local_web'],true) || !in_array($action,['confirm','reject'],true)
+            || !array_is_list($tokens) || !$tokens || count($tokens)>100
+            || (count($tokens)>1 && ($action!=='confirm' || $actor!=='local_web'))
             || $reason==='' || strlen($reason)>512 || preg_match('/[[:cntrl:]]/u',$reason)!==0) {
             throw new RuntimeException('Supply the exact movement action token and a short audit reason.');
         }
-        return $this->db->transaction(function () use ($account,$batch,$action,$token,$reason,$actor): array {
+        foreach ($tokens as $token) {
+            self::requireValid(is_string($token) && preg_match('/^[a-f0-9]{64}$/D',$token)===1);
+        }
+        return $this->db->transaction(function () use ($account,$batch,$action,$tokens,$reason,$actor): array {
+            $selected=[];
             foreach ($this->proposals($account,$batch) as $record) {
-                if (!hash_equals(self::token($record,$action),$token)) { continue; }
+                $expected=self::token($record,$action);
+                foreach ($tokens as $token) {
+                    if (hash_equals($expected,$token)) { $selected[]=$record; break; }
+                }
+            }
+            if (count($selected)!==count($tokens)) {
+                throw new RuntimeException('Movement approval is stale, unavailable or for a different action. Review again.');
+            }
+            $result=[];
+            foreach ($selected as $record) {
                 $before=self::status($record);
                 self::requireValid($before!=='confirmed' && ($action==='confirm' || $before==='pending'));
                 $legs=$record['proposal']['postings'];
@@ -158,10 +179,10 @@ final class MovementDecisions
                     $this->sql->execute("UPDATE movement_reviews SET status=?,evidence_json=?,updated_at=? WHERE id=?",
                         [$state,Numbers::json($evidence),$now,$prior[0]['id']]);
                 }
-                $this->sql->touch($account);
-                return self::project($record,false,false);
+                $result[]=self::project($record,false,false);
             }
-            throw new RuntimeException('Movement approval is stale, unavailable or for a different action. Review again.');
+            $this->sql->touch($account);
+            return $result;
         });
     }
 

@@ -9,7 +9,7 @@ use Trademinator\Client\M1\{Database,Ledger};
 /** Only the daemon retains private decision tokens. A request is consumed by one fresh M3 capture. */
 final class ReviewDesk
 {
-    private array $proposals=[],$queued=[],$outcome=[];
+    private array $proposals=[],$queued=[],$deferred=[],$outcome=[];
     private readonly string $secret;
     public function __construct(private readonly Database $db)
     {
@@ -70,29 +70,76 @@ final class ReviewDesk
         }
         $last=$state['last_error']??$state['auth_error']??[];
         $weekly=$state['weekly_review']??[];
-        return ['account'=>$id,'state'=>$state['state'],'warning'=>$state['warning']??null,
+        [$docs,$exchange]=(new Conversions($this->db))->account($id);
+        $conversions=[];
+        foreach (Supplement::events($docs,$exchange) as $key=>$e) {
+            if (!empty($e['retired'])) { continue; }
+            $pendingCost=isset($e['inferred']) && empty($e['superseded']) && !isset($e['confirmed_ms']);
+            $row=array_intersect_key($e,array_flip(['from','to','out','in','at','start','confirmed_ms']));
+            $row['source']=!empty($e['superseded'])?'API':(isset($e['inferred'])?'balance_inference':'CSV');
+            if ($pendingCost) { ++$pendingCount; $row['confirm_cost']=$this->ticket($id,'confirm_cost',$key); }
+            $conversions[]=$row;
+        }
+        usort($conversions,static fn($a,$b)=>[isset($b['confirm_cost']),$b['at']]<=>[isset($a['confirm_cost']),$a['at']]);
+        return ['conversions'=>array_slice($conversions,20*$page,20),'conversion_count'=>count($conversions),'account'=>$id,'state'=>$state['state'],'warning'=>$state['warning']??null,
             'error'=>array_intersect_key($last,array_flip(['stage','reason'])),
             'weekly'=>array_intersect_key($weekly,array_flip(['due_ms','last_success_ms','in_progress','blocked_symbols'])),
             'sync'=>array_intersect_key($state['sync']??[],array_flip(['in_progress','stage','requests_finished','elapsed_ms'])),
-            'outcome'=>$this->outcome[$id]??null,'pending'=>$pendingCount,'page'=>$page,'total'=>count($items),
+            'revision'=>$this->db->revision($id),'outcome'=>$this->outcome[$id]??null,'pending'=>$pendingCount,'page'=>$page,'total'=>count($items),
             'truncated'=>$pending['truncated']||$transfers['truncated'],'items'=>array_slice($items,20*$page,20)];
     }
 
     public function waiting(string $id):bool
     {
-        return isset($this->queued[$id]);
+        return isset($this->queued[$id]) || isset($this->deferred[$id]);
+    }
+
+    /** Never consume a new confirmation in a capture already in flight. */
+    public function resume(string $id,bool $blocked):bool
+    {
+        if (!$this->waiting($id)) { return false; }
+        $deferred=isset($this->deferred[$id]);
+        $intent=$this->deferred[$id]??$this->queued[$id];
+        unset($this->deferred[$id]);
+        if ($blocked || hrtime(true)>=$intent['expires'] || $this->db->revision($id)!==$intent['revision']) {
+            unset($this->queued[$id]);
+            $this->outcome[$id]=$blocked?'review_failed':'review_stale';
+            return false;
+        }
+        $this->queued[$id]=$intent;
+        return $deferred;
     }
 
     public function failed(string $id):void
     {
-        if (!$this->waiting($id)) { return; }
+        if (!isset($this->queued[$id])) { return; }
         unset($this->queued[$id]);
         $this->outcome[$id]='review_failed';
     }
 
-    public function request(string $id,string $action,string $ticket,string $reason):array
+    public function request(string $id,string $action,string|array $ticket,string $reason,bool $defer=false):array
     {
         if ($this->waiting($id)) { throw new RuntimeException('review_busy'); }
+        if (is_array($ticket) && ($action!=='confirm' || !array_is_list($ticket) || !$ticket || count($ticket)>100)) {
+            throw new RuntimeException('invalid_arguments');
+        }
+        if ($action==='confirm_cost') {
+            return $this->db->transaction(function()use($id,$ticket):array {
+                $store=new Conversions($this->db);
+                [$docs]=$store->account($id);
+                foreach ($docs as $digest=>$raw) {
+                    if (!str_starts_with($digest,'@') || !hash_equals($this->ticket($id,'confirm_cost',substr($digest,1)),$ticket)) { continue; }
+                    $e=Numbers::decode($raw);
+                    if (isset($e['confirmed_ms']) || !empty($e['superseded'])) { break; }
+                    $e['confirmed_ms']=(int)floor(microtime(true)*1000);
+                    $docs[$digest]=Numbers::json($e);
+                    (new Reconciler($this->db))->invalidate($id);
+                    $store->save($id,$docs);
+                    return ['outcome'=>$this->outcome[$id]='cost_confirmed'];
+                }
+                throw new RuntimeException('review_stale');
+            });
+        }
         if ($action==='acknowledge') {
             foreach ($this->transfers($id)['items'] as $item) {
                 if (isset($item['acknowledge']) && hash_equals($item['acknowledge'],$ticket)) {
@@ -105,40 +152,47 @@ final class ReviewDesk
         if ($action!=='refresh') {
             if (!in_array($action,['confirm','reject'],true) || trim($reason)==='' || strlen($reason)>512
                 || preg_match('/[[:cntrl:]]/u',$reason)!==0) { throw new RuntimeException('invalid_arguments'); }
+            $tickets=is_array($ticket)?$ticket:[$ticket];
+            $chosen=[];
             foreach ($this->proposals[$id]??[] as $p) {
                 $token=$p[$action.'_token']??null;
-                if ($token && hash_equals($this->ticket($id,$action,$token),$ticket)) {
-                    $chosen=$token;
-                    break;
+                if (!$token) { continue; }
+                $expected=$this->ticket($id,$action,$token);
+                foreach ($tickets as $value) {
+                    if (is_string($value) && hash_equals($expected,$value)) { $chosen[]=$token; break; }
                 }
             }
-            if (!isset($chosen)) { throw new RuntimeException('review_stale'); }
+            if (count($chosen)!==count($tickets)) { throw new RuntimeException('review_stale'); }
         }
-        $this->queued[$id]=compact('action','reason')+['token'=>$chosen??null,'revision'=>$this->db->revision($id),
+        $intent=compact('action','reason')+['tokens'=>$chosen??[],'revision'=>$this->db->revision($id),
             'expires'=>hrtime(true)+300000000000];
+        if ($defer) { $this->deferred[$id]=$intent; }
+        else { $this->queued[$id]=$intent; }
         return ['outcome'=>$this->outcome[$id]='review_queued'];
     }
 
     /** Called after generation checks while the ordinary financial lease is held. */
-    public function capture(string $id,string $exchange,array $policy,array $batch):void
+    public function capture(string $id,string $exchange,array $policy,array $batch):?int
     {
         $intent=$this->queued[$id]??null;
         unset($this->queued[$id],$this->proposals[$id]);
-        if (!$intent && empty($batch['unclassified_movements'])) { return; }
+        if (!$intent && empty($batch['unclassified_movements'])) { return null; }
         $scope=$batch['movement_scope']??[];
         $context=(new Reconciler($this->db))->context($id,$policy);
         if (($batch['complete']??null)!==true || ($scope['account']??null)!==$id
             || ($scope['exchange']??null)!==$exchange || ($scope['since_ms']??null)!==$context['since_ms']
             || ($batch['since_ms']??null)!==$context['since_ms']) {
             if ($intent) { $this->outcome[$id]='review_failed'; }
-            return;
+            return null;
         }
+        $annotated=null;
         $decisions=new MovementDecisions($this->db);
         try {
             if ($intent && $intent['action']!=='refresh') {
                 $this->outcome[$id]='review_stale';
                 if ($this->db->revision($id)===$intent['revision'] && hrtime(true)<$intent['expires']) {
                     $this->commit($id,$batch,$policy,$intent);
+                    $annotated=$intent['revision'];
                     $this->outcome[$id]=$intent['action']==='confirm'?'review_confirmed':'review_rejected';
                 }
             } elseif ($intent) { $this->outcome[$id]='review_refreshed'; }
@@ -148,6 +202,8 @@ final class ReviewDesk
                 $this->outcome[$id]='review_failed';
             }
         }
+        // MovementDecisions only writes review rows and advances the revision once.
+        return $annotated;
     }
 
     private function commit(string $id,array $batch,array $policy,array $intent):void
@@ -156,8 +212,8 @@ final class ReviewDesk
         $ledger=new Ledger($copy);
         $ledger->restoreAccountSnapshot((new Ledger($this->db))->accountSnapshot($id,true));
         $preview=new MovementDecisions($copy);
-        $args=[$id,$batch,$intent['action'],$intent['token'],$intent['reason'],'local_web'];
-        $preview->decide(...$args);
+        $args=[$id,$batch,$intent['action'],$intent['tokens'],$intent['reason'],'local_web'];
+        $preview->decideMany(...$args);
         $prepared=$preview->prepare($id,$batch);
         if ($intent['action']==='confirm' && empty($prepared['unclassified_movements'])) {
             $reconciler=new Reconciler($copy);
@@ -172,7 +228,7 @@ final class ReviewDesk
             if ($this->db->revision($id)!==$intent['revision'] || hrtime(true)>=$intent['expires']) {
                 throw new RuntimeException('review_stale');
             }
-            (new MovementDecisions($this->db))->decide(...$args);
+            (new MovementDecisions($this->db))->decideMany(...$args);
         });
     }
 }

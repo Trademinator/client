@@ -65,7 +65,7 @@ final class Application
             if (in_array($command, ['status','stop','reload'], true)) {
                 self::output(Control::request($config, $command)); return 0;
             }
-            if (in_array($command, ['credits','fallback','priority','subscriptions','markets','market-activate','market-stop','market-checks','server-refresh','accounts','account-add','exchange-status','exchange-refresh','exchange-adjust','deposit-basis','ndax-transfer-ack','transfer-link','hard-h-propose','hard-h-promote'], true)) {
+            if (in_array($command, ['credits','fallback','priority','subscriptions','markets','market-activate','market-stop','market-checks','intelligence-refresh','server-refresh','accounts','account-add','exchange-status','exchange-refresh','exchange-adjust','deposit-basis','ndax-transfer-ack','transfer-link','hard-h-propose','hard-h-promote'], true)) {
                 $arguments = array_intersect_key($options, array_flip(['account','subscription','market','exchange','label','operation','price','reason','withdrawal','deposit','approve','currency','classification','evidence']));
                 foreach (['offset'=>1000000, 'limit'=>100] as $field=>$max) {
                     if (!isset($options[$field])) { continue; }
@@ -156,9 +156,8 @@ final class Application
                     foreach ($live->drainEvaluations() as $account) { $exchange->evaluation($account); }
                     if (($live->status()['qualified_scope_count'] ?? 0) > 0 || $live->hasWorker()) {
                         $runtime->tick();
-                        // Existing M3 callbacks and watchers continue; do not race a
-                        // newly dispatched child for the whole-ledger preparation lease.
-                        $exchange->tick(deferFinancialStart: $live->deferFinancialStart());
+                        // Give the supervised child priority only on its own wallet.
+                        $exchange->tick(reservedAccounts:$live->reservedAccounts());
                     } else {
                         // Preserve the existing read-only and paper daemon ordering.
                         $exchange->tick();
@@ -232,7 +231,7 @@ final class Application
                 $daemon->setShutdownHandler(function () use (&$paper, &$exchange, &$live, &$commercial, &$backupVerifier, &$scheduledMaintenance, &$backupCreator, &$valuationPump): void { $backupCreator?->close(); $valuationPump?->close(); $scheduledMaintenance?->close(); $backupVerifier?->close(); $live?->close(); $paper?->close(); $commercial?->close($live?->commercialOutstanding() ?? []); $exchange?->close(); });
                 $daemon->setHandler(function (string $command, array $arguments) use (&$runtime, &$db, &$exchange, &$commercial, &$paper, &$live, $daemon, $config): array {
                     if ($db === null || $runtime === null) { throw new RuntimeException('Local storage is not ready.'); }
-                    if (in_array($command,['reviews.account','reviews.action'],true)) {
+                    if (in_array($command,['reviews.account','reviews.action','reviews.import','reviews.preview'],true)) {
                         if (!$exchange) { throw new RuntimeException('review_unavailable'); }
                         return $exchange->reviews($command,$arguments);
                     }
@@ -397,6 +396,7 @@ Trademinator Client M6 — local Web UI and activity
   php bin/client.php managed-compact --account=UUID --exchange=ID --symbol=BASE/QUOTE [--config=PATH]
   php bin/client.php account-add --exchange=bitso --label=paper [--config=PATH]
   php bin/client.php market-activate --account=UUID --subscription=UUID [--checks=3] [--config=PATH]
+  php bin/client.php intelligence-refresh --market=UUID [--config=PATH]
   php bin/client.php market-stop --market=UUID [--config=PATH]
   php bin/client.php market-checks --market=UUID --checks=3|default [--config=PATH]
   php bin/client.php check|backup|recover [--config=PATH] [--data-dir=PATH]

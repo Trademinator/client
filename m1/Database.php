@@ -11,7 +11,7 @@ use Throwable;
 /** SQLite is the durable authority; all financial writers serialize with BEGIN IMMEDIATE. */
 final class Database
 {
-    public const SCHEMA_VERSION = 13;
+    public const SCHEMA_VERSION = 14;
 
     private PDO $connection;
     private int $depth = 0;
@@ -90,6 +90,9 @@ final class Database
         $version = (int) $connection->query('SELECT COALESCE(MAX(version),0) FROM schema_migrations')->fetchColumn();
         if ($version > self::SCHEMA_VERSION) { throw new RuntimeException('Database schema is newer than this M3 release.'); }
         $expected = ['buys_vs_sells','checkpoints','exchange_accounts','markets','operations','orders','schema_migrations','signal_decisions'];
+        if ($version >= 14 && !in_array('supplementary_json',array_column($connection->query('PRAGMA table_info(exchange_accounts)')->fetchAll(PDO::FETCH_ASSOC),'name'),true)) {
+            throw new RuntimeException('Incomplete supplementary history schema.');
+        }
         if ($version >= 6) { $expected[] = 'transfer_labels'; }
         if ($version >= 7) { $expected[] = 'movement_reviews'; sort($expected); }
         if ($version >= 8) { $expected[] = 'checkpoint_archive'; sort($expected); }
@@ -484,6 +487,11 @@ SQL);
                 \Trademinator\Client\M3\HistoryWatermark::install($this->connection);
                 \Trademinator\Client\M3\TransferIndex::install($this->connection);
                 $this->connection->prepare('INSERT INTO schema_migrations(version,applied_at) VALUES(13,?)')->execute([gmdate('c')]);
+            }
+            if ($version < 14) {
+                $this->connection->exec("ALTER TABLE exchange_accounts ADD COLUMN supplementary_json TEXT NOT NULL DEFAULT '{}';
+                    CREATE INDEX supplementary_fill_id ON order_history_fills(account_id,position,order_id)");
+                $this->connection->prepare('INSERT INTO schema_migrations(version,applied_at) VALUES(14,?)')->execute([gmdate('c')]);
             }
             if (!$this->integrityCheck()['ok']) { throw new RuntimeException('M3 migration failed database integrity checks.'); }
         });

@@ -68,7 +68,7 @@ final class Comptability implements StrategyAccountingPort, ProfitAccountingPort
         if (($this->settings['account_id']??null)!==$m['account_id'] || $this->ownership!==null) {
             throw new RuntimeException('M3 financial preparation ownership conflict.');
         }
-        $lease=FinancialLease::acquire($this->db);
+        $lease=FinancialLease::acquire($this->db,[$m['account_id']]);
         $this->ownership=$lease;
         $this->verified=$this->ownWriteInvalidation=[];
         try { return $work(); }
@@ -168,7 +168,7 @@ final class Comptability implements StrategyAccountingPort, ProfitAccountingPort
         }
         $batch=await($this->preparation->prepare($account,$batch,$this->settings,$this->publicClient));
         $this->ownership->assertHeld($this->db);
-        $result=$this->preparation->apply($account,$batch,$this->settings);
+        $result=$this->preparation->apply($account,$batch,$this->settings,null,$this->ownership);
         $state=$this->ledger->marketState($m['id']);
         if (($result['reconciled']??null)!==true || !$this->ledger->accountState($account)['reconciled']
             || $state['open_orders']!==count($verifiedOpen) || !$state['acquisition_cost_known'] || bccomp($state['unmatched_sell_quantity'],'0',24)!==0
