@@ -8,11 +8,11 @@ window.Charts = (() => {
     const fields = {
         volume:'Volume', main:'Main orders', backup:'Backup orders', fills:'Executions',
         closed:'Cancelled and expired', profit:'Profit estimate', log:'Log scale',
-        projection:'Captured projections'
+        news:'News check markers', projection:'Captured projections'
     };
     const defaults = {
         volume:true,main:true,backup:true,fills:true,closed:false,profit:false,log:false,
-        projection:false,bars:90,ema:20,slow:50,rsi:14,sma:0,bands:0,atr:0,macd:false,hidden:[]
+        news:true,projection:false,bars:90,ema:20,slow:50,rsi:14,sma:0,bands:0,atr:0,macd:false,hidden:[]
     };
     const fmt = v=>v==null || !Number.isFinite(+v)?'—':Number(v).toLocaleString(undefined,{maximumSignificantDigits:10});
     const keyFor=(a,m)=>JSON.stringify([a.mode,a.exchange,a.id,a.simulation,m.symbol]);
@@ -585,6 +585,15 @@ window.Charts = (() => {
                         draw(from,at,to,at,o.status==='expired'?'#fdac43':'#9bacbd',true);
                         const tag=button(o.status==='rejected'?'×':o.status,()=>this.open(o),'tm-closed');
                         tag.style.left=Math.max(0,from)+'px';tag.style.top=at+'px';layer.append(tag);
+                    }
+                }
+                if (this.owner && this.p.news && o.decision?.news_check_id && o.price > 0 &&
+                    (!this.replay || o.created_ms <= this.replay.ms)) {
+                    const left=x(o.created_ms), at=y(o.price);
+                    if (left>=0 && left<=w && at!=null && at>=0 && at<=h) {
+                        const tag=button('N',()=>this.open(o),'tm-closed');
+                        tag.title='Extra intelligence check · ' + new Date(o.created_ms).toLocaleString();
+                        tag.style.left=left+'px'; tag.style.top=Math.max(0,at-18)+'px'; layer.append(tag);
                     }
                 }
                 if(!this.p.fills)continue;

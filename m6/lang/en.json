@@ -362,6 +362,8 @@
     "command.auth_revoke": "Revoke a session after confirming your password.",
     "command.commands": "Show the command vocabulary and permissions.",
     "command.status": "Show daemon state, mode and uptime.",
+    "command.news_status": "View pending and recent news checks.",
+    "command.news_configure": "Enable or disable additional intelligence checks.",
     "command.backup_cpu": "Read the Backup calibration CPU ceiling.",
     "command.backup_configure": "Set the Backup calibration CPU ceiling.",
     "command.market_detail": "Read the latest market evaluation and confirmed sales.",

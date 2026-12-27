@@ -160,6 +160,21 @@ final class Worker
             }
             $guard($market);
             if (!self::dispatchCurrent($job, $clock())) { $publish('deferred', 'dispatch_window_expired'); return 0; }
+            if (isset($job['news'])) {
+                // Verify the checkpoint before Execution can touch any managed order.
+                try {
+                    $checked=($ports['news']??throw new RuntimeException('Missing news transport.'))();
+                    $ports['consult']=static fn(array $market):array=>$checked;
+                } catch (Throwable $error) {
+                    if (($job['news']['trigger']??null)!=='combined') {
+                        $publish('deferred','dispatch_window_expired');
+                        return 0;
+                    }
+                    // A coincident regular slot still has its ordinary consultation.
+                }
+                $guard($market);
+                if (!self::dispatchCurrent($job, $clock())) { $publish('deferred','dispatch_window_expired'); return 0; }
+            }
             $publish('evaluating', 'evaluating_slot');
             $result = $execution->evaluate($market, $job['slot_ms'], $job['next_evaluation_ms'], $ports['consult'], $ports['strategy']);
             if (isset($result['retry_after_ms'])) { $status['retry_after_ms']=$result['retry_after_ms']; }
@@ -330,6 +345,21 @@ final class Worker
             if ($refresh) { $authority = \Trademinator\Client\M2\CommercialState::validate($server->commercial()); }
             return \Trademinator\Client\M2\CommercialState::permits($authority, $market['exchange'], $market['symbol'], 'live_trading');
         };
-        return compact('accounting', 'exchange', 'consult', 'strategy', 'mappings', 'mappingTimer', 'commercial');
+        $news=static function () use ($job,$server,$subscription):array {
+            $q=$server->newsQueue()??throw new RuntimeException('News schedule unavailable.');
+            $clock=static fn():int=>(int)floor(microtime(true)*1000);
+            $exchange=$job['market']['exchange'];
+            $symbol=$job['market']['symbol'];
+            $q->current($job['news'],'live',$subscription,$exchange,$symbol,$job['period'],$clock());
+            $feed=new \Trademinator\Client\M4\LiveFeed($exchange);
+            try { $rows=$feed->candles($symbol,$job['period'],2); }
+            finally { $feed->close(); }
+            $answer=\Trademinator\Client\M4\NewsCheck::request($server,$q,$job['news'],'live',$subscription,
+                $exchange,$symbol,$job['period'],$rows,$clock(),$clock,$job['dispatch_deadline_ms']);
+            $evidence=$answer['evidence'];
+            return ['eligible'=>$evidence['eligible'],'action'=>$evidence['action'],'expires_at_ms'=>$answer['signal']['expires_at_ms'],
+                'evidence'=>$evidence,'trigger'=>$answer['trigger'],'news_check_id'=>$answer['news_check_id']];
+        };
+        return compact('accounting', 'exchange', 'consult', 'strategy', 'mappings', 'mappingTimer', 'commercial','news');
     }
 }

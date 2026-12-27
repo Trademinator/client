@@ -25,6 +25,8 @@ final class Registry
         'fallback'             => ['reauth', ['market'], 'ack'],
         'priority'             => ['reauth', ['markets'], 'ack'],
         'status'               => ['read', [], 'status'],
+        'news.status'          => ['read', [], 'status'],
+        'news.configure'       => ['reauth', ['mode','subscription','value','confirm'], 'ack'],
         'backup.cpu'           => ['read', [], 'status'],
         'backup.configure'     => ['reauth', ['percent'], 'ack'],
         'chart.read'           => ['read',['mode','account','symbol','before','count'],'status'],

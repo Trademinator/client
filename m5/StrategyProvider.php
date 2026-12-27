@@ -31,6 +31,7 @@ final class StrategyProvider
         if (!$placed || !$input) { return $position; }
         $signal=$input['signal']['evidence']['detail']['market']['signal']??[];
         $position['decision']=['period'=>$this->period,'action'=>$input['signal']['action']??null]
+            +array_intersect_key($input['signal']??[],array_flip(['trigger','news_check_id']))
             +array_intersect_key($signal,array_flip(['decision_at_ms','confidence','model_id']));
         if (isset($position['better_volume'])) {
             // Only the pre-placement book can provide an estimate of earlier same-price volume.

@@ -19,6 +19,11 @@ final class Server
         $this->gate=$transport===null?new ServerRequestGate($config->dataDir.'/runtime',hash('sha256',$config->serverUrl."\0".$this->key)):null;
     }
 
+    public function newsQueue():?\Trademinator\Client\M2\NewsQueue
+    {
+        return \Trademinator\Client\M2\NewsQueue::optional($this->config->dataDir);
+    }
+
     public function hypothetical(string $subscription,array $body,int $until):array
     {
         while ((int)floor(microtime(true)*1000)<$until) {
@@ -70,7 +75,7 @@ final class Server
         } elseif ($subscription === '' && in_array($resource, ['markets', 'risk-factor', 'exchanges'], true) && $body === null) {
             $path = '/api/v1/client/'.$resource;
         } elseif (preg_match('/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/Di',$subscription)
-            && in_array($resource,['market','chart','replay/history','replay/models','replay/infer','replay/hypothetical'],true)) {
+            && in_array($resource,['market','chart','signal-check','replay/history','replay/models','replay/infer','replay/hypothetical'],true)) {
             $path = '/api/v1/client/markets/'.$subscription.($resource === 'market' ? '' : '/'.$resource);
         } else { throw new RuntimeException('Invalid paper Server endpoint.'); }
         if($this->transport!==null) { return ($this->transport)($subscription,$resource,$body,$query); }
@@ -88,7 +93,7 @@ final class Server
         // Never hold the gate lock during network I/O or sleep. Live inference
         // defers immediately; discovery may wait only one short pacing interval.
         $deadline=(int)floor(microtime(true)*1000)+2100;
-        while(($wait=$this->gate->reserve(in_array($resource,['replay/infer','replay/hypothetical'],true)))>0) {
+        while(($wait=$this->gate->reserve(in_array($resource,['signal-check','replay/infer','replay/hypothetical'],true)))>0) {
             if($defer || (int)floor(microtime(true)*1000)+$wait>$deadline) { throw new RequestDeferred($wait); }
             usleep($wait*1000);
         }

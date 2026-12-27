@@ -54,6 +54,8 @@ final class Live
                 if($gapped[$s]??false) { $emit('warning','paper_paused',['symbol'=>$s,'message'=>'Saved run remains paused until fresh inference succeeds.']); }
             }
             $manual=[];$lastEvaluation=[];
+            $news=$server->newsQueue();
+            $milliseconds=static fn():int=>(int)floor($clock()*1000);
             while($clock()<$end && ($keepRunning===null || $keepRunning())) {
                 $loopAt=$clock();
                 if($expectedLoopAt!==null) { Timing::record('worker.scheduler_lag_ms',max(0.0,($loopAt-$expectedLoopAt)*1000)); }
@@ -69,12 +71,19 @@ final class Live
                     }
                     foreach ($checks as $check) { $check->schedule->request($reason); }
                 }
-                $selection = $urgent = [];
+                $selection = $urgent = $timers = [];
                 $loopMs = (int)floor($loopAt * 1000);
                 foreach ($checks as $s => $check) {
                     if ($loopMs < ($feedNext[$s] ?? 0)) { continue; }
                     $due = $check->schedule->due($loopMs);
-                    if (!$due && $loopMs < ($next[$s] ?? 0)) { continue; }
+                    $spec=$c['markets'][$s]['intelligence']??[];
+                    if ($news && isset($next[$s],$spec['subscription'],$spec['period']) && !isset($refreshModels[$s])
+                        && !($gapped[$s]??false) && $c['source_exchange']===$c['execution_exchange']
+                        && ($spec['model_exchange']??$c['source_exchange'])===$c['source_exchange']
+                        && ($spec['source']??'current')==='current' && ($spec['family']??'production')==='production') {
+                        $timers[$s]=$news->due('paper',$spec['subscription'],$c['source_exchange'],$s,$spec['period'],$next[$s],$loopMs);
+                    }
+                    if (!$due && !isset($timers[$s]) && $loopMs < ($next[$s] ?? 0)) { continue; }
                     $selection[] = $s;
                     if (isset($next[$s]) && ($loopMs >= $next[$s]
                         || array_intersect($due, ['pre_evaluation','post_evaluation','before_fill','after_fill','partial']))) {
@@ -95,7 +104,9 @@ final class Live
                     $cycleAt=Timing::start();
                     $stage='feed';$operation='source_book';$bookTimestampDiagnostic=[];
                     $started=(int)floor($clock()*1000);
-                    $evaluate = $started >= ($next[$symbol] ?? 0);
+                    $regular=$started>=($next[$symbol]??0);
+                    $timer=$timers[$symbol]??null;
+                    $evaluate=$regular || $timer!==null;
                     $reasons = $check->schedule->due($started);
                     // A failed or missed pre-check needs a fresh book. Successful pre-checks are reused.
                     if ($evaluate && ($check->preCheckedAt === null || $started - $check->preCheckedAt > 5000
@@ -236,6 +247,7 @@ final class Live
                             $candlesAt=Timing::start();
                             try { $rows=$source->candles($symbol,$spec['period'],(int)($spec['warmup']??500)); }
                             finally { Timing::record('market.'.$symbol.'.candles_fetch_ms',Timing::elapsed($candlesAt)); }
+                            $observed=$milliseconds();
                             $closed=[];$batch=[];
                             $lastCandle=$store->activeRun($run)['state']['candles'][$symbol]??[];$lastTime=$lastCandle?end($lastCandle)[0]:-1;
                             foreach($rows as $rowIndex=>$row) {
@@ -260,14 +272,30 @@ final class Live
                             $operation='server_inference';
                             $inferenceAt=Timing::start();
                             try {
-                                $response=$server->request($spec['subscription'],'replay/infer',['source_exchange'=>$c['source_exchange'],'model_exchange'=>$spec['model_exchange']??$c['execution_exchange'],
+                                $response=null;
+                                if ($timer && !($gapped[$symbol]??false)) {
+                                    $claim=$news->claim($timer,$milliseconds(),$regular);
+                                    if ($claim) {
+                                        try {
+                                            $response=NewsCheck::request($server,$news,$claim,'paper',$spec['subscription'],
+                                                $c['source_exchange'],$symbol,$spec['period'],$rows,$observed,$milliseconds,
+                                                $regular?$timer['expires_at_ms']:$next[$symbol],$spec['model_id']);
+                                            unset($response['evidence']);
+                                        } catch (\Throwable) {
+                                            $emit('warning','news_check_unavailable',['symbol'=>$symbol]);
+                                        }
+                                    }
+                                }
+                                if (!$response && !$regular) { continue; }
+                                $response??=$server->request($spec['subscription'],'replay/infer',['source_exchange'=>$c['source_exchange'],'model_exchange'=>$spec['model_exchange']??$c['execution_exchange'],
                                     'period'=>$spec['period'],'model_id'=>$spec['model_id'],'family'=>$spec['family']??'production','intelligence'=>$spec['source']??'current',
                                     'decision_at_ms'=>end($closed)[0]+$m['period_ms'],'candles'=>$closed],[],true);
                             } finally { Timing::record('market.'.$symbol.'.inference_ms',Timing::elapsed($inferenceAt)); }
                             $action=$response['signal']['action']??null;
                             if(!is_string($action) || !in_array($action,['buy','sell','hold','hodl'],true)) { throw new RuntimeException('Server inference returned an invalid action.'); }
                             $time=(int)floor($clock()*1000);
-                            $next[$symbol]=\Trademinator\Client\M5\TwoOrder::nextMain($time,$m['evaluation_ms']);
+                            $response['trigger']??=isset($manual[$symbol])?'manual':'scheduled';
+                            if ($regular) { $next[$symbol]=\Trademinator\Client\M5\TwoOrder::nextMain($time,$m['evaluation_ms']); }
                             if (isset($manual[$symbol]) && $next[$symbol]-$manual[$symbol]<=5000) {
                                 $next[$symbol]+=$m['evaluation_ms'];
                             }
@@ -307,6 +335,7 @@ final class Live
                             $details=$check->update($state, $completed);
                             $details['order_detail']=\Trademinator\Client\M6\MarketDetail::paper($state,$symbol,$next[$symbol]);
                             $details['main_due_ms']=$mainDue;
+                            $details['trigger']=$response['trigger'];
                             $latest=end($state['decisions']);
                             if ($latest && $latest['symbol']===$symbol && $latest['time_ms']===$time) {
                                 $details['decision_reason']=$latest['reason'];
@@ -331,7 +360,7 @@ final class Live
                         $retryMs=min(60000,5000*(2**($failures[$symbol]-1)));
                         if($error instanceof ServerRequestFailed) { $retryMs=max($retryMs,$error->retryAfterMs); }
                         if ($stage==='feed') { $feedNext[$symbol]=$now+$retryMs; }
-                        if ($evaluate) {
+                        if ($evaluate && $regular) {
                             $next[$symbol]=$now+$retryMs;
                             $check->schedule->plan($next[$symbol]);
                         }

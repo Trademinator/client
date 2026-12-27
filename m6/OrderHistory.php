@@ -332,7 +332,7 @@ final class OrderHistory
         $out=['queue'=>self::pick($initial,'original_eta original_ahead')+
             self::pick($current,'type at_ms better_levels better_volume same_volume ahead eta eta_low eta_high depth_incomplete')];
         if (isset($initial['decision'])) {
-            $out['decision']=self::pick($initial['decision'],'action confidence decision_at_ms period'.($owner?' model_id':''));
+            $out['decision']=self::pick($initial['decision'],'action confidence decision_at_ms period'.($owner?' model_id trigger news_check_id':''));
         }
         return $out;
     }
@@ -474,7 +474,7 @@ final class OrderHistory
             }
             foreach ($selectedDecisions as $d) {
                 $signal=$d['intelligence']['signal']??[];
-                $order['decision']??=$owner ? Operations::decision($signal,$d)+self::pick($d,'action reason')+self::pick($spec,'period')
+                $order['decision']??=$owner ? Operations::decision($signal,$d)+self::pick($d['intelligence']??[],'trigger news_check_id')+self::pick($d,'action reason')+self::pick($spec,'period')
                     : self::pick($signal,'confidence action')+self::pick($d,'action time_ms');
                 $events[]=['type'=>($d['reason']??null)==='retained'?'retained':'decision',
                     'time_ms'=>$d['time_ms'],'origin'=>'client']+self::pick($d,'action')+self::pick($signal,'confidence');

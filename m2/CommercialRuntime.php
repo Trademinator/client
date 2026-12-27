@@ -125,6 +125,8 @@ final class CommercialRuntime
                     $this->controlDue=$now+300;
                     $previous = $this->snapshot['fallback_required'] ?? false;
                     $this->snapshot = CommercialState::validate($data);
+                    $news=$data['meta']['news']??$data['news']??null;
+                    unset($this->snapshot['meta']['news'],$this->snapshot['news']);
                     $this->notify($now);
                     $checked=strtotime($data['checked_at']);
                     $left=$checked>time()+5?0:min(120,max(0,120+$checked-time()));
@@ -134,6 +136,13 @@ final class CommercialRuntime
                             'Choose a fallback market to start or renew paid hours. Existing paid hours remain valid.');
                     }
                     Paths::atomicJson(CommercialState::directory($this->config->dataDir).'/snapshot.json', $this->snapshot);
+                    // Accept optional timers only after a fresh, valid commercial heartbeat is durable.
+                    if ($kind==='heartbeat' && $left>0 && is_array($news)) {
+                        try {
+                            $count=(new NewsQueue($this->config->dataDir))->receive($news,$request['acks']??[],(int)(microtime(true)*1000));
+                            if ($count) { ($this->log)('info','news_schedule_updated',['count'=>$count],'News check schedule updated.'); }
+                        } catch (Throwable) { ($this->log)('warning','news_queue_unavailable',[],'News schedule unavailable.'); }
+                    }
                 }
                 $this->error = null;
                 $this->due = isset($data['protocol_version']) ? $now + 60 : 0;
@@ -213,7 +222,11 @@ final class CommercialRuntime
             $this->send('claim', $key, 'markets/'.$sub['subscription_id'].'/claim', 'POST', []); return;
         }
         if ($now >= $this->heartbeatDue && array_filter($rows, static fn(array $row): bool => $row['owned_by_this_instance'])) {
-            $this->send('heartbeat', 'heartbeat', 'heartbeat', 'POST', []);
+            $body=[];
+            try { $body=(new NewsQueue($this->config->dataDir))->heartbeat($now*1000); }
+            catch (Throwable) { /* Keep ordinary ownership refresh independent. */ }
+            $this->send('heartbeat', 'heartbeat', 'heartbeat', 'POST', $body);
+            if (isset($body['news'])) { $this->pending['acks']=$body['news']['acks']; }
         }
     }
     private function send(string $kind, string $key, string $resource, string $method, ?array $body): void

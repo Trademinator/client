@@ -216,6 +216,7 @@ function lock() {
     el('login').reset();
     el('filters').reset();
     el('filter-switch').setAttribute('aria-expanded', 'false');
+    el('news-checks')?.replaceChildren();
     for (const key of ['credit-summary', 'credit-warning', 'credit-markets', 'credit-activity', 'fallback-choice', 'payload', 'properties', 'sessions', 'instances', 'events', 'exchange-names', 'market-names', 'event-names', 'mode']) {
         el(key).replaceChildren();
     }
@@ -453,6 +454,7 @@ el('verify').onsubmit = async event => {
 
 async function refreshCredits() {
     const data = await rpc('credits');
+    await refreshNews();
     if (!active) return;
     el('credit-summary').textContent = t('credit_balance') + ': ' + (data.balance ?? t('unknown'))
         + ' · ' + t('estimated_hours') + ': ' + (data.estimated_hours ?? '—');
@@ -490,6 +492,42 @@ async function refreshCredits() {
         label.append(input); el('credit-markets').append(label);
     }
     el('credit-activity').replaceChildren(...data.recent_activity.map(item => text('li', item.created_at + ' · ' + item.delta + ' · ' + item.reason)));
+}
+async function refreshNews() {
+    let panel = el('news-checks');
+    if (!panel) {
+        panel = document.createElement('section');
+        panel.id = 'news-checks';
+        el('priority-form').after(panel);
+    }
+    let data;
+    try { data = await rpc('news.status'); }
+    catch { panel.replaceChildren(); return; }
+    if (!active) return;
+    const stamp = ms => ms ? new Date(ms).toLocaleString() : '—';
+    panel.replaceChildren(text('h3', 'Extra intelligence checks'),
+        text('p', 'News only changes when the Client checks. Live checks can lead to real orders under the usual trading rules.'));
+    function toggle(mode, subscription, enabled, label) {
+        const button = text('button', label + (enabled ? ' · On' : ' · Off'));
+        button.type = 'button';
+        button.className = 'btn btn-outline-secondary';
+        button.onclick = () => {
+            if (!window.confirm((enabled ? 'Disable ' : 'Enable ') + label + '?')) return;
+            commercialAction('news.configure', {mode, subscription, value: enabled ? 'off' : 'on', confirm: true});
+        };
+        panel.append(button);
+    }
+    for (const mode of ['paper','live']) toggle(mode, '*', data[mode], mode + ' news checks');
+    for (const row of data.markets) {
+        panel.append(text('p', row.exchange + ' · ' + row.symbol + ' · ' + row.selected_period +
+            ' · Next regular ' + stamp(row.next_regular_ms) + ' · News ' + stamp(row.news_ms)));
+        toggle(row.mode, row.subscription_id, row.enabled, row.mode + ' permission for ' + row.exchange + ' ' + row.symbol);
+    }
+    const log = document.createElement('details');
+    log.append(text('summary', 'Recent news checks'));
+    for (const row of data.recent) log.append(text('p', [row.mode, row.exchange, row.symbol, row.selected_period,
+        stamp(row.execute_at_ms), row.trigger, row.state, row.result].filter(Boolean).join(' · ')));
+    panel.append(log);
 }
 async function commercialAction(command, args) {
     try {

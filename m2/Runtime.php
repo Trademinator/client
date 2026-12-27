@@ -9,6 +9,7 @@ use Trademinator\Client\M1\Database;
 /** Subscription-scoped, read-only Server polling. No exchange/order execution lives here. */
 final class Runtime
 {
+    private ?NewsQueue $news=null;
     private Markets $markets;
     private Scheduler $scheduler;
     private ?object $api;
@@ -83,6 +84,7 @@ final class Runtime
         $this->serverWarning = null;
         $this->observedContextWarning = null;
         $this->scheduler->reset();
+        $this->news=null;
         foreach ($this->generation as &$generation) { ++$generation; }
         $this->emit('info', 'server_configuration_reloaded', ['enabled' => (bool) ($settings['enabled'] ?? false)],
             'Server configuration reloaded; operational context will be fetched again.');
@@ -106,6 +108,10 @@ final class Runtime
             }
         }
         $due = $this->scheduler->due($nowMs);
+        $newsDue=[];
+        if ($this->dispatcher instanceof \Trademinator\Client\M5\Runtime) {
+            $this->news??=NewsQueue::optional($this->settings['data_dir']??null);
+        }
         // Share the next live timetable before request throttling. No slot is claimed here.
         if ($this->dispatcher !== null && is_callable([$this->dispatcher, 'scheduleObservation'])
             && $this->observedContextWarning === null && $this->configured !== []) {
@@ -116,6 +122,15 @@ final class Runtime
                     if (!$this->ownsExecution($market)) { continue; }
                     $schedule = $this->scheduler->status($id, $nowMs);
                     if (is_int($schedule['next_check_at_ms'] ?? null)) {
+                        $timer=$this->news?->due('live',$market['subscription_id'],$market['exchange'],$market['symbol'],
+                            $schedule['period'],$schedule['next_check_at_ms'],$nowMs);
+                        if ($timer) {
+                            $newsDue[$id]=$timer;
+                            if ($schedule['next_check_at_ms']>$nowMs) {
+                                // A separate slot, never passed to Scheduler::claim.
+                                $due[]=['market_id'=>$id,'extra'=>true,'next'=>$schedule['next_check_at_ms']];
+                            }
+                        }
                         $this->dispatcher->scheduleObservation($market, $schedule['period'], $schedule['next_check_at_ms']);
                     }
                 } catch (Throwable) { $this->dispatchFailure($market); }
@@ -140,7 +155,13 @@ final class Runtime
             if ($owned) {
                 unset($this->cache[$id]);
                 if ($this->contextWarning($nowMs) !== null) { continue; }
-                $context = $this->dispatchContext($market, $subscription, $nowMs);
+                $timer=$newsDue[$id]??null;
+                $extra=$candidate['extra']??false;
+                $context = $extra ? [
+                    'market'=>$market, 'subscription'=>$subscription, 'period'=>$subscription['period'],
+                    'generation'=>$this->generation[$id]??0, 'next_evaluation_ms'=>$candidate['next'],
+                    'slot'=>['at_ms'=>$nowMs,'deadline_ms'=>min($candidate['next'],$timer['expires_at_ms'],$nowMs+30000)],
+                ] : $this->dispatchContext($market, $subscription, $nowMs);
                 if ($context === null) { continue; }
                 try {
                     $ready = $this->dispatcher->ready($context);
@@ -153,7 +174,10 @@ final class Runtime
                 // A readiness check is local and must not consume a slot or change its selection.
                 if ($this->markets->get($id) !== $market || ($this->catalog[$market['subscription_id']] ?? null) !== $subscription
                     || ($this->generation[$id] ?? 0) !== $context['generation']) { continue; }
-                $slot = $this->scheduler->claim($id, $nowMs);
+                $news=$timer?$this->news->claim($timer,$nowMs,!$extra):null;
+                if ($extra && !$news) { continue; }
+                if ($news) { $context['news']=$news; }
+                $slot = $extra?$context['slot']:$this->scheduler->claim($id, $nowMs);
                 if ($slot === null) { continue; }
                 $context['slot'] = $slot;
                 $context['next_evaluation_ms'] = $this->scheduler->status($id, $nowMs)['next_check_at_ms'];
@@ -162,7 +186,7 @@ final class Runtime
                     $this->dispatcher->dispatch($context);
                     $this->warnings[$id] = 'execution_dispatched';
                     $this->emit('info', 'market_execution_dispatched', $this->marketContext($market) + [
-                        'period' => $context['period'], 'generation' => $context['generation'], 'slot' => $slot,
+                        'trigger'=>$news['trigger']??'scheduled', 'period' => $context['period'], 'generation' => $context['generation'], 'slot' => $slot,
                         'next_evaluation_ms' => $context['next_evaluation_ms'],
                     ], 'Scheduled execution evaluation for '.$market['exchange'].' '.$market['symbol'].'.');
                 } catch (Throwable) {

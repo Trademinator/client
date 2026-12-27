@@ -145,7 +145,8 @@ final class Runtime
         }
         if ($this->journalUnavailable || $this->conflictingRecovery($market)) { $this->result('recovery_required', 'journal_recovery_required'); return; }
         if ($slot <= (int)($this->journal[$key]['slot'] ?? -1)) { $this->result('blocked', 'duplicate_slot'); return; }
-        $this->start('evaluate', $current, $subscription, $context['period'], $slot, $deadline, $next);
+        $this->start('evaluate', $current, $subscription, $context['period'], $slot, $deadline, $next,
+            isset($context['news'])?['news'=>$context['news']]:[]);
         $this->publish();
     }
     /** Probe only. The child must reacquire the same whole-ledger lease before I/O. */

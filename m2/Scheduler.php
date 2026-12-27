@@ -47,7 +47,7 @@ final class Scheduler
     }
 
     /** Each candle has a stable ordinal, including variable-length calendar candles. */
-    private static function candleBounds(string $period, int $nowMs): array
+    public static function candleBounds(string $period, int $nowMs): array
     {
         if (!in_array($period, self::PERIODS, true)) { throw new InvalidArgumentException('Unsupported server candle period: '.$period); }
         $unit = substr($period, -1);

@@ -176,6 +176,11 @@ final class Foundation
                 unset($this->subscriptions[$id]);
                 $this->auth->logout($id);
                 return ['authenticated'=>false];
+            case 'news.status':
+            case 'news.configure':
+                if (!$this->owner()) { throw new RuntimeException('forbidden'); }
+                $queue=new \Trademinator\Client\M2\NewsQueue($this->config->dataDir);
+                return $command==='news.configure'?$queue->configure($args):$queue->status((int)(microtime(true)*1000));
             case 'backup.cpu':
                 return ['percent'=>\Trademinator\Client\M5\Competition::profile($this->config->dataDir)];
             case 'backup.configure':
