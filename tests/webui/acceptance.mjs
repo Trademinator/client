@@ -9,6 +9,7 @@ const errors=[];
 const actions=[];
 const intelligence=[];
 const evaluations=[];
+const chartScopes=[];
 const page=await browser.newPage({viewport:{width:1360,height:850},serviceWorkers:'block'});
 page.setDefaultTimeout(6500);
 page.on('pageerror',e=>errors.push(e.message));
@@ -19,6 +20,7 @@ page.on('websocket',ws=>{
         if(command==='reviews.action') actions.push(args.action);
         if(command==='intelligence.refresh') intelligence.push(args);
         if(command==='market.evaluate') evaluations.push(args);
+        if(command==='chart.read') chartScopes.push(args);
     });
 });
 await page.route('**/*',route=>{
@@ -38,6 +40,13 @@ const check=async name=>{
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'Horizontal overflow on '+name);
     console.log('PASS '+name);
 };
+async function exchangeGroups(){
+    assert.deepEqual(await find('.market-exchange h2').allTextContents(),['Binance','Bitso']);
+    assert.equal(await find('.market-exchange .exchange-icon').count(),2);
+    assert.equal(await find('.market-exchange tbody .exchange-icon').count(),0);
+    assert.equal(await find('.market-exchange[data-exchange="bitso"] tbody tr').count(),2);
+    assert.equal(await find('.market-exchange[data-exchange="binance"] tbody tr').count(),1);
+}
 async function navigate(name){
     if(!await find('#nav').isVisible()) await click('#nav-toggle');
     const tab=['activity','instance'].includes(name)?'#'+name+'-tab':'[data-page="'+name+'"]';
@@ -55,13 +64,58 @@ try {
     await visible('#password');
     assert.equal(await find('#workspace').isVisible(),false);
     await login();
-    assert.deepEqual(await find('.op-metric strong').allTextContents().then(a=>a.slice(0,3)),['1','2','1']);
+    assert.deepEqual(await find('.op-metric strong').allTextContents().then(a=>a.slice(0,3)),['3','2','1']);
     await contains('#ops-content','2432.125');
     await contains('#ops-content','2401.025');
     assert.ok(!(await find('#ops-content').innerText()).includes('[object '));
-    await check('Desktop authenticated dashboard with Main, Backup and one partial fill');
+    assert.ok(!(await find('#ops-content').innerText()).includes('Bitso-m2-test'));
+    assert.equal(await find('#ops-content .account-name').first().innerText(),'Binance');
+    assert.ok(await find('#ops-content .exchange-icon').first().evaluate(n=>n.complete && n.naturalWidth>0));
+    await check('Desktop authenticated dashboard with exchange badges, Main, Backup and one partial fill');
+    await exchangeGroups();
+    for(const [exchange,accountId] of [['binance','paper-binance'],['bitso','paper-12345678']]) {
+        const row=find('.market-exchange[data-exchange="'+exchange+'"] tbody tr').filter({hasText:'BTC/USD'});
+        const before=chartScopes.length;
+        await row.locator('button[aria-expanded=false]').click();
+        await find('.inline-chart .tm-chart canvas').first().waitFor();
+        assert.equal(await find('.inline-chart').evaluate(n=>n.closest('.market-exchange').dataset.exchange),exchange);
+        assert.ok(chartScopes.slice(before).some(a=>a.account===accountId && a.symbol==='BTC/USD'));
+        await row.locator('button[aria-expanded=true]').click();
+        assert.equal(await find('.inline-chart').count(),0);
+    }
+    const bitsoAccount=await find('#ops-account option').evaluateAll(nodes=>nodes.find(n=>n.textContent==='Bitso · Paper').value);
+    await find('#ops-account').selectOption(bitsoAccount);
+    assert.deepEqual(await find('.market-exchange h2').allTextContents(),['Bitso']);
+    assert.equal(await find('.market-exchange tbody tr').count(),2);
+    assert.equal(await find('.op-metric strong').first().innerText(),'2');
+    await find('#ops-account').selectOption('');
+    await find('#ops-query').fill('nonexistent');
+    assert.equal(await find('.market-exchange').count(),0);
+    await find('#ops-query').fill('');
+    await check('Dashboard exchange groups preserve inline chart account scope, totals, account filter and empty state');
+
     await navigate('markets');
+    assert.deepEqual(await find('.market-exchange h2').allTextContents(),['Binance','Bitso']);
+    assert.equal(await find('.market-exchange .exchange-icon').count(),2);
+    assert.equal(await find('.market-exchange tbody .exchange-icon').count(),0);
+    assert.equal(await find('.market-exchange[data-exchange="bitso"] tbody tr').count(),2);
+    assert.equal(await find('.market-exchange[data-exchange="binance"] tbody tr').count(),1);
+    await find('#ops-query').fill('btc');
+    assert.equal(await find('.market-exchange').count(),2);
+    assert.equal(await find('.market-exchange tbody tr').count(),2);
+    await find('#ops-query').fill('bitso');
+    assert.equal(await find('.market-exchange').count(),1);
+    assert.equal(await find('.market-exchange tbody tr').count(),2);
+    await find('#ops-query').fill('');
+    await find('.market-exchange[data-exchange="binance"]').getByRole('button',{name:'BTC/USD',exact:true}).click();
+    await find('.tm-chart canvas').first().waitFor();
+    assert.ok(chartScopes.some(a=>a.account==='paper-binance' && a.symbol==='BTC/USD'));
+    await page.keyboard.press('Alt+ArrowDown');
+    await contains('#ops-title','ETH/USD');
+    await find('#ops-content .op-top button').first().click();
+    await check('Exchange grouping keeps one icon per header, same-pair account scope, filters and market navigation');
     await find('#ops-mode').selectOption('live');
+    assert.equal(await find('.market-exchange').count(),0);
     assert.equal(await find('#ops-content').getByText('ETH/USD').count(),0);
     await find('#ops-mode').selectOption('paper');
     await find('#ops-query').fill('nonexistent');
@@ -88,8 +142,33 @@ try {
     await contains('tr','backup-002');
     await navigate('wallets');
     await contains('#ops-content','123.000001');
+    await page.locator('#hide-inactive-wallets').check();
+    await contains('#ops-content','Inactive wallets hidden: 1');
+    assert.equal(await page.locator('.wallet-currency strong').getByText('BTC',{exact:true}).count(),0);
+    for(const code of ['CAD','ETH','USD']) await page.locator('.wallet-currency strong').getByText(code,{exact:true}).waitFor();
+    assert.equal(await page.locator('.wallet-currency img').count(),3);
+    assert.ok(await page.locator('.wallet-currency img').evaluateAll(nodes=>nodes.every(n=>n.complete && n.naturalWidth>0)),'Bundled and transparent icons load under the real CSP');
+    await page.locator('#hide-inactive-wallets').uncheck();
+    await page.locator('.wallet-currency strong').getByText('BTC',{exact:true}).waitFor();
     await navigate('decisions');
     await contains('#ops-content','91.00%');
+    await exchangeGroups();
+    await find('#ops-query').fill('btc');
+    assert.equal(await find('.market-exchange').count(),2);
+    assert.equal(await find('.market-exchange tbody tr').count(),2);
+    await find('#ops-query').fill('bitso');
+    assert.deepEqual(await find('.market-exchange h2').allTextContents(),['Bitso']);
+    await find('#ops-query').fill('');
+    await find('#ops-mode').selectOption('live');
+    assert.equal(await find('.market-exchange').count(),0);
+    await find('#ops-mode').selectOption('');
+    await find('.market-exchange[data-exchange="binance"]').getByRole('button',{name:'BTC/USD',exact:true}).click();
+    await find('.tm-chart canvas').first().waitFor();
+    await page.keyboard.press('Alt+ArrowDown');
+    await contains('#ops-title','ETH/USD');
+    await find('#ops-content .op-top button').first().click();
+    await exchangeGroups();
+
     await check('Order remainder, precise wallet balance and decision confidence');
     await navigate('activity');
     await click('#toggle');
@@ -98,12 +177,24 @@ try {
     await contains('#toggle','Pause');
     await navigate('instance');
     await contains('#credit-summary','321');
+    assert.ok(await page.locator('#credit-panel').evaluate(n=>n.getBoundingClientRect().width>n.parentElement.getBoundingClientRect().width*.95),'Credits use the full content width');
     await visible('#sessions li');
     await check('Activity pause and resume, session list and credits');
     await page.reload();
     await contains('#ops-content','ETH/USD');
     await page.setViewportSize({width:390,height:844});
     await check('Session resumes after reload at mobile width');
+    for(const name of ['dashboard','decisions']) {
+        await navigate(name);
+        await exchangeGroups();
+        await check('Grouped '+name+' retains mobile cards without repeating exchange icons');
+    }
+
+    await navigate('markets');
+    assert.deepEqual(await find('.market-exchange h2').allTextContents(),['Binance','Bitso']);
+    assert.equal(await find('.market-exchange tbody tr').count(),3);
+    assert.equal(await find('.market-exchange tbody .exchange-icon').count(),0);
+    await check('Exchange groups preserve the Client mobile market cards');
     await navigate('warnings');
     await contains('#ops-content','No published intelligence model');
     await page.getByRole('button',{name:'Refresh intelligence',exact:true}).click();
@@ -113,6 +204,9 @@ try {
     await check('Warnings explain no model and refresh intelligence without evaluating orders');
     await click('#ops-content button:has-text("kraken")');
     await contains('#review-body','ETHW');
+    assert.equal(await find('#review-title').innerText(),'Kraken');
+    assert.ok(await find('#review-title .exchange-icon').evaluate(n=>n.complete && n.naturalWidth>0));
+    assert.ok(!(await find('#review-desk').innerText()).includes('Kraken-m2-test'));
     const receipt=find('#review-body').getByRole('button',{name:'Acknowledge receipt'});
     assert.equal(await receipt.isEnabled(),true);
     assert.equal(await find('#review-body .op-top button').first().isDisabled(),true);
@@ -138,7 +232,10 @@ try {
     await contains('#review-summary','0.039 BTC');
     await click('#cancel');
     await check('Native Kraken file previews the selected net credit before confirmation');
-    await click('#review-close');
+    await click('#review-close-bottom');
+    await page.waitForFunction(()=>!document.querySelector('#review-desk').open && document.querySelector('#review-body').textContent==='');
+    assert.deepEqual(actions,[]);
+    await check('Bottom Close dismisses the mobile account review and clears private fields without sending an action');
     await click('#ops-content button:has-text("kraken")');
     await contains('#review-body','ETHW');
     const reject=find('#review-body').getByRole('button',{name:'Reject classification'}).first();
@@ -157,6 +254,10 @@ try {
     await other.fill('#password',password);
     await other.click('#login button');
     await other.click('[data-page="reviews"]');
+    await other.click('#ops-content button:has-text("Review account")');
+    await other.getByRole('button',{name:'Reject classification'}).first().waitFor();
+    await other.click('#review-close-bottom');
+    await other.waitForFunction(()=>!document.querySelector('#review-desk').open && document.querySelector('#review-body').textContent==='');
     await other.click('#ops-content button:has-text("Review account")');
     await other.getByRole('button',{name:'Reject classification'}).first().click();
     await other.fill('#review-reason','Stale review');

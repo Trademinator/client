@@ -42,6 +42,7 @@ try {
             PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC,PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
         $db->exec('PRAGMA busy_timeout=100; PRAGMA query_only=ON; PRAGMA trusted_schema=OFF');
         $data=match($command) {
+            'wallets.activity'=>OrderHistory::walletActivity($db,$dir,$args),
             'orders.scopes'=>['runs'=>OrderHistory::runs($dir)],
             'orders.estimate'=>\Trademinator\Client\M6\ChartProfit::estimate($db,$dir,$args),
             'orders.history'=>OrderHistory::page($db,$dir,$args,$owner),

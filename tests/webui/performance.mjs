@@ -14,7 +14,7 @@ try {
     await page.goto('http://127.0.0.1/');
     const source=file=>readFileSync(new URL('../../m6/web/'+file,import.meta.url),'utf8');
     for(const name of ['bootstrap.min.css','app.css','performance.css']) await page.addStyleTag({content:source(name)});
-    for(const name of ['lightweight-charts.js','performance.js']) await page.addScriptTag({content:source(name)});
+    for(const name of ['exchange-icons.js','presentation.js','lightweight-charts.js','performance.js']) await page.addScriptTag({content:source(name)});
     await page.evaluate(()=>{
         const market={symbol:'ETH/USD'};
         window.accounts=[{mode:'live',exchange:'kraken',id:'abc',markets:[market]},

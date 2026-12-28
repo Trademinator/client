@@ -209,6 +209,7 @@ final class Foundation
             case 'chart.read':
             case 'orders.estimate':
             case 'sales.read':
+            case 'wallets.activity':
             case 'orders.history':
             case 'performance.read':
                 if (!$this->commercialCommand || !in_array($args['mode']??null,['paper','live'],true)

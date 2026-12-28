@@ -8,7 +8,7 @@ window.Inspector = (() => {
     const node = (tag, value = '', cls = '') => {
         const item = document.createElement(tag);
         item.className = cls;
-        item.textContent = value;
+        if(value instanceof Node)item.append(value);else item.textContent = value;
         return item;
     };
     const row = (...children) => {
@@ -33,7 +33,6 @@ window.Inspector = (() => {
     const status = o => o.status === 'open' && Number(o.filled) > 0 ? 'partially_filled' : o.status;
     const state = o => messages['ops.state_' + status(o)] || label(status(o));
     const identity = a => [a.mode, a.exchange, a.id, a.simulation ?? ''];
-    const accountName = a => [label(a.mode), a.exchange, a.label || a.id, a.simulation].filter(Boolean).join(' · ');
     const compact = (o, fields) => Object.fromEntries(fields.split(' ').filter(k => o?.[k] != null &&
         ['number','string','boolean'].includes(typeof o[k])).map(k=>[k,o[k]]));
     const delay = () => new Promise(done => setTimeout(done, 150));
@@ -182,7 +181,7 @@ window.Inspector = (() => {
         const [base,quote] = o.symbol.split('/');
         const lines=[
             [o.symbol,o.role,o.side,'#'+o.id].filter(Boolean).join(' · '),
-            [o.mode,o.simulation,o.exchange,o.account,o.archive ? 'Archive '+o.archive : null].filter(Boolean).join(' · '),
+            [ClientView.name({mode:o.mode,exchange:o.exchange,id:o.account,simulation:o.simulation}),o.archive ? 'Archive '+o.archive : null].filter(Boolean).join(' · '),
             [o.type,o.status,amount(o.quantity,base),amount(o.price,quote),o.parent && 'Parent #'+o.parent].filter(Boolean).join(' · '),
             ['Placed',o.created.utc,o.created.local].filter(Boolean).join(' · '),
             ['Updated',o.updated.utc,o.updated.local].filter(Boolean).join(' · '),
@@ -453,12 +452,12 @@ window.Inspector = (() => {
         const {a,m,panel} = item;
         const group=node('div','','oi-sections');
         group.append(orderOverview(a,m,o));
-        const marketDetails = [['Account',a.label || a.id],['Exchange',a.exchange],['Market',m.symbol],['ID',o.id],
+        const marketDetails = [['Account',ClientView.account(a)],['Exchange',ClientView.account(a)],['Market',m.symbol],['ID',o.id],
             ['Type',o.type ?? (o.price != null ? 'Limit' : empty)],['Parent',o.parent],['Placed',at(o.created_ms)],
             ['Updated',at(o.updated_ms)],['Reason',o.reason ? label(o.reason) : empty]];
         if (o.archive) marketDetails.push(['Archive',o.archive]);
-        if (a.simulation) marketDetails.unshift(['Simulation',a.simulation]);
-        group.append(section('Order',true,facts(marketDetails)));
+        if (a.simulation) marketDetails.unshift(['Simulation',ClientView.account(a,ClientView.historyName(a))]);
+        group.append(section('Order',true,facts(marketDetails)),ClientView.technicalDetails(a));
         if (['open','partially_filled'].includes(status(o))) {
             item.queue=section('Queue and fulfilment',true,queueDetail(a,m,o));
             group.append(item.queue);
@@ -502,7 +501,7 @@ window.Inspector = (() => {
         const heading = row(node('b','Order inspector'),exit);
         heading.classList.add('oi-heading');
         const top=node('div','','oi-title');
-        top.append(hint(accountName(a)),line,message);
+        top.append(hint(ClientView.account(a)),line,message);
         panel.append(heading,top);
         document.body.append(panel);
         exit.focus({preventScroll:true});
@@ -597,8 +596,8 @@ window.Inspector = (() => {
     function panel(choices,market) {
         const root=node('section','','oi-history panel');
         const head=row(node('h2','Order history'));
-        const account=select('Account and simulation',choices.map((a,i)=>[i,accountName(a)]));
-        if (!market) head.append(account);
+        const account=select('Account and simulation',choices.map((a,i)=>[i,ClientView.historyName(a)]));
+        if (!market) {head.append(account);ClientView.accountSelect(account,()=>choices[account.selectedIndex]);}
         const filters=node('div','','oi-filters');
         const search=input('Search order ID'), symbol=input('Market'), from=input('From','date'), to=input('Through','date');
         const option=(name,values)=>select(name,[['',name],...values.map(v=>[v,messages['ops.state_'+v] || label(v)])]);
@@ -697,7 +696,7 @@ window.Inspector = (() => {
         head.append(reload);
         for (const input of [account,...filters.querySelectorAll('input,select')]) input.dataset.focus='order-history-'+input.getAttribute('aria-label');
         root.append(head,filters,row(all,stop,message),output,row(prev,next),
-            hint('Export all matches for this account and simulation. Dates use local time. Exports include UTC.'),exports);
+            hint(ClientView.tr('history_help','Choose a wallet and a dated simulation above. Dates use local time; exports also include UTC.')),exports);
         return {root,load};
     }
     // Snapshot refreshes replace the surrounding DOM. Reattach controls and restore focus.

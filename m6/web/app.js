@@ -3,7 +3,7 @@ const el = id => document.getElementById(id);
 const text = (tag, value, css) => {
     const item = document.createElement(tag);
     if (css) item.className = css;
-    item.textContent = value;
+    if(value instanceof Node)item.append(value);else item.textContent = value;
     return item;
 };
 const filterNames = ['search', 'severity', 'exchange', 'market', 'event'];
@@ -11,6 +11,7 @@ const pending = new Map();
 let socket, reconnectTimer, statusTimer, filterTimer;
 let delay = 1000, sequence = 0, revision = 0;
 let pendingCommercial;
+CreditPriority.init();
 let hello, statusInfo, active = false, paused = false, targetSession;
 let messages = {connected: 'Connected', connecting: 'Connecting', disconnected: 'Disconnected', failed: 'The request failed.'};
 const t = key => Object.hasOwn(messages, key) ? messages[key] : key;
@@ -205,6 +206,7 @@ function lock() {
     pendingCommercial = null;
     targetSession = null;
     paused = false;
+    CreditPriority.reset();
     revision++;
     clearInterval(statusTimer);
     clearTimeout(filterTimer);
@@ -217,7 +219,7 @@ function lock() {
     el('filters').reset();
     el('filter-switch').setAttribute('aria-expanded', 'false');
     el('news-checks')?.replaceChildren();
-    for (const key of ['credit-summary', 'credit-warning', 'credit-markets', 'credit-activity', 'fallback-choice', 'payload', 'properties', 'sessions', 'instances', 'events', 'exchange-names', 'market-names', 'event-names', 'mode']) {
+    for (const key of ['credit-summary', 'credit-warning', 'credit-markets', 'credit-activity', 'priority-status', 'access', 'payload', 'properties', 'sessions', 'instances', 'events', 'exchange-names', 'market-names', 'event-names', 'mode']) {
         el(key).replaceChildren();
     }
     statusInfo = null;
@@ -240,7 +242,7 @@ function enter() {
     updateStatus().catch(report);
     statusTimer = setInterval(() => {
         updateStatus().catch(report);
-        if (!el('instance').hidden && !document.activeElement?.closest('#fallback-form, #priority-form')) refreshCredits().catch(report);
+        if (!el('instance').hidden && !document.activeElement?.closest('#priority-form')) refreshCredits().catch(report);
     }, 10000);
     subscribe().catch(report);
 }
@@ -341,6 +343,8 @@ function renderStatus() {
     const label = t(mode === 'paper_trading' ? 'paper' : mode);
     el('mode').textContent = label;
     el('mode').classList.toggle('live-risk', !!trading_enabled);
+    el('access').textContent=ClientView.tr(admin_active?'admin_session':'monitor_session',admin_active?'Admin session':'Monitoring session');
+    el('access').title=ClientView.tr('access_help','Sensitive actions require a fresh password. Session access does not enable trading.');
     const total = Math.floor(uptime_seconds);
     const uptime = [Math.floor(total / 3600), Math.floor(total / 60) % 60, total % 60]
         .map(part => String(part).padStart(2, '0')).join(':');
@@ -442,6 +446,7 @@ el('verify').onsubmit = async event => {
                 return;
             }
             await rpc(action.command, action.args);
+            CreditPriority.queued(action.command);
             pendingCommercial = null;
             el('credit-warning').textContent = t('commercial_queued');
             setTimeout(() => refreshCredits().catch(report), 2000);
@@ -478,19 +483,7 @@ async function refreshCredits() {
     if (data.checked_at && data.live_disclosures_current !== true) {
         el('credit-warning').textContent += ' ' + t('live_disclosures_required');
     }
-    el('fallback-choice').replaceChildren(new Option(t('choose_fallback'), '', false, !data.fallback_market_id));
-    for (const market of data.choices.filter(item => item.is_active && item.market_id)) {
-        el('fallback-choice').append(new Option(market.exchange + ' · ' + market.symbol, market.market_id, false, market.market_id === data.fallback_market_id));
-    }
-    el('credit-markets').replaceChildren();
-    for (const market of data.markets) {
-        const label = text('label', market.exchange + ' · ' + market.symbol + ' ');
-        const input = document.createElement('input');
-        input.type = 'number'; input.min = '1'; input.max = '10000'; input.className = 'form-control';
-        input.dataset.market = market.id;
-        input.value = market.priority === null ? '' : market.priority + 1;
-        label.append(input); el('credit-markets').append(label);
-    }
+    CreditPriority.update(data);
     el('credit-activity').replaceChildren(...data.recent_activity.map(item => text('li', item.created_at + ' · ' + item.delta + ' · ' + item.reason)));
 }
 async function refreshNews() {
@@ -498,7 +491,7 @@ async function refreshNews() {
     if (!panel) {
         panel = document.createElement('section');
         panel.id = 'news-checks';
-        el('priority-form').after(panel);
+        el('credit-activity').after(panel);
     }
     let data;
     try { data = await rpc('news.status'); }
@@ -532,6 +525,7 @@ async function refreshNews() {
 async function commercialAction(command, args) {
     try {
         await rpc(command, args);
+        CreditPriority.queued(command);
         el('credit-warning').textContent = t('commercial_queued');
         setTimeout(() => refreshCredits().catch(report), 2000);
     } catch (error) {
@@ -547,15 +541,10 @@ el('cpu-form').onsubmit = event => {
     displayError('reauth-error');
     el('reauth').showModal();
 };
-el('fallback-form').onsubmit = event => {
-    event.preventDefault(); commercialAction('fallback', {market: el('fallback-choice').value});
-};
 el('priority-form').onsubmit = event => {
     event.preventDefault();
-    const fields = [...el('credit-markets').querySelectorAll('input')].filter(input => input.value !== '');
-    if (new Set(fields.map(input => Number(input.value))).size !== fields.length) { el('credit-warning').textContent = t('priority_unique'); return; }
-    fields.sort((a, b) => Number(a.value) - Number(b.value));
-    commercialAction('priority', {markets: fields.map(input => input.dataset.market).join(',')});
+    const markets=CreditPriority.order();
+    if(markets!==null) commercialAction('priority',{markets});
 };
 
 function streamState() {
@@ -776,7 +765,7 @@ const operations = (() => {
     let offset = 0, failed = false, liveDetail = null, detailRead = 0;
     let salesDetail = null, salesPending = null;
     const label = key => messages['ops.' + key] || String(key || '—').replaceAll('_', ' ');
-    const stateName = key => messages['ops.state_' + key] || String(key || '—').replaceAll('_',' ');
+    const stateName = key => messages['ops.state_' + key] || label(key);
     const num = value => value == null || value === '' ? '—' : String(value).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
     const pct = value => value == null ? '—' : Number(value).toFixed(2) + '%';
     const date = ms => ms ? new Date(ms).toLocaleString() : '—';
@@ -797,7 +786,7 @@ const operations = (() => {
     };
     const accountKey = a => JSON.stringify([a.mode, a.exchange, a.id, a.simulation]);
     const marketKey = (a,m) => JSON.stringify([accountKey(a), m.symbol]);
-    const accountName = a => a.exchange + ' · ' + (a.label || a.id);
+    const accountName = ClientView.name;
     const timerNode = ms => {
         const node = text('time', '—');
         if (ms) { node.dataset.due = ms; node.title = date(ms); }
@@ -843,6 +832,23 @@ const operations = (() => {
         }
         shell.append(grid);
         return shell;
+    }
+    function exchangeTables(markets,renderTable) {
+        if(!markets.length) { body.append(renderTable(markets));return; }
+        const groups=new Map();
+        for(const item of markets) {
+            const exchange=item[0].exchange;
+            if(!groups.has(exchange))groups.set(exchange,[]);
+            groups.get(exchange).push(item);
+        }
+        for(const [exchange,rows] of groups) {
+            const section=document.createElement('section');section.className='market-exchange';section.dataset.exchange=exchange;
+            const heading=box('market-exchange-heading'),title=text('h2',ClientView.account({exchange}));
+            title.id='market-exchange-'+body.querySelectorAll('.market-exchange').length;
+            section.setAttribute('aria-labelledby',title.id);
+            heading.append(title,text('span',rows.length+' · '+label('markets'),'subtle'));
+            section.append(heading,renderTable(rows));body.append(section);
+        }
     }
     function facts(title, pairs) {
         const card = box('panel op-card');
@@ -905,11 +911,12 @@ const operations = (() => {
         el('ops-title').focus();
         refresh();
     }
-    function pair(a,m) {
+    function pair(a,m,showAccount=true) {
         const b = button(m.symbol, () => inspect(a,m));
         b.dataset.focus = marketKey(a,m);
         const group = box('op-stack');
-        group.append(b,text('small',accountName(a),'subtle'));
+        group.append(b);
+        if(showAccount)group.append(text('small',ClientView.account(a),'subtle'));
         if(page==='dashboard'&&!selected) {
             const key=marketKey(a,m);
             const toggle=button((inline===key?'− ':'+ ')+label('chart'),()=>{
@@ -940,7 +947,7 @@ const operations = (() => {
         el('review-title').textContent='';
     }
     desk.onclose=clearReview;
-    el('review-close').onclick=()=>desk.close();
+    for(const id of ['review-close','review-close-bottom'])el(id).onclick=()=>desk.close();
 
     function legs(item) {
         return item.postings.map(p=>[label(p.direction==='in'?'credit':'debit'),num(p.amount),p.currency,
@@ -956,7 +963,7 @@ const operations = (() => {
         targetSession=null;
         pendingCommercial={command:importing?'reviews.import':'reviews.action',args,done:()=>{ selectedReviews.clear(); loadReview(a); }};
         el('review-proof').hidden=false;
-        el('review-summary').textContent=[accountName(a),a.id,label('do_'+action),...summary].join('\n');
+        el('review-summary').replaceChildren(ClientView.account(a),'\n'+[label('do_'+action),...summary].join('\n'));
         el('reason-label').hidden=!decision;
         el('review-reason').required=decision;
         el('review-consent').required=true;
@@ -971,7 +978,7 @@ const operations = (() => {
             ?label(item.kind):label('review_'+item.type);
         header.append(text('strong',title));
         if (item.status) header.append(tag(item.status==='pending'?'state_pending':item.status,item.status==='confirmed'?'buy':'amber'));
-        if (item.ref) header.append(text('small',item.ref,'subtle'));
+        if (item.ref) {const evidence=document.createElement('details');evidence.className='technical-details';evidence.append(text('summary',ClientView.tr('evidence_reference','Evidence reference')),text('small',item.ref));card.append(evidence);}
         card.append(header);
         let summary=[];
         if (item.postings) {
@@ -1035,7 +1042,7 @@ const operations = (() => {
         if (!active) return;
         clearTimeout(reviewTimer);
         const epoch=++reviewEpoch;
-        el('review-title').textContent=accountName(a);
+        el('review-title').replaceChildren(ClientView.account(a));
         if (!poll) content.replaceChildren(text('p',label('pending')));
         if (!desk.open) desk.showModal();
         try {
@@ -1053,7 +1060,9 @@ const operations = (() => {
             const reload=button(label('do_refresh'),()=>reviewAction(a,'refresh',null,[label('refresh_hint')]),'btn btn-secondary');
             reload.disabled=disabled;
             header.append(tag(data.state,data.state==='READY'?'buy':'amber'),text('span',label('pending_reviews')+' · '+data.pending),reload);
-            const nodes=[header,text('small',a.id,'subtle')];
+            const nodes=[header,ClientView.technicalDetails(a)];
+            if(disabled) nodes.push(text('p',ClientView.tr(data.state==='AUTH_BLOCKED'?'review_auth':'review_wait',data.state==='AUTH_BLOCKED'?'Exchange access needs attention. Check account credentials before reviewing.':'Reconciliation is running. Changes that require a stable account will become available when it finishes.'),'review-note'));
+            reload.title=disabled?nodes.at(-1).textContent:label('refresh_hint');
             if (changed) nodes.push(text('p',label('selection_changed'),'op-amber'));
             if (selectedReviews.size || data.items.some(item=>item.confirm)) {
                 const bar=box('op-top review-selection');
@@ -1166,10 +1175,12 @@ const operations = (() => {
             }
             if (data.csv_status) nodes.push(text('p',label(data.csv_status),'review-note'));
             if (data.outcome) nodes.push(text('div',label(data.outcome),'review-note'));
-            if (busy) nodes.push(text('p',[label(data.sync.stage || 'review_queued'),data.sync.requests_finished,
+            if (busy) nodes.push(text('p',[ClientView.tr('sync_running','Current synchronization'),label(data.sync.stage || 'review_queued'),data.sync.requests_finished,
                 data.sync.elapsed_ms!=null?Math.floor(data.sync.elapsed_ms/1000)+' s':null].filter(x=>x!=null).join(' · '),'subtle'));
-            if (data.warning || data.error.reason) nodes.push(text('p',[data.warning,data.error.stage,data.error.reason]
-                .filter(Boolean).map(label).join(' · '),'op-amber'));
+            if (data.warning || data.error.reason) {
+                const previous=document.createElement('details');previous.className='review-note';
+                previous.append(text('summary',ClientView.tr('last_sync_issue','Last synchronization issue')),text('p',[data.warning,data.error.stage,data.error.reason].filter(Boolean).map(label).join(' · ')));nodes.push(previous);
+            }
             if (data.weekly.due_ms) nodes.push(facts('weekly_review',[
                 ['last_success',date(data.weekly.last_success_ms)],['next',date(data.weekly.due_ms)],
                 ['blocked_markets',data.weekly.blocked_symbols.join(', ')||'—']]));
@@ -1203,18 +1214,20 @@ const operations = (() => {
         return b;
     }
     function issues(accounts, markets) {
-        const out = snapshot.warnings.map(key => ['—',label(key)]);
+        const kind=key=>['unclassified_movement','weekly_reconciliation_required','unidentified','uncertain','pending_ids'].includes(key)?'review':
+            ['waiting_for_sample','waiting_for_intelligence','signal_superseded','reconciling','submitting_main','submitting_backup','server_hold'].includes(key)?'waiting':'blocked';
+        const out = snapshot.warnings.map(key => ['—',label(key),kind(key)]);
         if (snapshot.paper === 'failed') out.push([label('paper'), label('failed')]);
         for (const a of accounts) {
-            const name = accountName(a);
-            if (a.warning) out.push([name,label(a.warning)+(a.snapshot_retries?' · '+a.snapshot_retries:'')]);
-            if (a.mode === 'paper' && a.sampled && now()-a.sampled>15000) out.push([name,label('stale')]);
-            if (a.state === 'offline' || a.state === 'failed') out.push([name,stateName(a.state)]);
-            if (a.discrepancies) out.push([name,label('discrepancies')+' · '+a.discrepancies]);
-            const link=()=>page==='warnings' && a.mode==='live'?button(name,()=>loadReview(a)):name;
-            if (a.movement_reviews) out.push([link(),label('movement_reviews')+' · '+a.movement_reviews]);
-            if (a.transfer_reviews) out.push([link(),label('transfer_reviews')+' · '+a.transfer_reviews]);
-            if (a.reviews && !a.movement_reviews && !a.transfer_reviews) out.push([name,label('reviews')+' · '+a.reviews]);
+            const name = ()=>ClientView.account(a);
+            if (a.warning) out.push([name(),label(a.warning)+(a.snapshot_retries?' · '+a.snapshot_retries:''),kind(a.warning)]);
+            if (a.mode === 'paper' && a.sampled && now()-a.sampled>15000) out.push([name(),label('stale')]);
+            if (a.state === 'offline' || a.state === 'failed') out.push([name(),stateName(a.state)]);
+            if (a.discrepancies) out.push([name(),label('discrepancies')+' · '+a.discrepancies,'review']);
+            const link=()=>page==='warnings' && a.mode==='live'?button(name(),()=>loadReview(a)):name();
+            if (a.movement_reviews) out.push([link(),label('movement_reviews')+' · '+a.movement_reviews,'review']);
+            if (a.transfer_reviews) out.push([link(),label('transfer_reviews')+' · '+a.transfer_reviews,'review']);
+            if (a.reviews && !a.movement_reviews && !a.transfer_reviews) out.push([name(),label('reviews')+' · '+a.reviews,'review']);
         }
         for (const [a,m] of markets) {
             const flags = new Set();
@@ -1230,7 +1243,7 @@ const operations = (() => {
             if (m.missed) flags.add('observation_overdue');
             if (m.next && now()-m.next>60000) flags.add('overdue');
             if (page!=='warnings') {
-                for (const flag of flags) out.push([pair(a,m),label(flag)]);
+                for (const flag of flags) out.push([pair(a,m),label(flag),kind(flag)]);
                 continue;
             }
             let refresh=intelligenceRefresh(m);
@@ -1238,11 +1251,59 @@ const operations = (() => {
                 const message=box('op-top');
                 message.append(text('span',label(flag)));
                 if (refresh) { message.append(refresh); refresh=null; }
-                out.push([pair(a,m),message]);
+                out.push([pair(a,m),message,kind(flag)]);
             }
         }
         return out;
     }
+    function renderWarnings(items) {
+        if(!items.length){body.append(text('p',label('none'),'op-empty panel'));return;}
+        for(const [kind,title,hint] of [
+            ['review','Action required','Open the account or market to review the evidence and available actions.'],
+            ['blocked','Unavailable or blocked','Open the affected market to see its state and last successful update.'],
+            ['waiting','Waiting or informational','These observations may clear on the next scheduled update.']]) {
+            const rows=items.filter(row=>(row[2]||'blocked')===kind);
+            if(!rows.length)continue;
+            const section=text('section','','attention-group');
+            section.append(text('h2',ClientView.tr('attention_'+kind,title)+' ('+rows.length+')'),
+                text('p',ClientView.tr('attention_'+kind+'_help',hint),'subtle'),
+                table(['scope','warning'],rows.map(row=>row.slice(0,2))));
+            body.append(section);
+        }
+    }
+    const walletActivity=new Map();
+    let walletEpoch=0;
+    const walletPreference=()=> 'trademinator.hide-inactive.'+hello.instance.id;
+    function recentActivity(a) {
+        const key=ClientView.scope(a),cached=walletActivity.get(key);
+        if(cached && (cached.pending || now()-cached.at<60000))return cached;
+        const entry={at:now(),pending:true},epoch=walletEpoch,session=socket;
+        walletActivity.set(key,entry);
+        rpc('wallets.activity',{mode:a.mode,account:a.id,...(a.mode==='paper'?{simulation:a.simulation}:{})},
+            ()=>active && session===socket && epoch===walletEpoch && page==='wallets')
+            .then(data=>{if(epoch===walletEpoch && session===socket){entry.data=data;}})
+            .catch(()=>{entry.error=true;})
+            .finally(()=>{entry.pending=false;if(active && epoch===walletEpoch && session===socket && page==='wallets')render();});
+        return entry;
+    }
+    function renderWallets(accounts,matches) {
+        if(!accounts.length)body.append(text('p',label('empty'),'op-empty panel'));
+        const hide=el('hide-inactive-wallets').checked;
+        for(const a of accounts) {
+            const title=box('op-top'),activity=hide?recentActivity(a):null;
+            title.append(tag(a.mode),text('strong',ClientView.account(a)),text('small',stateName(a.state)+' · '+date(a.at),'subtle'));
+            const all=a.wallet.filter(w=>matches(a,w.currency) || a.markets.some(m=>matches(a,m.symbol)));
+            const visible=all.filter(w=>!hide || !ClientView.inactive(w,activity?.data,a,now()));
+            body.append(title,table(['currency','free','used','total'],visible.map(w=>[
+                ClientView.currency(w.currency),num(w.free),num(w.used),num(w.total)]),a.wallet.length?'empty':'wallet_missing'));
+            if(hide) body.append(text('p',activity.pending?ClientView.tr('wallet_checking','Checking recent order activity… All wallets remain visible until the check finishes.'):
+                activity.error || !activity.data?.complete?ClientView.tr('wallet_unknown','Recent order activity is unavailable. All wallets remain visible.'):
+                ClientView.tr('wallet_hidden','Inactive wallets hidden')+': '+(all.length-visible.length),'subtle'));
+        }
+    }
+    el('hide-inactive-wallets').onchange=()=>{
+        storage('localStorage',walletPreference(),el('hide-inactive-wallets').checked?'1':'0');render();
+    };
     function detailedSales(a,m,report) {
         const key=marketKey(a,m), stamp=JSON.stringify([report.cost,report.profit]);
         if (salesDetail?.key===key && salesDetail.stamp===stamp && Date.now()-salesDetail.at<30000) return salesDetail;
@@ -1272,7 +1333,7 @@ const operations = (() => {
         if (a.sampled && now()-a.sampled>15000) body.append(text('p',label('stale'),'op-amber'));
         const top = box('op-top');
         top.append(button('← '+label('back'),()=>{ history.replaceState(null,'',location.pathname+location.search);selected=null; liveDetail=null; render(); },'btn btn-sm btn-outline-secondary'),
-            tag(a.mode), text('span',accountName(a)), tag(m.state));
+            tag(a.mode), ClientView.account(a), tag(m.state));
         const refresh=intelligenceRefresh(m);
         if (refresh) top.append(refresh);
         const [base,quote] = m.symbol.split('/');
@@ -1282,7 +1343,7 @@ const operations = (() => {
         const list=document.createElement('datalist'), input=document.createElement('input');
         input.setAttribute('list',list.id='market-choices');input.className='form-control';
         input.placeholder=label('switch_market');input.setAttribute('aria-label',input.placeholder);
-        currentMarkets.forEach(([acc,item])=>list.append(new Option('',item.symbol+' · '+accountName(acc)+' · '+acc.mode+' · '+acc.id)));
+        currentMarkets.forEach(([acc,item])=>list.append(new Option('',item.symbol+' · '+ClientView.historyName(acc))));
         input.onchange=()=>{
             const i=[...list.options].findIndex(o=>o.value===input.value);
             if(i>=0)inspect(...currentMarkets[i]);
@@ -1292,11 +1353,17 @@ const operations = (() => {
         previous.title='Previous market · Alt + ↑';next.title='Next market · Alt + ↓';
         previous.disabled=pos<=0;next.disabled=pos>=currentMarkets.length-1;
         nav.append(previous,input,list,next);
+        ClientView.accountSelect(input,()=>a);
         top.append(nav);
         body.append(top);
+        const overview=box('market-overview panel');
+        overview.append(text('strong',ResourceView.failure(m) || label(m.warning || m.state)),
+            text('span',ClientView.tr('last_signal','Last received signal')+' · '+label(d.action)),
+            text('span',ClientView.tr('signal_help','A signal is not an order. Execution still depends on account and market checks.')));
+        body.append(overview);
         Charts.mount(body,a,{...m,decision:{...d,...review}},owner);
         const group = box('op-grid');
-        group.append(facts('market',[['account',a.id],...(a.simulation?[['simulation',a.simulation]]:[]),
+        group.append(facts('market',[['account',ClientView.account(a)],...(a.simulation?[['simulation',ClientView.account(a,ClientView.historyName(a))]]:[]),
             [a.mode==='paper'?'midpoint':m.current!=null?'last_trade':'midpoint',num(current)+' '+quote],
             ['price_time',date(m.at || cached?.decision?.time_ms)],
             ...(a.mode==='paper'?[['observation_due',date(m.observation_due)]]:[]),['period',m.period || (m.period_ms ? m.period_ms/60000+' min':'—')],
@@ -1364,11 +1431,13 @@ const operations = (() => {
         const expanded = new Set([...body.querySelectorAll('details[data-sale][open]')].map(n=>n.dataset.sale));
         body.replaceChildren();
         el('ops-title').textContent = label(page);
+        el('wallet-filter').hidden=el('wallet-filter-help').hidden=page!=='wallets' || !!selected;
         query.placeholder = label('search');
         for (const [node,key] of [[query,'search'],[mode,'mode'],[account,'account']]) node.setAttribute('aria-label',label(key));
         choices(mode, ['', 'paper','live'].map(k=>[k,label(k||'mode')]));
         const pool = (snapshot?.accounts || []).filter(a=>!mode.value || a.mode===mode.value);
-        choices(account,[['',label('all')],...pool.map(a=>[accountKey(a),label(a.mode)+' · '+accountName(a)+' · '+a.id.slice(-8)])]);
+        choices(account,[['',label('all')],...pool.map(a=>[accountKey(a),accountName(a)+' · '+label(a.mode)])]);
+        ClientView.accountSelect(account,()=>pool.find(a=>accountKey(a)===account.value));
         const notice = el('ops-notice');
         notice.hidden = !failed;
         notice.textContent = failed ? label('unavailable') : '';
@@ -1388,10 +1457,12 @@ const operations = (() => {
             ResourceView.render(info,snapshot);body.append(info);
         }
         const needle = query.value.trim().toLowerCase();
-        const matches = (a,s='') => [a.id,a.exchange,a.label,s].join(' ').toLowerCase().includes(needle);
+        const matches = (a,s='') => [a.id,a.exchange,accountName(a),a.label,s].join(' ').toLowerCase().includes(needle);
         const accounts = pool.filter(a=>(!account.value || account.value===accountKey(a)) &&
             (matches(a) || a.markets.some(m=>matches(a,m.symbol)) || a.wallet.some(w=>matches(a,w.currency))));
         const markets = currentMarkets = accounts.flatMap(a=>a.markets.filter(m=>matches(a,m.symbol)).map(m=>[a,m]));
+        // Keep market navigation in the same exchange order as the grouped list.
+        if(['dashboard','markets','decisions'].includes(page))markets.sort(([a],[b])=>ClientView.venue(a.exchange).localeCompare(ClientView.venue(b.exchange)) || a.exchange.localeCompare(b.exchange));
         // A book may age between planned checks. Execution freshness stays in the engine.
         for (const [,m] of markets) m.missed=m.state==='running' && m.observation_due>0 && now()>m.observation_due+30000;
         if(!selected && linked()) selected=linked();
@@ -1416,7 +1487,7 @@ const operations = (() => {
             if (page==='dashboard') {
                 const header = box('op-top');
                 header.append(tag(snapshot.execution.writes_enabled?'live_on':'live_off',snapshot.execution.writes_enabled?'sell':''),
-                    text('span',label('paper')+' · '+stateName(snapshot.paper)),text('span',label('read'),'subtle'));
+                    text('span',label('paper')+' · '+stateName(snapshot.paper)),text('span',ClientView.tr('view_help','Viewing this page does not place orders.'),'subtle'));
                 const stats = box('op-metrics');
                 for (const [title,value,dest] of [['markets',markets.length,'markets'],['open',orders.length,'orders'],
                     ['partial',orders.filter(o=>orderStatus(o)==='partially_filled').length,'orders'],['alerts',warnings.length,'warnings']]) {
@@ -1427,7 +1498,15 @@ const operations = (() => {
                 body.append(header,stats);
                 if (warnings.length) {
                     const first=warnings[0];
-                    body.append(button(label('review')+' · '+(first[0].children ? [...first[0].children].map(n=>n.textContent).join(' · ') : first[0])+' · '+first[1]+' →',()=>open('warnings'),'op-alert'));
+                    const caption=document.createElement('span');
+                    const scope=first[0] instanceof Element && first[0].classList.contains('op-stack')
+                        ? [...first[0].children].slice(0,2).map(n=>n.textContent).join(' · ')
+                        : first[0] instanceof Node?first[0].textContent:first[0];
+                    const icon=first[0] instanceof Element?first[0].querySelector('.exchange-icon'):null;
+                    caption.append(label('review')+' · ');
+                    if(icon)caption.append(icon.cloneNode());
+                    caption.append(' '+scope+' · '+first[1]+' →');
+                    body.append(button(caption,()=>open('warnings'),'op-alert'));
                 }
                 body.append(text('h2',label('markets')));
             }
@@ -1436,10 +1515,11 @@ const operations = (() => {
                     const o=m.orders.find(o=>o.role===key);
                     return o ? stack(num(o.price),label(o.side)+' · '+num(o.remaining)) : '—';
                 };
-                body.append(table(['market','mode_column','state','current','action','main','backup','next'],markets.map(([a,m])=>[
-                    pair(a,m),tag(a.mode),tag(ResourceView.marketState(m,now()),ResourceView.freshness(m,now()) || m.inference_error || m.warning || m.missed || m.state==='paused'?'amber':''),
+                const marketTable=rows=>table(['market','mode_column','state','current','last_signal','main','backup','next'],rows.map(([a,m])=>[
+                    pair(a,m,false),tag(a.mode),tag(ResourceView.marketState(m,now()),ResourceView.freshness(m,now()) || m.inference_error || m.warning || m.missed || m.state==='paused'?'amber':''),
                     stack(num(m.current),age(m.at)),signal(m.decision.action),role(m,'main'),role(m,'backup'),timerNode(m.next)
-                ]),waiting?'pending':'empty'));
+                ]),waiting?'pending':'empty');
+                exchangeTables(markets,marketTable);
                 if(inline && page==='dashboard'){
                     const i=markets.findIndex(([a,m])=>marketKey(a,m)===inline);
                     const row=body.querySelectorAll('tbody tr')[i];
@@ -1453,26 +1533,20 @@ const operations = (() => {
                 body.append(table(['market','mode_column','role','side','limit','filled','remaining','state'],orderRows(markets),incomplete?'incomplete':'no_orders'));
                 Inspector.list(body,[...accounts,...older.filter(a=>(!mode.value||mode.value==='paper')&&!account.value&&matches(a))],owner);
             } else if (page==='wallets') {
-                if (!accounts.length) body.append(text('p',label('empty'),'op-empty panel'));
-                for (const a of accounts) {
-                    const title=box('op-top');
-                    title.append(tag(a.mode),text('strong',accountName(a)),text('small',a.id+' · '+stateName(a.state)+' · '+date(a.at),'subtle'));
-                    body.append(title,table(['currency','free','used','total'],a.wallet.filter(w=>matches(a,w.currency) || a.markets.some(m=>matches(a,m.symbol)))
-                        .map(w=>[w.currency,num(w.free),num(w.used),num(w.total)]),a.wallet.length?'empty':'wallet_missing'));
-                }
+                renderWallets(accounts,matches);
             } else if (page==='decisions') {
-                body.append(table(['market','mode_column','last','action','confidence',...(owner?['reason','backup_reason']:[])],markets.map(([a,m])=>{
+                exchangeTables(markets,rows=>table(['market','mode_column','last','last_signal','confidence',...(owner?['reason','backup_reason']:[])],rows.map(([a,m])=>{
                     const d=m.decision;
-                    return [pair(a,m),tag(a.mode),date(d.time_ms || d.decision_at_ms),signal(d.action),
+                    return [pair(a,m,false),tag(a.mode),date(d.time_ms || d.decision_at_ms),signal(d.action),
                         d.confidence==null?'—':pct(d.confidence*100),...(owner?[label(d.outcome || d.reason || m.warning),label(d.backup_reason)]:[])];
                 })));
             } else if (page==='reviews') {
                 const live=accounts.filter(a=>a.mode==='live');
                 body.append(text('p',label('review_intro'),'subtle'),table(['account','state','review_items','last_check','action'],
-                    live.map(a=>[stack(accountName(a),a.id.slice(-8)),tag(a.state,a.state==='READY'?'buy':'amber'),
+                    live.map(a=>[ClientView.account(a),tag(a.state,a.state==='READY'?'buy':'amber'),
                         tag(String(a.reviews+a.discrepancies),a.reviews+a.discrepancies?'amber':''),date(a.at),
                         button(label('open_reviews')+' →',()=>loadReview(a))]),'no_review_accounts'));
-            } else if (page==='warnings') body.append(table(['account','warning'],warnings,'none'));
+            } else if (page==='warnings') renderWarnings(warnings);
         }
         if (focus) [...body.querySelectorAll('[data-focus]')].find(n=>n.dataset.focus===focus)?.focus({preventScroll:true});
         tick();
@@ -1541,7 +1615,7 @@ const operations = (() => {
     }
     function reset() {
         hide();
-        archived=[];lastRuns=0;readingRuns=false;
+        archived=[];lastRuns=0;readingRuns=false;walletEpoch++;walletActivity.clear();
         Inspector.reset();PerformanceView.reset();owner=false;tab='trace';
         desk.close();
         clearReview();
@@ -1555,6 +1629,7 @@ const operations = (() => {
     function open(name) {
         hide();
         page=name;
+        if(page==='wallets')el('hide-inactive-wallets').checked=storage('localStorage',walletPreference())==='1';
         if (compactNav.matches) setNavigation(false);
         for (const id of ['stream','instance']) el(id).hidden=true;
         for (const id of ['activity-tab','instance-tab']) el(id).removeAttribute('aria-current');

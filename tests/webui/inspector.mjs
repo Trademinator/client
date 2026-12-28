@@ -37,6 +37,8 @@ try {
             return {orders:[rows[args.page]],more:args.page===0};
         };
     });
+    await page.addScriptTag({content:source('exchange-icons.js')});
+    await page.addScriptTag({content:source('presentation.js')});
     await page.addScriptTag({content:source('inspector.js')});
     await page.evaluate(()=>{
         Inspector.restore([account],false);

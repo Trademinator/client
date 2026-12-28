@@ -434,6 +434,7 @@
             "@test:m61g",
             "node tests/webui/charts.mjs",
             "node tests/webui/inspector.mjs",
+            "node tests/webui/clarity.mjs",
             "node tests/webui/performance.mjs",
             "node tests/webui/sales.mjs"
         ],
@@ -446,6 +447,7 @@
             "@test:queue-archive",
             "@test:m61b",
             "@php tests/m6-auth.php",
+            "@php tests/m6-wallet-activity.php",
             "@php tests/m6-refresh.php",
             "@php tests/m6-activity.php",
             "@php tests/m6-instances.php",

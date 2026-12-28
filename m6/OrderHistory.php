@@ -85,15 +85,81 @@ final class OrderHistory
         }
     }
 
+    /** Presentation-only activity. Incomplete indexes fail visibly rather than hiding a wallet. */
+    public static function walletActivity(PDO $db,string $dir,array $args,?int $now=null):array
+    {
+        $now??=(int)floor(microtime(true)*1000);
+        $since=$now-7*86400000;
+        $account=$args['account']??'';$mode=$args['mode']??'';$currencies=[];
+        if (!is_string($account) || !preg_match('/^[a-zA-Z0-9_-]{1,128}$/D',$account)
+            || !in_array($mode,['paper','live'],true)) { throw new RuntimeException('invalid_arguments'); }
+        $add=static function(string $symbol)use(&$currencies):void {
+            foreach (explode('/',$symbol) as $currency) { if ($currency!=='') { $currencies[$currency]=true; } }
+        };
+        if ($mode==='paper') {
+            $paper=self::reader($dir.'/paper/paper.sqlite');
+            if (!$paper || str_starts_with($account,'damaged-')) { throw new RuntimeException('history_unavailable'); }
+            $paper->beginTransaction();
+            try {
+                $run=\Trademinator\Client\M4\Archive::read($paper,$account,false);
+                if (!$run || empty($args['simulation']) || $run['simulation_uuid']!==$args['simulation']) {
+                    throw new RuntimeException('history_unavailable');
+                }
+                $state=$run['state'];
+                foreach ($state['orders'] as $order) {
+                    if (Engine::open($order) || ($order['created_at_ms']??0)>=$since || ($order['closed_at_ms']??0)>=$since || ($order['cancel_at_ms']??0)>=$since) {
+                        $add($order['symbol']);
+                    }
+                }
+                foreach ($state['fills'] as $fill) {
+                    if ($fill['time_ms']>=$since) { $add($fill['symbol']??$state['orders'][$fill['order_id']]['symbol']??''); }
+                }
+                if (isset($state['_history'])) {
+                    $q=$paper->prepare('SELECT complete FROM paper_history_state WHERE run_id=?');$q->execute([$account]);
+                    if ((int)$q->fetchColumn()!==1) { throw new RuntimeException('history_unavailable'); }
+                    $q=$paper->prepare("SELECT DISTINCT symbol FROM paper_history_meta WHERE run_id=? AND kind=? AND time_ms>=? LIMIT 5001");
+                    foreach (['orders','fills'] as $kind) {
+                        $q->execute([$account,$kind,$since]);$symbols=$q->fetchAll(PDO::FETCH_COLUMN);$q->closeCursor();
+                        if (count($symbols)>5000) { throw new RuntimeException('history_unavailable'); }
+                        foreach ($symbols as $symbol) { $add($symbol); }
+                    }
+                }
+            } finally { $paper->rollBack(); }
+        } else {
+            if (!empty($args['simulation'])) { throw new RuntimeException('invalid_arguments'); }
+            $q=$db->prepare('SELECT 1 FROM exchange_accounts WHERE id=?');$q->execute([$account]);
+            if (!$q->fetchColumn()) { throw new RuntimeException('history_unavailable'); }
+            $read=static function(PDO $reader)use($account,$since,$add):void {
+                if (!\Trademinator\Client\M1\HistoryIndex::ready($reader)) { throw new RuntimeException('history_unavailable'); }
+                // Three bounded, indexed sources: placements, fills and still-open orders.
+                $sql="SELECT DISTINCT m.symbol FROM markets m WHERE m.account_id=? AND m.id IN (
+                    SELECT market_id FROM order_history_index WHERE account_id=? AND created_ms>=?
+                    UNION SELECT o.market_id FROM order_history_fills f JOIN orders o ON o.id=f.order_id
+                        WHERE f.account_id=? AND f.at_ms>=?
+                    UNION SELECT o.market_id FROM markets active JOIN orders o ON o.market_id=active.id
+                        WHERE active.account_id=? AND o.status IN ('open','partially_filled')) LIMIT 5001";
+                $q=$reader->prepare($sql);$q->execute([$account,$account,$since,$account,$since,$account]);
+                $symbols=$q->fetchAll(PDO::FETCH_COLUMN);$q->closeCursor();
+                if (count($symbols)>5000) { throw new RuntimeException('history_unavailable'); }
+                foreach ($symbols as $symbol) { $add($symbol); }
+            };
+            $read($db);
+            // Hard-point archives retain recent orders after promotion. Never infer inactivity from the live tail alone.
+            foreach (self::archives($dir,$account) as $archive) { $read($archive); }
+        }
+        return ['account'=>$account,'mode'=>$mode,'simulation'=>$args['simulation']??null,
+            'checked_at_ms'=>$now,'since_ms'=>$since,'complete'=>true,'currencies'=>array_keys($currencies)];
+    }
+
     public static function runs(string $dir):array
     {
         $db=self::reader($dir.'/paper/paper.sqlite');
         if (!$db) { return []; }
         $runs=[];
-        foreach ($db->query("SELECT id,simulation_uuid,config,json_extract(state,'$.version') AS engine,json_extract(state,'$.upgraded_from') AS upgraded FROM runs ORDER BY id") as $row) {
+        foreach ($db->query("SELECT id,simulation_uuid,config,json_extract(state,'$.time_ms') AS ended_ms,json_extract(state,'$.version') AS engine,json_extract(state,'$.upgraded_from') AS upgraded FROM runs ORDER BY id") as $row) {
             if (str_starts_with($row['id'],'damaged-')) { continue; }
             $config=json_decode($row['config'],true,512,JSON_THROW_ON_ERROR);
-            $runs[]=['id'=>$row['id'],'simulation'=>$row['simulation_uuid'],'exchange'=>$config['execution_exchange'],'comparable_to_live'=>$row['engine']===\Trademinator\Client\M4\TwoOrderEngine::VERSION && $row['upgraded']===null];
+            $runs[]=['id'=>$row['id'],'simulation'=>$row['simulation_uuid'],'exchange'=>$config['execution_exchange'],'label'=>$config['label']??null,'ended_ms'=>(int)$row['ended_ms'],'comparable_to_live'=>$row['engine']===\Trademinator\Client\M4\TwoOrderEngine::VERSION && $row['upgraded']===null];
         }
         return $runs;
     }

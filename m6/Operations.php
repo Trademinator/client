@@ -91,7 +91,7 @@ final class Operations
             $markets[]=$row+$report;
         }
         return ['mode'=>'paper','source_exchange'=>$config['source_exchange']??$config['execution_exchange'],'id'=>$id,'sequence'=>$state['sequence'],'simulation'=>$run['simulation_uuid'],'exchange'=>$config['execution_exchange'],
-            'wallet'=>$wallet,'markets'=>$markets,'at'=>$state['time_ms'],'sampled'=>(int)floor(microtime(true)*1000)];
+            'label'=>$config['label']??null,'wallet'=>$wallet,'markets'=>$markets,'at'=>$state['time_ms'],'sampled'=>(int)floor(microtime(true)*1000)];
     }
 
     private static function journal(string $dir):?PDO

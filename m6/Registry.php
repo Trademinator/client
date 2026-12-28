@@ -31,6 +31,7 @@ final class Registry
         'backup.configure'     => ['reauth', ['percent'], 'ack'],
         'chart.read'           => ['read',['mode','account','symbol','before','count'],'status'],
         'chart.preferences'    => ['read',['key','value'],'status'],
+        'wallets.activity'     => ['read',['mode','account','simulation'],'status'],
         'orders.scopes'        => ['read',[],'status'],
         'orders.estimate'      => ['read',['mode','account','simulation','symbol','quantity','order'],'status'],
         'sales.read'           => ['read',['mode','account','simulation','symbol'],'status'],

@@ -42,11 +42,17 @@ function acceptanceSnapshot(Runtime $runtime,string $id):array
                 'quantity'=>'0.5','filled'=>'0','remaining'=>'0.5','parent'=>'main-001']],
         'profit'=>'12','percent'=>10,'sales'=>[['id'=>'sale-12','quantity'=>'1','profit'=>'12','percent'=>10,
             'matches'=>[['lot_id'=>'lot-03','quantity'=>'1','price'=>'120','cost'=>'120','remaining'=>'0','profit'=>'12','percent'=>10]]]]];
+    $second=array_replace($market,['id'=>'00000000-0000-0000-0000-000000000002','symbol'=>'BTC/USD',
+        'orders'=>[],'sales'=>[],'warning'=>null,'intelligence_refresh_available'=>false]);
+    $third=array_replace($second,['id'=>'00000000-0000-0000-0000-000000000003']);
     return ['time'=>$now,'execution'=>['writes_enabled'=>false],'paper'=>'running','warnings'=>[],
         'accounts'=>[
-            ['id'=>'paper-12345678','mode'=>'paper','exchange'=>'bitso','label'=>'simulation','state'=>'running',
-                'at'=>$now,'markets'=>[$market],'wallet'=>[['currency'=>'USD','free'=>'123.000001','used'=>'0','total'=>'123.000001']]],
-            ['id'=>$id,'mode'=>'live','exchange'=>'kraken','label'=>'fixture','state'=>$account['state'],
+            ['id'=>'paper-12345678','simulation'=>'fixture-simulation','mode'=>'paper','exchange'=>'bitso','label'=>'Bitso-m2-test','state'=>'running',
+                'at'=>$now,'markets'=>[$market,$second],'wallet'=>[['currency'=>'USD','free'=>'123.000001','used'=>'0','total'=>'123.000001'],['currency'=>'BTC','free'=>'0','used'=>'0','total'=>'0'],
+                    ['currency'=>'CAD','free'=>'0','used'=>'0','total'=>'0'],['currency'=>'ETH','free'=>'0','used'=>'0','total'=>'0']]],
+            ['id'=>'paper-binance','simulation'=>'binance-simulation','mode'=>'paper','exchange'=>'binance','state'=>'running',
+                'at'=>$now,'markets'=>[$third],'wallet'=>[]],
+            ['id'=>$id,'mode'=>'live','exchange'=>'kraken','label'=>'Kraken-m2-test','state'=>$account['state'],
                 'at'=>$now,'reviews'=>$count,'movement_reviews'=>$count,'discrepancies'=>0,'markets'=>[],'wallet'=>[]]]];
 }
 
@@ -97,6 +103,8 @@ try {
             if($args!==['market'=>'00000000-0000-0000-0000-000000000001']) { throw new RuntimeException('Unexpected intelligence scope'); }
             $intelligenceCalls[]=$args;return ['requested'=>true,'coalesced'=>false];
         })(),
+        'wallets.activity'=>['mode'=>$args['mode'],'account'=>$args['account'],'simulation'=>$args['simulation']??null,
+            'checked_at_ms'=>(int)(microtime(true)*1000),'complete'=>true,'currencies'=>['CAD']],
         'orders.scopes'=>['runs'=>[]],
         'orders.history'=>['orders'=>[],'more'=>false],
         'operations.snapshot'=>acceptanceSnapshot($runtime,$id),

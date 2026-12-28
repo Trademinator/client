@@ -101,7 +101,7 @@ window.PerformanceView=(()=>{
             values.forEach((value,index)=>{
                 const td=row.insertCell();
                 td.dataset.label=labels[index];
-                td.textContent=value??'—';
+                if(value instanceof Node)td.append(value);else td.textContent=value??'—';
             });
         }
         box.append(el);
@@ -167,7 +167,7 @@ window.PerformanceView=(()=>{
         }
         if(cards.childElementCount) body.append(cards);
         const rows=(title,kind,list)=>body.append(table(title,[kind,'SELL fills','Cost','Profit','Weighted return'],
-            list.map(v=>[v.key,v.sales,fmt(v.cost),fmt(v.profit),+v.cost>0?percent(100*v.profit/v.cost):'—'])));
+            list.map(v=>[kind==='Exchange'?ClientView.account({exchange:v.key}):v.key,v.sales,fmt(v.cost),fmt(v.profit),+v.cost>0?percent(100*v.profit/v.cost):'—'])));
         if(tab==='Overview'||tab==='Profit'){
             chart(view,'Cumulative realized profit · '+currency,p.series,'cumulative');
             chart(view,'Realized profit by period',p.series,'profit','bar');
@@ -189,14 +189,14 @@ window.PerformanceView=(()=>{
         }
         if(tab==='Portfolio'){
             body.append(table('Wallet composition',['Exchange','Asset','Quantity','Exchange rate','Value','Weight'],
-                p.assets.map(a=>[a.venue,a.asset,fmt(a.units),fmt(a.rate),fmt(a.value),
+                p.assets.map(a=>[ClientView.account({exchange:a.venue}),a.asset,fmt(a.units),fmt(a.rate),fmt(a.value),
                     +p.summary.balance>0&&a.value!=null?percent(100*a.value/p.summary.balance):'—'])));
             body.append(table('End-of-period values',['Period','Open','High','Low','Close'],
                 p.portfolio.slice().reverse().map(x=>[x.date,fmt(x.open),fmt(x.high),fmt(x.low),fmt(x.close)])));
         }
         if(tab==='Portfolio'||tab==='Markets'){
             body.append(table('Current inventory · original quote currency',['Venue','Market','Units','Oldest lot','Cost','Market value','Unrealized','Net liquidation','Net unrealized','Break-even'],
-                p.inventory.map(i=>[i.venue,i.symbol,fmt(i.quantity),i.oldest?new Date(i.oldest).toLocaleDateString(undefined,{timeZone:report.timezone}):'—',
+                p.inventory.map(i=>[ClientView.account({exchange:i.venue}),i.symbol,fmt(i.quantity),i.oldest?new Date(i.oldest).toLocaleDateString(undefined,{timeZone:report.timezone}):'—',
                     ...['cost','mark','marketGain','liquidation','netGain','breakEven'].map(k=>fmt(i[k]))])));
             body.append(node('small','Current inventory is available for periods including today. Net liquidation requires fresh depth and fees. Live estimates use the higher applicable trading fee.','subtle'));
         }
@@ -209,7 +209,7 @@ window.PerformanceView=(()=>{
         if(tab==='Exchanges') rows('Realized profit by exchange','Exchange',p.exchanges);
         if(tab==='Transactions'){
             body.append(table('Wallet movements',['Date','Venue','Type','Direction','Units','Asset',currency],
-                p.transactions.map(t=>[new Date(t.at).toLocaleString(undefined,{timeZone:report.timezone}),t.venue,t.kind,t.direction,fmt(t.amount),t.asset,fmt(t.converted)])));
+                p.transactions.map(t=>[new Date(t.at).toLocaleString(undefined,{timeZone:report.timezone}),ClientView.account({exchange:t.venue}),t.kind,t.direction,fmt(t.amount),t.asset,fmt(t.converted)])));
             body.append(node('small','Internal transfers are excluded from consolidated external contributions. Fees are recorded separately.','subtle'));
         }
         if(tab==='Statistics') body.append(node('small','Order outcomes apply to orders placed during this period. Profit metrics use confirmed sale fills executed in the selected period.','subtle'));
@@ -236,7 +236,7 @@ window.PerformanceView=(()=>{
         const tabs=node('div','','pf-tabs'),status=node('div','','subtle'),body=node('div','','pf-body');
         status.setAttribute('role','status');
         form.append(fields,extra);
-        panel.append(form,status,tabs,body);
+        panel.append(form,node('p',ClientView.tr('performance_help','Realized profit covers verified matched sales. Portfolio returns also reflect wallet value and external contributions. Missing prices or costs are excluded and reported below.'),'subtle'),status,tabs,body);
         container.append(panel);
         const view={panel,tabs,body,key,tab:'Overview',charts:[],run:0};
         if(market) detail=view;else main=view;
@@ -251,7 +251,7 @@ window.PerformanceView=(()=>{
             el.name=k;inputs[k]=el;
             return el;
         }
-        const mode=field(fields,'mode','Mode',[['paper','Paper'],['live','Live']],accounts.some(a=>a.mode==='paper')?'paper':'live');
+        const mode=field(fields,'mode','Mode',[['paper','Paper'],['live','Exchange']],accounts.some(a=>a.mode==='paper')?'paper':'live');
         const account=field(fields,'account','Account',[]);
         const periodPicker=field(fields,'period','Reporting period',ranges,'prevmonth');
         const currency=field(fields,'currency','Report currency','text','USD');
@@ -270,7 +270,7 @@ window.PerformanceView=(()=>{
         };
         updateDates();periodPicker.onchange=compare.onchange=updateDates;
         const filtersFor=(list,field)=>[['','All'],...unique(list.map(field)).map(s=>[s,s])];
-        const exchange=field(filters,'exchange','Exchange',filtersFor(accounts,a=>a.exchange));
+        const exchange=field(filters,'exchange','Exchange',filtersFor(accounts,a=>a.exchange).map(([id,title])=>[id,id?ClientView.venue(id):title]));
         const symbol=field(filters,'symbol','Market',filtersFor(accounts.flatMap(a=>a.markets||[]),m=>m.symbol),market?.symbol);
         for(const [k,name] of [['asset','Asset'],['base','Base currency'],['quote','Quote currency']]) field(filters,k,name,'text');
         field(filters,'role','Order role',[['','All'],['main','Main'],['backup','Backup']]);
@@ -279,12 +279,14 @@ window.PerformanceView=(()=>{
         const refreshAccounts=()=>{
             const pool=accounts.filter(a=>a.mode===mode.value&&(!exchange.value || exchange.value===a.exchange));
             options(account,[...(mode.value==='live'&&!market?[['','All accounts']]:[]),...pool.map(a=>[a.id,
-                [a.exchange,a.label||a.id,a.simulation?.slice(-8)].filter(Boolean).join(' · ')])]);
+                ClientView.historyName(a)])]);
             account.disabled=!pool.length;
+            ClientView.accountSelect(account,()=>pool.find(a=>a.id===account.value));
         };
+        ClientView.accountSelect(exchange,()=>({exchange:exchange.value}));
         mode.onchange=exchange.onchange=refreshAccounts;
         refreshAccounts();
-        if(market) for(const n of [mode,exchange,account,symbol]) n.parentNode.hidden=true;
+        if(market) for(const n of [mode,exchange,account,symbol]) n.closest('label').hidden=true;
         const submit=node('button','Update report','btn btn-primary');submit.type='submit';fields.append(submit);
         for(const tab of pages) tabs.append(button(tab,()=>{view.tab=tab;render(view);}));
         async function run(){
@@ -329,7 +331,7 @@ window.PerformanceView=(()=>{
                 if(seq!==view.run||view.closed||!panel.isConnected)return;
                 if(result.pending_read) throw new Error('visual_busy');
                 view.report=result;
-                const title=[a.mode==='paper'?'Paper simulation':'Live accounts',a.from||'Inception','→',a.to,
+                const title=[a.mode==='paper'?'Paper simulation':'Exchange wallets',a.from||'Inception','→',a.to,
                     ...(a.to>=date(localToday(browserZone))?['(in progress)']:[]),a.currency,browserZone];
                 if(a.compareTo) title.push('vs',a.compareFrom,'→',a.compareTo);
                 status.replaceChildren(node('span',title.join(' · ')));

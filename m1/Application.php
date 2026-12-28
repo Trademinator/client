@@ -235,7 +235,7 @@ final class Application
                         if (!$exchange) { throw new RuntimeException('review_unavailable'); }
                         return $exchange->reviews($command,$arguments);
                     }
-                    if (in_array($command,['chart.read','orders.scopes','orders.estimate','orders.history','sales.read','performance.read'],true)) {
+                    if (in_array($command,['chart.read','orders.scopes','orders.estimate','orders.history','sales.read','performance.read','wallets.activity'],true)) {
                         $owner=$commercial?->owner()??false;
                         if ($command==='performance.read') {
                             $arguments['timezone']=$daemon->config()->webUi['reporting_timezone']??date_default_timezone_get();
