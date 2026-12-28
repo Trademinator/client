@@ -35,7 +35,7 @@ final class ExchangeInformation
             && $e['reviewed_at']<=gmdate('Y-m-d',$now);
     }
 
-    public function fees(string $exchange,string $symbol):array
+    public function fees(string $exchange,string $symbol,bool $paper=false):array
     {
         $now=($this->clock)();
         if ($this->entries===null || $now >= $this->until) {
@@ -80,12 +80,14 @@ final class ExchangeInformation
 
         // An independent, exact-symbol convention can fill the denomination gap
         // without manufacturing a maker or taker rate or changing training fees.
-        $convention=$entry['spot_fee_convention']??null;
+        $paperConvention=$paper && isset($entry['paper_spot_fee_convention']);
+        $convention=$paperConvention?$entry['paper_spot_fee_convention']:($entry['spot_fee_convention']??null);
         if ($convention!==null) {
             $symbols=$convention['symbols']??null;
             $side=$convention['fee_side']??null;
             $source=$convention['additional_source']??null;
-            if (!self::reviewed($convention,$now) || ($convention['evidence_status']??null)!=='documented_examples'
+            if (!self::reviewed($convention,$now) || ($convention['evidence_status']??null)!==($paperConvention?'simulation_assumption':'documented_examples')
+                || ($paperConvention && ($convention['usage']??null)!=='paper_only')
                 || !is_array($symbols) || !array_is_list($symbols) || $symbols===[]
                 || array_filter($symbols,static fn($s)=>!is_string($s)||!preg_match('/^[A-Z0-9][A-Z0-9._-]{0,31}\/[A-Z0-9][A-Z0-9._-]{0,31}$/D',$s))!==[]
                 || count(array_unique($symbols))!==count($symbols)
@@ -97,7 +99,7 @@ final class ExchangeInformation
                 if (isset($out['feeSide']) && $out['feeSide']!==$side) { throw new RuntimeException('Conflicting Server fee denominations.'); }
                 $out['percentage']=true;
                 $out['feeSide']=$side;
-                $out['fee_side_evidence']='documented_examples';
+                $out['fee_side_evidence']=$paperConvention?'simulation_assumption':'documented_examples';
             }
         }
         if ($out===[]) { throw new RuntimeException('No applicable reviewed Server spot fee evidence.'); }

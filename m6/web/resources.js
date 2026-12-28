@@ -14,6 +14,7 @@ window.ResourceView = (() => {
     }
     function freshness(m,now=Date.now()) {
         if (m.disconnected || m.connected===false || ['offline','disconnected'].includes(m.state)) return 'Disconnected';
+        if (['stopped','stopping'].includes(String(m.state).toLowerCase())) return '';
         const at = Number(m.observed_at_ms ?? m.at);
         if (!Number.isFinite(at) || at<=0 || at>now+30000 || m.current===null) return 'Unavailable';
         const due = Number(m.observation_due), sampled = Number(m.sampled_at_ms);
@@ -38,6 +39,9 @@ window.ResourceView = (() => {
     }
     function marketState(m,now=Date.now()) {
         if (m.disconnected || m.connected===false || ['offline','disconnected'].includes(m.state)) return 'Disconnected';
+        const state=String(m.state).toLowerCase();
+        if (state==='stopped') return translated('stopped','Stopped');
+        if (state==='stopping') return translated('stopping','Stopping');
         const reason=failure(m);
         if (m.state==='paused') return translated('paused','Market paused')+(reason ? ' · '+reason : '');
         return reason || m.warning || freshness(m,now) || m.state;

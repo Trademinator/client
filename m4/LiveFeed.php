@@ -21,13 +21,15 @@ final class LiveFeed
     private string $lastTransport='unknown';
     private int $rulesLoadedAt=0;
     private ?string $lastBookWebsocketFailureClass=null;
-    public function __construct(string $exchange)
+    private ?\Trademinator\Client\M5\ExchangeInformation $information=null;
+    public function __construct(string $exchange,?\Trademinator\Client\M5\ExchangeInformation $information=null)
     {
         if(!preg_match('/^[a-z][a-z0-9]{1,40}$/D',$exchange)) { throw new RuntimeException('Invalid exchange.'); }
         $class='\\ccxt\\'.$exchange;if(!class_exists($class)) { throw new RuntimeException('Exchange unavailable in installed CCXT.'); }
         if($exchange==='ndax') { $class=NdaxRest::class; }
         if($exchange==='poloniex') { $class=PoloniexSpot::class; }
         if($exchange==='coinbase') { $class=CoinbaseSpot::class; }
+        $this->information=$information;
         $this->rest=new $class(['enableRateLimit'=>true,'timeout'=>10000,'number'=>'strval']);
         SpotMarketCatalog::configure($this->rest);
         SpotMarketCatalog::load($this->rest);$this->rulesLoadedAt=(int)floor(microtime(true)*1000);
@@ -73,7 +75,7 @@ final class LiveFeed
         }
         $market=$this->market($symbol);
         $book=(($market['active']??null)!==true || $this->rest->id==='cryptocom')?$this->book($symbol,30000):null;
-        return MarketRules::from($market,$this->rest->precisionMode,$this->rest->fees['trading']??[],$this->rest->id,$book);
+        return MarketRules::from($market,$this->rest->precisionMode,$this->rest->fees['trading']??[],$this->rest->id,$book,$this->information);
     }
     public function assertPaperRules(string $symbol,array $recorded):void
     {

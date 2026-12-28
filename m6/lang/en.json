@@ -262,6 +262,8 @@
     "ops.omitted": "Match details exceed the snapshot limit",
     "ops.stale_book": "Stale price",
     "ops.paused": "Market paused",
+    "ops.stopped": "Stopped",
+    "ops.stopping": "Stopping",
     "ops.intelligence_unavailable": "Intelligence unavailable",
     "ops.stale_model": "Intelligence model expired",
     "ops.model_unavailable": "Intelligence model unavailable",

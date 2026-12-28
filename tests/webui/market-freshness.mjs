@@ -26,3 +26,13 @@ assert.equal(view.failure({...market,inference_error:null}),'');
 assert.equal(view.freshness({state:'running',period:'1h',at:now-60001,current:'1'},now),'Delayed');
 assert.equal(view.freshness({state:'running',period:'1h',at:now-150001,current:'1'},now),'Stale');
 console.log('PASS 17 scheduled freshness, overdue, paused, disconnected and inference diagnostics checks');
+
+for (const state of ['STOPPED','stopped','STOPPING','stopping']) {
+    const stopped={state,current:null,period:null,at:null};
+    assert.equal(view.marketState(stopped,now),state.toLowerCase()==='stopped'?'Stopped':'Stopping');
+    assert.equal(view.freshness(stopped,now),'');
+    assert.equal(view.marketState({...stopped,current:'1',at:now,warning:'old_warning'},now),state.toLowerCase()==='stopped'?'Stopped':'Stopping');
+}
+assert.equal(view.marketState({state:'ACTIVE',current:null,period:null,at:null},now),'Unavailable');
+assert.equal(view.marketState({state:'STOPPED',disconnected:true},now),'Disconnected');
+console.log('PASS stopped and stopping states remain visible without price or intelligence; active and disconnected diagnostics remain intact');

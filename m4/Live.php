@@ -24,7 +24,8 @@ final class Live
             $symbol=$gap['symbol']??null;$at=$gap['to_ms']??null;
             if(is_string($symbol) && ($gapped[$symbol]??false) && is_int($at)) { $gapSince[$symbol]=$at; }
         }
-        $feedFactory??=static fn(string $exchange):object=>new LiveFeed($exchange);
+        $information=\Trademinator\Client\M5\ExchangeInformation::fromServer($server);
+        $feedFactory??=static fn(string $exchange):object=>new LiveFeed($exchange, $information);
         $emit=static function(string $level,string $name,array $data)use($console,$run):void {
             $record=EventRecord::create($level,$name,$data,$run);
             if($console instanceof ConsoleEvents) { $console->write($record); } else { $console($record); }

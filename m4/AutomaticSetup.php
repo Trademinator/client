@@ -14,7 +14,8 @@ final class AutomaticSetup
     {
         $catalog = ServerApi::validateMarkets($server->request('', 'markets'));
         $groups = []; $warnings = []; $plans = []; $feeds = []; $risk = null; $created = [];
-        $feedFactory ??= static fn(string $exchange): object => new LiveFeed($exchange);
+        $information=\Trademinator\Client\M5\ExchangeInformation::fromServer($server);
+        $feedFactory ??= static fn(string $exchange): object => new LiveFeed($exchange, $information);
         foreach ($catalog as $row) {
             if (!$row['is_active']) { continue; }
             if ($commercial !== null && !\Trademinator\Client\M2\CommercialState::permits($commercial, $row['exchange'], $row['symbol'], 'paper_trading')) { continue; }
