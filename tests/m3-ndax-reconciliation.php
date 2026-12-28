@@ -71,7 +71,7 @@ final class NdaxHistoryFixture
     public function close():void {}
 }
 
-foreach (['async','unavailable','clean','foreign','during_scan','late','persistent','local','late_local','revision','membership','fee','open','wallet'] as $mode) {
+foreach (['published','superseded','async','unavailable','clean','foreign','during_scan','late','persistent','local','late_local','revision','membership','fee','open','wallet'] as $mode) {
     $db=new Database(':memory:');
     $ledger=new Ledger($db);
     $id=$ledger->createAccount('ndax','Target');
@@ -79,7 +79,14 @@ foreach (['async','unavailable','clean','foreign','during_scan','late','persiste
     $b=$ledger->createAccount('fixture','Another');
     $settings=Settings::validate(['accounts'=>[['account_id'=>$id,'valuation_quote'=>'CAD','history_since_ms'=>0,
         'api_key_env'=>'UNUSED_NDAX_KEY','secret_env'=>'UNUSED_NDAX_SECRET']]]);
-    $reader=new NdaxHistoryFixture($mode,static function(string $reason) use ($id,$db,$ledger,$a,$b) {
+    $reader=new NdaxHistoryFixture($mode,static function(string $reason) use ($id,$db,$ledger,$a,$b,&$runtime) {
+        if (in_array($reason,['published','superseded'],true)) {
+            (new Accounting($db))->touch($a);
+            $snapshot=\Trademinator\Client\M3\FinancialGeneration::snapshot($db);
+            (new ReflectionProperty(Runtime::class,'published'))->setValue($runtime,[$a=>$snapshot[$a]]);
+            if ($reason==='superseded') { (new Accounting($db))->touch($a); }
+            return;
+        }
         if ($reason==='membership') { $ledger->createAccount('fixture','New'); return; }
         if ($reason==='revision') { (new Accounting($db))->touch($a); return; }
         $guard=new Reconciler($db);
@@ -99,7 +106,7 @@ foreach (['async','unavailable','clean','foreign','during_scan','late','persiste
         $reader->pending->resolve(null);
     }
     $state=$runtime->status()['accounts'][$id];
-    $ok=in_array($mode,['async','clean','foreign','during_scan','late'],true);
+    $ok=in_array($mode,['published','async','clean','foreign','during_scan','late'],true);
     $ops=(new Accounting($db))->rows('SELECT exchange_operation_id FROM operations');
     if ($state['rest_ok']!==$ok || ($state['state']==='READY')!==$ok || $updates!==(int)$ok
         || $reader->details!==1 || $reader->fills!==1 || $ledger->accountState($id)['reconciled']!==$ok
@@ -108,7 +115,7 @@ foreach (['async','unavailable','clean','foreign','during_scan','late','persiste
         || ($mode==='unavailable' && ($state['last_error']['http_status']??null)!==404)
         || ($mode==='late' && $reader->funding!==2)
         || ($mode==='persistent' && $reader->funding!==3)
-        || (in_array($mode,['persistent','local','late_local','revision','membership'],true)
+        || (in_array($mode,['superseded','persistent','local','late_local','revision','membership'],true)
             && ($state['warning']!=='snapshot_superseded' || $state['failures']!==0))) {
         throw new RuntimeException("FAIL $mode ".json_encode([$state['warning'],$state['last_error']??null,$ops,$updates,$reader]));
     }
@@ -131,3 +138,42 @@ foreach (['async','unavailable','clean','foreign','during_scan','late','persiste
     }
     echo "PASS NDAX reconciliation $mode\n";
 }
+
+// NDAX returns the entire account before CCXT applies a local symbol/limit filter.
+$reader=new class {
+    public array $calls=[],$rows=[],$has=['fetchDeposits'=>true,'fetchWithdrawals'=>true];
+    public function load_markets():object {
+        return resolve(array_fill_keys(['BTC/CAD','ETH/CAD','SOL/CAD'],[]));
+    }
+    public function fetch_balance():object { return resolve(['free'=>['CAD'=>'1'],'used'=>['CAD'=>'0'],'total'=>['CAD'=>'1']]); }
+    public function fetch_ledger():object { return resolve([]); }
+    public function fetch_deposits():object { return resolve([]); }
+    public function fetch_withdrawals():object { return resolve([]); }
+    public function fetch_my_trades($symbol):object { $this->calls[]=$symbol; return resolve([]); }
+    public function fetch_open_orders($symbol,$since,$limit,$params):object {
+        if ([$symbol,$since,$limit,$params]!==[null,null,null,[]]) { throw new RuntimeException('Filtered open orders'); }
+        $this->calls[]='all';
+        return resolve($this->rows);
+    }
+};
+$client=new CcxtAccount('ndax',$settings,$settings['accounts'][0],$reader);
+$symbols=['BTC/CAD','ETH/CAD','SOL/CAD'];
+$scan=fn()=>React\Async\await($client->snapshot(['symbols'=>$symbols,'since_ms'=>0,'known_orders'=>[]]))['orders'];
+for ($i=0;$i<=$settings['history_limit'];++$i) {
+    $reader->rows[]=['id'=>'O'.$i,'symbol'=>$symbols[$i%3],'status'=>'open','side'=>'buy',
+        'filled'=>'0','amount'=>'1','price'=>'10','timestamp'=>1700000000000];
+}
+$orders=$scan();
+if (count($orders)!==count($reader->rows) || $reader->calls!==[...$symbols,'all']) {
+    throw new RuntimeException('Incomplete account-wide list or missing per-symbol trade scan');
+}
+$row=$reader->rows[0];
+$reader->rows=[];
+if ($scan()!==[]) { throw new RuntimeException('Reused stale orders'); }
+foreach ([[$row,$row],[['symbol'=>'UNKNOWN/CAD']+$row],[['status'=>'canceled']+$row]] as $invalid) {
+    $reader->rows=$invalid;
+    try { $scan(); }
+    catch (RuntimeException $e) { if ($e->getMessage()==='Invalid NDAX open-order identity or status.') { continue; } throw $e; }
+    throw new RuntimeException('Invalid NDAX open order accepted');
+}
+echo "PASS Fresh untruncated NDAX open orders once per scan and all symbol trade histories\n";

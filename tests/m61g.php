@@ -100,8 +100,15 @@ try {
         'orders.scopes'=>['runs'=>[]],
         'orders.history'=>['orders'=>[],'more'=>false],
         'operations.snapshot'=>acceptanceSnapshot($runtime,$id),
-        'reviews.account'=>array_replace($runtime->reviews($command,$args),
-            ($firstView['remaining']-- > 0)?['sync'=>['in_progress'=>true,'stage'=>'rest_snapshot']]:[]),
+        'reviews.account'=>(function()use($runtime,$command,$args,$firstView):array {
+            $view=$runtime->reviews($command,$args);
+            if ($firstView['remaining']-- > 0) {
+                $view['sync']=['in_progress'=>true,'stage'=>'rest_snapshot'];
+                $view['items'][]=['type'=>'transfer','kind'=>'deposit','amount'=>'0.06','currency'=>'CAD',
+                    'occurred_at'=>'2022-06-15T23:24:15Z','acknowledge'=>str_repeat('a',64)];
+            }
+            return $view;
+        })(),
         'reviews.action','reviews.preview','reviews.import'=>$runtime->reviews($command,$args),
         'credits'=>['balance'=>321,'choices'=>[],'markets'=>[],'recent_activity'=>[]],
         default=>throw new RuntimeException('Unexpected fixture command')

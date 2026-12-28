@@ -17,6 +17,10 @@ final class ExchangeFixture
  public function resetWebSocket():void{}
  public function close():void{$this->closed=true;}
 }
+$rest=(object)['markets'=>['BTC/USD'=>['spot'=>true,'active'=>true],'ETHW/USD'=>['spot'=>true,'active'=>false]]];
+$scope=new CcxtAccount('kraken',['timeout_ms'=>1000],[],$rest);
+check($scope->watchScope('ticker',['BSV/USD','ETHW/USD','BTC/USD'])===['BTC/USD'],'Absent and delisted tickers remain historical only');
+check($scope->watchScope('orders',['BTC/USD','ETHW/USD'])===[null] && $scope->watchScope('trades',[])===[null],'Private Kraken coverage stays account wide');
 $db=new Database(':memory:');$ledger=new Ledger($db);$id=$ledger->createAccount('fixture','runtime',null,['USD'=>'100']);$m=$ledger->registerMarket($id,'ATOM/USD','ATOM','USD');$db->pdo()->exec("UPDATE markets SET state='ACTIVE'");
 $a=['account_id'=>$id,'api_key_env'=>'M3_TEST_KEY','secret_env'=>'M3_TEST_SECRET','history_since_ms'=>0];$s=Settings::validate(['accounts'=>[$a]]);$f=new ExchangeFixture();
 $now=(int)floor(microtime(true)*1000);$good=['at_ms'=>$now,'since_ms'=>0,'complete'=>true,'orders'=>[],'trades'=>[],'operations'=>[],'prices'=>[],'balances'=>['USD'=>['total'=>'100','free'=>'100','used'=>'0']]];
@@ -32,6 +36,20 @@ $calls=$f->calls;$r->tick($now+400000);check($f->calls===$calls,'AUTH_BLOCKED aw
 check(!str_contains(json_encode([$events,$r->status()]),'SECRET'),'transport error messages cannot expose credentials');
 check($reviews===[['fixture',$id],['fixture',$id]],'Each completed balance review requests a scoped check. Failed reads and private hints do not.');
 $r->close();check($f->closed,'shutdown closes exchange transport');
+// A single failed transport tears down several dependent promises.
+$burst=new class {
+    public array $pending=[];
+    public int $resets=0;
+    public function wsCapabilities():array { return ['balance','ticker']; }
+    public function watch($channel,$symbol):object { return ($this->pending[$channel]=new Deferred())->promise(); }
+    public function resetWebSocket():void { ++$this->resets; $this->pending['ticker']->reject(new RuntimeException('closed')); }
+    public function close():void {}
+};
+$run=new Runtime($db,$s,fn()=>$burst);
+$run->tick($now,true);
+$burst->pending['balance']->reject(new RuntimeException('lost'));
+check($burst->resets===1 && !$run->ready($m)['ready'],'One socket loss causes one reset and revokes readiness');
+$run->close();
 $missing=new Runtime($db,$s,fn($e,$settings,$a)=>throw new ccxt\AuthenticationError('missing-secret'));
 check($missing->status()['accounts'][$id]['state']==='AUTH_BLOCKED','unavailable local credentials block the account without killing the daemon');
 $missing->tick($now);check(!$missing->ready($m)['ready'],'missing credential account cannot become ready');$missing->close();

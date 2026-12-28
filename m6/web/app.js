@@ -1025,7 +1025,7 @@ const operations = (() => {
             if (!item[action]) continue;
             const b=button(label('do_'+action),()=>reviewAction(a,action,item,summary),
                 action==='reject'?'btn btn-outline-secondary':'btn btn-primary');
-            b.disabled=disabled;
+            b.disabled=action==='acknowledge'?selection.disabled:disabled;
             controls.append(b);
         }
         if (controls.childNodes.length) card.append(controls);

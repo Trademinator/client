@@ -80,7 +80,57 @@ $costs=array_column($ledger->marketLots($btc['id']),'cost_amount');
 sort($costs,SORT_STRING);
 dustAssert($costs===['0.0684','0.62322'],'Combined LIFO costs carried into net proceeds');
 dustAssert((new \Trademinator\Client\M3\ReplayScope($db))->markets($id,[$btc['id']])===null,'Dust conversion dependencies require full replay even when only the credited market changes');
-dustAssert($review->acknowledgeNdax($id,$ref)['origin']==='unknown','Acknowledge without inventing origin');
+$batch['movement_scope']=['account'=>$id,'exchange'=>'ndax','since_ms'=>0];
+foreach (['missing','revision','expired'] as $case) {
+    $desk=new Trademinator\Client\M3\ReviewDesk($db);
+    $receiptView=fn()=>$desk->view($id,['state'=>'READY'],0);
+    $ticket=array_column($receiptView()['items'],'acknowledge')[0];
+    $desk->request($id,'acknowledge',$ticket,'',true);
+    $fresh=$batch;
+    if ($case==='missing') { $fresh['transfer_labels']=[]; }
+    if ($case==='expired') {
+        $property=new ReflectionProperty($desk,'receipts');
+        $pendingIntent=$property->getValue($desk);
+        $pendingIntent[$id]['expires']=0;
+        $property->setValue($desk,$pendingIntent);
+    }
+    if ($case==='revision') { $db->pdo()->exec('UPDATE exchange_accounts SET revision=revision+1'); }
+    $desk->finishReceipt($id,$fresh);
+    dustAssert($receiptView()['outcome']==='review_stale' && !$desk->waiting($id)
+        && $review->pending($id)['count']===1,'Stale receipt remains pending: '.$case);
+    if ($case==='revision') { $db->pdo()->exec('UPDATE exchange_accounts SET revision=revision-1'); }
+}
+foreach (['denied','success'] as $case) {
+    $client=new class {
+        public React\Promise\Deferred $pending;
+        public function wsCapabilities():array { return []; }
+        public function snapshot(array $context):object { return ($this->pending=new React\Promise\Deferred())->promise(); }
+        public function resetRest():void {}
+        public function close():void {}
+    };
+    $runtime=new Trademinator\Client\M3\Runtime($db,$settings,fn()=>$client);
+    $runtime->tick();
+    $view=fn()=>$runtime->reviews('reviews.account',['account'=>$id]);
+    $args=['account'=>$id,'action'=>'acknowledge','ticket'=>array_column($view()['items'],'acknowledge')[0],'confirm'=>true];
+    $submit=fn($overrides=[])=>$runtime->reviews('reviews.action',$overrides+$args);
+    dustReject(fn()=>$submit(['confirm'=>false]),'Explicit confirmation remains mandatory');
+    dustReject(fn()=>$submit(['ticket'=>str_repeat('0',64)]),'Invalid receipt ticket refused');
+    dustAssert($submit()['outcome']==='review_queued' && $review->pending($id)['count']===1,'Receipt waits during synchronization');
+    dustReject(fn()=>$submit(),'Duplicate receipt refused');
+    if ($case==='denied') {
+        $client->pending->reject(new ccxt\PermissionDenied('fixture'));
+        dustAssert($view()['state']==='AUTH_BLOCKED' && $view()['outcome']==='review_failed'
+            && $review->pending($id)['count']===1,'Permission failure cancels receipt');
+        dustReject(fn()=>$submit(),'Blocked account cannot resubmit');
+    } else {
+        $client->pending->resolve($batch);
+        dustAssert($view()['outcome']==='review_acknowledged' && $review->pending($id)['count']===0
+            && $db->revision($id)===$rev,'Successful sync acknowledges once without financial changes');
+        dustReject(fn()=>$submit(),'Receipt cannot be replayed');
+    }
+    $runtime->close();
+}
+dustAssert($db->pdo()->query("SELECT reason FROM transfer_labels WHERE status='explained'")->fetchColumn()==='ndax_receipt_origin_unknown','Acknowledge without inventing origin');
 $review->observe($id,$batch);
 dustAssert($review->pending($id)['count']===0 && $db->revision($id)===$rev,'Decision survives observation without financial changes');
 dustReject(fn()=>$review->acknowledgeNdax($id,$ref),'Repeated acknowledgement rejected');

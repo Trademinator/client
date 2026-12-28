@@ -113,6 +113,10 @@ try {
     await check('Warnings explain no model and refresh intelligence without evaluating orders');
     await click('#ops-content button:has-text("kraken")');
     await contains('#review-body','ETHW');
+    const receipt=find('#review-body').getByRole('button',{name:'Acknowledge receipt'});
+    assert.equal(await receipt.isEnabled(),true);
+    assert.equal(await find('#review-body .op-top button').first().isDisabled(),true);
+    await check('Only deferrable review controls remain available during sync');
     const submit=find('.review-selection button');
     const checks=find('.classification-check');
     assert.equal(await submit.isDisabled(),true);

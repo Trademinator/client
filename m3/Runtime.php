@@ -61,6 +61,7 @@ final class Runtime
     private ?string $lastFinancialAccount = null;
     private const PROGRESS_INTERVAL_MS = 30000;
     private array $watchers = [];
+    private array $wsGeneration = [], $wsRetryAt = [];
     private array $balanceBaseline = [], $polls=[], $nextPoll=[];
     private BalanceMonitor $monitor;
     private array $generation = [];
@@ -147,6 +148,9 @@ final class Runtime
             }
             foreach ($this->clients[$id]->wsCapabilities() as $channel) {
                 $symbols = in_array($channel, ['orders','trades','ticker'], true) ? $this->reconciler->context($id, $account)['symbols'] : [null];
+                if ($this->clients[$id] instanceof CcxtAccount) {
+                    $symbols=$this->clients[$id]->watchScope($channel,$symbols);
+                }
                 foreach ($symbols as $symbol) {
                     $this->watch($id, $channel, $symbol, $now);
                 }
@@ -251,16 +255,19 @@ final class Runtime
     {
         $key = $channel.':'.($symbol ?? 'account');
         $state = $this->states[$id]['ws'][$key] ?? ['state' => 'pending','due' => 0];
-        if (isset($this->watchers[$id][$key]) || $now < $state['due']) {
+        if ($this->states[$id]['state']==='AUTH_BLOCKED' || isset($this->watchers[$id][$key])
+            || $now < max($state['due'],$this->wsRetryAt[$id]??0)) {
             return;
         }
         $generation = $this->generation[$id];
+        $wsGeneration = $this->wsGeneration[$id]??0;
         $this->watchers[$id][$key] = true;
         try {
             $promise = $this->clients[$id]->watch($channel, $symbol);
             $this->watchers[$id][$key] = $promise;
-            $promise->then(function ($payload) use ($id, $key, $channel, $generation, $symbol): void {
-                if ($this->closed || $generation !== $this->generation[$id]) {
+            $promise->then(function ($payload) use ($id, $key, $channel, $generation, $wsGeneration, $symbol): void {
+                if ($this->closed || $generation !== $this->generation[$id]
+                    || $wsGeneration !== ($this->wsGeneration[$id]??0) || $this->states[$id]['state']==='AUTH_BLOCKED') {
                     return;
                 }unset($this->watchers[$id][$key]);
                 $now = (int)floor(microtime(true) * 1000);
@@ -295,33 +302,47 @@ final class Runtime
                     $this->states[$id]['state'] = 'RECONCILING';
                     $this->invalidateLocal($id);
                 }
-            }, function (Throwable $error) use ($id, $key, $generation): void {
-                if ($this->closed || $generation !== $this->generation[$id]) {
+            }, function (Throwable $error) use ($id, $key, $generation, $wsGeneration): void {
+                if ($this->closed || $generation !== $this->generation[$id]) { return; }
+                if ($wsGeneration !== ($this->wsGeneration[$id]??0)) {
+                    // Permission failures remain authoritative even when a sibling
+                    // transport failure has already retired this connection.
+                    if (self::auth($error)) { $this->blockAuth($id,$error,'websocket:'.$key); }
                     return;
-                }unset($this->watchers[$id][$key]);
-                $now = (int)floor(microtime(true) * 1000);
-                unset($this->balanceBaseline[$id]);
-                $this->states[$id]['ws'][$key] = ['state' => 'unavailable','due' => $now + $this->settings['ws_retry_ms']];
-                if (self::auth($error)) {
-                    $this->blockAuth($id, $error, 'websocket:'.$key);
-                } else {
-                    $this->states[$id]['due'] = $now;
-                    $this->states[$id]['rest_ok'] = false;
-                    $this->invalidateLocal($id);
-                    try {
-                        $this->clients[$id]->resetWebSocket();
-                    } catch (Throwable) { /* Retry continues; readiness is already invalidated. */
-                    }
-                    $this->emit('warning', 'exchange_websocket_unavailable', ['account_id' => $id,'channel' => $key], 'WebSocket unavailable; REST reconciliation requested.');
                 }
+                if ($this->states[$id]['state']==='AUTH_BLOCKED') { return; }
+                $this->webSocketFailed($id,$key,$error,(int)floor(microtime(true)*1000));
             });
         } catch (Throwable $error) {
-            unset($this->watchers[$id][$key], $this->balanceBaseline[$id]);
-            $this->states[$id]['ws'][$key] = ['state' => 'unavailable','due' => $now + $this->settings['ws_retry_ms']];
-            if (self::auth($error)) {
-                $this->blockAuth($id, $error, 'websocket:'.$key);
+            if($wsGeneration===($this->wsGeneration[$id]??0)) {
+                $this->webSocketFailed($id,$key,$error,$now);
             }
         }
+    }
+
+    private function webSocketFailed(string $id,string $key,Throwable $error,int $now):void
+    {
+        // A connection serves every channel. Retire its callbacks BEFORE close()
+        // rejects siblings, so they cannot reset a replacement or erase its watchers.
+        $this->wsGeneration[$id]=($this->wsGeneration[$id]??0)+1;
+        $due=$now+$this->settings['ws_retry_ms'];$this->wsRetryAt[$id]=$due;
+        $keys=array_unique([...array_keys($this->states[$id]['ws']),...array_keys($this->watchers[$id]??[]),$key]);
+        unset($this->watchers[$id],$this->balanceBaseline[$id]);
+        foreach($keys as $channel){$this->states[$id]['ws'][$channel]=['state'=>'unavailable','due'=>$due];}
+        if(self::auth($error)) {
+            $this->blockAuth($id,$error,'websocket:'.$key);
+            return;
+        }
+        $this->states[$id]['due']=$now;
+        $this->states[$id]['rest_ok']=false;
+        $this->invalidateLocal($id);
+        try{$this->clients[$id]->resetWebSocket();}
+        catch(Throwable $resetError) {
+            if(self::auth($resetError)){$this->blockAuth($id,$resetError,'websocket:'.$key);return;}
+            // The existing backoff applies even if transport recreation fails.
+        }
+        $this->emit('warning','exchange_websocket_unavailable',['account_id'=>$id,'channel'=>$key],
+            'WebSocket unavailable; REST reconciliation requested.');
     }
     /** Freeze under the existing M3 lease. Network I/O and reconstruction begin on a later turn. */
     private function queueAudit(string $id,array $account,int $cutoff,array $balances):void
@@ -475,7 +496,7 @@ final class Runtime
                 }
                 $this->syncs[$id]['stage'] = 'rest_snapshot';
                 if ($this->accountExchanges[$id] === 'ndax' && $this->clients[$id] instanceof CcxtAccount) {
-                    // Only the account-local order scan may span other wallets' invalidations.
+                    // Recheck NDAX lists after a peer invalidation or known publication.
                     // No transfer evidence, pricing or ledger writes cross this boundary.
                     $checkpoint = function () use ($id, &$captureState): bool {
                         if ($this->closed) { throw new RuntimeException('NDAX capture stopped.'); }
@@ -485,8 +506,10 @@ final class Runtime
                         $conflict = new SnapshotSuperseded($captureState, $current);
                         if (!$conflict->changes) { throw $conflict; }
                         foreach ($conflict->changes as $peer=>$kind) {
-                            if ($peer===$id || ($kind!=='invalidation' && ($kind!=='revision'
-                                || !$this->annotationOnly($peer,$captureState[$peer],$current[$peer])))) {
+                            if ($peer===$id || $kind==='account_set') { throw $conflict; }
+                            if ($kind==='invalidation') { continue; }
+                            if ($kind!=='revision' || !$this->compatible($id,
+                                [$peer=>$captureState[$peer]],[$peer=>$current[$peer]])) {
                                 throw $conflict;
                             }
                         }
@@ -650,10 +673,14 @@ final class Runtime
                             'Verified historical executions retained. Original order details and final status are unavailable.');
                     }
                     unset($this->states[$id]['last_error'], $this->states[$id]['last_review']);
+                    if ($result['reconciled'] && $this->states[$id]['state']==='READY') {
+                        $this->reviews->finishReceipt($id,$batch);
+                    }
                     $this->emit($result['reconciled'] ? 'info' : 'warning', 'exchange_sync_completed', ['account_id' => $id,'reconciled' => $result['reconciled'],'discrepancies' => $result['discrepancies']], 'Exchange account synchronization completed.');
                 } catch (Throwable $error) {
                     $this->failed($id, $error);
                 } finally {
+                    $this->reviews->finishReceipt($id);
                     $lease->close();
                     unset($this->financialLeases[$id]);
                     unset($this->tasks[$id], $this->syncs[$id]);
@@ -947,6 +974,12 @@ final class Runtime
                 $args['reason']??'',isset($this->tasks[$id]));
             $this->states[$id]['due']=0;
             return $result;
+        }
+        if (($args['action']??null)==='acknowledge') {
+            if (isset($args['tickets']) || !is_string($args['ticket']??null)) { throw new RuntimeException('invalid_arguments'); }
+            if (isset($this->tasks[$id])) {
+                return $this->reviews->request($id,'acknowledge',$args['ticket'],'',true);
+            }
         }
         if (isset($this->tasks[$id])) { throw new RuntimeException('review_busy'); }
         try { $lease=FinancialLease::acquire($this->db,[$id]); }

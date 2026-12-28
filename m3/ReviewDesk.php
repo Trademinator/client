@@ -11,6 +11,8 @@ final class ReviewDesk
 {
     private array $proposals=[],$queued=[],$deferred=[],$outcome=[];
     private readonly string $secret;
+    private array $receipts=[];
+    private const RECEIPT_TTL_NS=3600_000_000_000;
     public function __construct(private readonly Database $db)
     {
         $this->secret=random_bytes(32);
@@ -91,12 +93,41 @@ final class ReviewDesk
 
     public function waiting(string $id):bool
     {
-        return isset($this->queued[$id]) || isset($this->deferred[$id]);
+        return isset($this->receipts[$id]) || isset($this->queued[$id]) || isset($this->deferred[$id]);
+    }
+
+    /** A receipt belongs only to the sync during which it was submitted. */
+    public function finishReceipt(string $id,?array $batch=null):void
+    {
+        $intent=$this->receipts[$id]??null;
+        if (!$intent) { return; }
+        unset($this->receipts[$id]);
+        $this->outcome[$id]='review_failed';
+        if (($batch['complete']??false)!==true || ($batch['movement_scope']['account']??null)!==$id
+            || ($batch['movement_scope']['exchange']??null)!=='ndax') { return; }
+        try {
+            $this->db->transaction(function()use($id,$intent,$batch):void {
+                $this->outcome[$id]='review_stale';
+                if (hrtime(true)>=$intent['expires']) { return; }
+                foreach ($batch['transfer_labels']??[] as $key=>$label) {
+                    if (($label['reason']??null)!=='ndax_transfer_reference'
+                        || ($label['status']??null)!=='pending_confirmation'
+                        || hash('sha256',Numbers::json([$id,$key]))!==$intent['ref']) { continue; }
+                    // Recompute the account/revision ticket and repeat all pending-row checks.
+                    $this->request($id,'acknowledge',$intent['ticket'],'');
+                    return;
+                }
+            });
+        } catch (Throwable $error) {
+            $this->outcome[$id]=$error->getMessage()==='review_stale'?'review_stale':'review_failed';
+        }
     }
 
     /** Never consume a new confirmation in a capture already in flight. */
     public function resume(string $id,bool $blocked):bool
     {
+        // An abandoned capture must never carry a receipt into another sync.
+        $this->finishReceipt($id);
         if (!$this->waiting($id)) { return false; }
         $deferred=isset($this->deferred[$id]);
         $intent=$this->deferred[$id]??$this->queued[$id];
@@ -112,6 +143,7 @@ final class ReviewDesk
 
     public function failed(string $id):void
     {
+        $this->finishReceipt($id);
         if (!isset($this->queued[$id])) { return; }
         unset($this->queued[$id]);
         $this->outcome[$id]='review_failed';
@@ -143,6 +175,11 @@ final class ReviewDesk
         if ($action==='acknowledge') {
             foreach ($this->transfers($id)['items'] as $item) {
                 if (isset($item['acknowledge']) && hash_equals($item['acknowledge'],$ticket)) {
+                    if ($defer) {
+                        $this->receipts[$id]=['ticket'=>$ticket,'ref'=>$item['ref'],
+                            'expires'=>hrtime(true)+self::RECEIPT_TTL_NS];
+                        return ['outcome'=>$this->outcome[$id]='review_queued'];
+                    }
                     (new TransferReviews($this->db))->acknowledgeNdax($id,$item['ref']);
                     return ['outcome'=>$this->outcome[$id]='review_acknowledged'];
                 }

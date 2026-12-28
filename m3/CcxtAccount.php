@@ -16,6 +16,9 @@ final class CcxtAccount
     private const MAX_NDAX_FUNDING_RETRIES = 2;
     private object $rest;
     private ?object $pro = null;
+    private bool $proMarketsShared = false;
+    private array $proWatches = [];
+    private int $proWatchSequence = 0;
     private array $options;
     private ?HistorySpool $historySpool=null;
     private bool $closing=false;
@@ -76,12 +79,47 @@ final class CcxtAccount
             }
         }return $out;
     }
+    /** Historical inventory markets can be delisted. Kraken's executions
+     * stream covers the entire wallet without a per-symbol filter. */
+    public function watchScope(string $channel,array $symbols):array
+    {
+        if ($this->exchange!=='kraken') { return $symbols; }
+        if (in_array($channel,['orders','trades'],true)) { return [null]; }
+        if ($channel!=='ticker') { return $symbols; }
+        $markets=$this->rest->markets??[];
+        return array_values(array_filter($symbols,static fn($s)=>isset($markets[$s])
+            && ($markets[$s]['spot']??false) && ($markets[$s]['active']??true)));
+    }
+
     public function watch(string $channel, ?string $symbol = null): PromiseInterface
     {
-        return match($channel) {
-            'balance' => $this->pro->watch_balance(),'orders' => $this->pro->watch_orders($symbol),
-            'trades' => $this->pro->watch_my_trades($symbol),'ticker' => $this->pro->watch_ticker($symbol),default => throw new RuntimeException('Unsupported watch channel.')
-        };
+        $pro=$this->pro;
+        return async(function()use($channel,$symbol,$pro) {
+            if($pro===null || $this->closing){throw new RuntimeException('Account WebSocket is closed.');}
+            if(!$this->proMarketsShared && method_exists($pro,'set_markets_from_exchange')) {
+                // CCXT coalesces concurrent REST loads. Share its complete catalogue,
+                // including non-spot history and exchange helper maps; never filter it.
+                await($this->rest->load_markets());
+                if($this->closing || $pro!==$this->pro){throw new RuntimeException('Account WebSocket was replaced.');}
+                if(!$this->proMarketsShared){$this->shareProMarkets();}
+                if(!$this->proMarketsShared){throw new RuntimeException('Account market catalogue is unavailable.');}
+            }
+            $pending=match($channel) {
+                'balance' => $pro->watch_balance(),'orders' => $pro->watch_orders($symbol),
+                'trades' => $pro->watch_my_trades($symbol),'ticker' => $pro->watch_ticker($symbol),default => throw new RuntimeException('Unsupported watch channel.')
+            };
+            $id=++$this->proWatchSequence;$this->proWatches[$id]=$pending;
+            try{return await($pending);}
+            finally{unset($this->proWatches[$id]);}
+        })();
+    }
+
+    private function shareProMarkets():void
+    {
+        if($this->pro!==null && method_exists($this->pro,'set_markets_from_exchange') && !empty($this->rest->markets)) {
+            $this->pro->set_markets_from_exchange($this->rest);
+            $this->proMarketsShared=true;
+        }
     }
     public function publicClient(): object
     {
@@ -542,6 +580,9 @@ final class CcxtAccount
     private function scanTradesAndOpenOrders(array $symbols, int $since): array
     {
         $trades = $orders = [];
+        // NDAX GetOpenOrders is account-wide. CCXT applies symbol and limit locally.
+        // Always read a fresh, untruncated list, including on checkpoint retries.
+        $wide=$this->exchange==='ndax' && ($this->account['history_params']['fetch_open_orders']??[])===[];
         foreach ($symbols as $symbol) {
             foreach ($this->history('fetch_my_trades', $symbol, $since) as $row) {
                 $trade = Normalize::trade($row);
@@ -551,9 +592,22 @@ final class CcxtAccount
                 }
                 $trades[$key] = $trade;
             }
+            if ($wide) { continue; }
             foreach ($this->history('fetch_open_orders', $symbol, null) as $row) {
                 $order = Normalize::order($row);
                 $orders[$order['id']] = $order;
+            }
+        }
+        if ($wide) {
+            $rows=$this->read('fetch_open_orders',[null,null,null,[]],['phase'=>'ndax_account_open_orders']);
+            if (!is_array($rows) || !array_is_list($rows)) { throw new RuntimeException('Invalid NDAX open-order list.'); }
+            foreach ($rows as $row) {
+                $order=Normalize::order($row);
+                if (!in_array($order['symbol'],$symbols,true) || isset($orders[$order['id']])
+                    || !in_array($order['status'],['open','partially_filled'],true)) {
+                    throw new RuntimeException('Invalid NDAX open-order identity or status.');
+                }
+                $orders[$order['id']]=$order;
             }
         }
         return [$trades, $orders];
@@ -915,11 +969,30 @@ final class CcxtAccount
     }
     public function resetWebSocket(): void
     {
-        $this->pro?->close();
+        $retired=$this->pro;
         $this->pro = null;
+        $this->proMarketsShared=false;
+        // Authentication can still be awaiting REST before a socket exists.
+        // Cancel those Pro subscriptions as well as closing existing sockets.
+        // The shared REST catalogue load is deliberately not in this list.
+        $pending=$this->proWatches;$this->proWatches=[];
+        foreach($pending as $watch){try{$watch->cancel();}catch(\Throwable){}}
+        unset($pending,$watch);
+        if($retired instanceof \ccxt\async\Exchange) {
+            // close() alone retains catalogues and the fulfilled market-load promise.
+            // This instance will never be reused; release both after closing sockets.
+            try{$retired->close(true);}
+            finally{$retired->marketsLoading=null;}
+        } else {$retired?->close();}
+        // CCXT callbacks (for example streaming.ping) can reference their owner.
+        // Collect retired cycles at this infrequent boundary before allocating again.
+        unset($retired);
+        gc_collect_cycles();
+        if($this->closing){return;}
         $class = '\\ccxt\\pro\\'.$this->exchange;
         if (class_exists($class)) {
             $this->pro = new $class($this->options);
+            $this->shareProMarkets();
         }
     }
     public function resetRest(): void
@@ -930,7 +1003,7 @@ final class CcxtAccount
     public function close(): void
     {
         $this->closing=true;
-        $this->pro?->close();
+        $this->resetWebSocket();
         $this->rest->close();
     }
 }
