@@ -33,6 +33,8 @@ final class TransferBrowser
     public array $fundings = [];
     public array $withdrawals = [];
     public array $calls = [];
+    public ?array $batchRows=null;
+    public int $batchStatus=200;
     public bool $repeat = false;
     public bool $overlap = false;
     public bool $conflict = false;
@@ -50,6 +52,11 @@ final class TransferBrowser
             throw new RuntimeException('Unexpected endpoint');
         }
         $this->calls[] = ['method' => $method, 'path' => $path, 'params' => $query];
+        if (isset($query['wids'])) {
+            if ($this->batchStatus!==200) { return resolve(new Response($this->batchStatus, [], '')); }
+            $selected=array_filter($this->withdrawals,fn($r)=>in_array($r['wid'],explode(',',$query['wids']),true));
+            return resolve(new Response(200,[],json_encode(['success'=>true,'payload'=>$this->batchRows??array_reverse(array_values($selected))])));
+        }
         if ($detail) {
             if ($this->detailHttpStatus !== 200) { return resolve(new Response($this->detailHttpStatus, [], '')); }
             $rows = array_values(array_filter($this->withdrawals, fn($r) => $r['wid'] === rawurldecode($match[1])));
@@ -406,6 +413,33 @@ $btRaw = ['wid' => 'synthetic-bitso-transfer', 'status' => 'complete', 'created_
     'method_name' => 'Bitso Transfer',
     'details' => ['beneficiary_name' => 'PRIVATE_PERSON', 'email' => 'PRIVATE_EMAIL', 'notes' => 'PRIVATE_MESSAGE',
         'origin_id' => 'PRIVATE_ORIGIN', 'phone' => null, 'refcode' => 'PRIVATE_REF', 'recipient_ref' => 'PRIVATE_RECIPIENT', 'emoji' => '']];
+$group=new TransferClient();
+$many=[];
+for ($i=0;$i<27;++$i) { $many[]=['wid'=>'bt-'.$i]+$btRaw; }
+$group->transport->withdrawals=$many;
+$start=$group->httpCounters();
+$grouped=await($group->fetch_withdrawals());
+$counts=$group->sinceCounters($start);
+check(count($grouped)===27 && $counts['http']===3 && $counts['lists']===1 && $counts['batches']===2
+    && $counts['singles']===0 && array_column($grouped,'id')===array_column($many,'wid'),
+    'unfiltered list and two bounded authenticated batches preserve every identity in list order');
+$group->transport->withdrawals=array_slice($many,0,2);
+$group->transport->batchRows=[$many[0]];
+$start=$group->httpCounters();
+check(count(await($group->fetch_withdrawals()))===2 && $group->sinceCounters($start)['singles']===1
+    && $group->sinceCounters($start)['fallbacks']===1,'only missing BT detail falls back to individual verification');
+foreach ([[$many[0],$many[0]],[$many[0],$many[2]],[['amount'=>'26']+$many[0]], [['network'=>'spei']+$many[0]],
+    [['status'=>'pending']+$many[0]]] as $bad) {
+    $group->transport->batchRows=$bad;
+    refuses(fn()=>await($group->fetch_withdrawals()),'batch rejects contradictory or unexpected withdrawal evidence');
+}
+$group->transport->batchStatus=403;
+$start=$group->httpCounters();
+try { await($group->fetch_withdrawals()); throw new RuntimeException('Batch permission denial ignored'); }
+catch (\ccxt\AuthenticationError|\ccxt\PermissionDenied $denied) {
+    check($group->sinceCounters($start)['singles']===0,'batch authorization denial never falls back');
+}
+$group->close();
 foreach (['mxn' => '25', 'usd' => '7.89', 'brl' => '12.34', 'btc' => '0.00012345', 'atom' => '1.23456789'] as $currency => $amount) {
     $internal->transport->calls = [];
     $internal->transport->withdrawals = [array_replace($btRaw, ['wid' => 'internal-'.$currency, 'currency' => $currency, 'amount' => $amount])];

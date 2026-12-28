@@ -86,6 +86,102 @@ final class Transfers
         // Amount and time alone must never auto-link a transfer.
         return $strong ? min(100, $score) : min($this->settings['transfer_medium_score'] - 1, $score);
     }
+    /**
+     * Resolve only withdrawal denominations that would carry acquisition cost.
+     * This is a pricing hint, never approval. link() still proves the entire
+     * match and the exact lot split inside the final financial transaction.
+     */
+    public function ratePlan(string $account,array $operations,array $manual=[]):array
+    {
+        $pairs=[];
+        foreach ($this->candidates() as $pair) {
+            $pairs[$pair['deposit']][$pair['withdrawal']]=true;
+        }
+        foreach ($manual as $deposit=>$withdrawal) { $pairs[$deposit][$withdrawal]=true; }
+        $incoming=[];
+        foreach ($operations as $op) {
+            if ($op['kind']!=='deposit' || isset($op['income']) || isset($op['exchange_event'])
+                || isset($op['ndax_transfer']) || isset($op['ndax_dust'])
+                || (empty($op['txid']) && empty($op['address']))) { continue; }
+            $incoming[$op['id']]=$op;
+        }
+        if (!$pairs && !$incoming) { return []; }
+        $source=$this->source();
+        $p=$source->pdo();
+        $get=$p->prepare('SELECT * FROM operations WHERE id=? AND account_id=? AND kind=\'deposit\'');
+        $destinations=[];
+        foreach ($pairs as $deposit=>$senders) {
+            $get->execute([$deposit,$account]);
+            if ($row=$get->fetch()) {
+                $destinations[$row['exchange_operation_id']]=[$row,$senders];
+            }
+            $get->closeCursor();
+        }
+        // Newly arrived deposits may not be in the committed candidate index yet.
+        $find=$p->prepare("SELECT * FROM transfer_match_index WHERE kind='withdrawal' AND eligible=1
+            AND account_id<>? AND currency=? AND occurred_at BETWEEN ? AND ? AND (txid=? OR address=?)");
+        $existing=$p->prepare("SELECT * FROM operations WHERE account_id=? AND exchange_operation_id=? AND kind='deposit'");
+        foreach ($incoming as $key=>$op) {
+            $at=$op['timestamp'];$window=$this->settings['transfer_window_ms'];
+            $find->execute([$account,$op['currency'],Numbers::iso(max(0,$at-$window-1)),Numbers::iso($at+$window+1),
+                $op['txid']??null,$op['address']??null]);
+            $d=$op+['occurred_at'=>Numbers::iso($at)];
+            while ($w=$find->fetch()) {
+                if ($this->score($w,$d)<$this->settings['transfer_medium_score']) { continue; }
+                if (!isset($destinations[$key])) {
+                    $existing->execute([$account,$key]);
+                    $destinations[$key]=[$existing->fetch()?:null,[]];
+                    $existing->closeCursor();
+                }
+                $destinations[$key][1][$w['id']]=true;
+            }
+            $find->closeCursor();
+        }
+        if (!$destinations) { return []; }
+        // The lightweight archive projection deliberately omits receipts.
+        $full=$source===$this->db?$source:(new History($this->db,$this->dataDir))->expand();
+        $sql=new Accounting($full);
+        $plan=[];
+        foreach ($destinations as $key=>[$stored,$senders]) {
+            if ($stored) {
+                $stored=$sql->rows('SELECT * FROM operations WHERE id=?',[$stored['id']])[0];
+                $meta=Numbers::decode($stored['metadata_json'])['m3']??[];
+                if (isset($meta['transfer']) || isset($meta['rounding_adjustment']) || isset($meta['evidence']['income'])
+                    || isset($meta['evidence']['ndax_dust']) || isset($meta['evidence']['exchange_event'])) { continue; }
+                $amount=$stored['amount'];$currency=$stored['currency'];$fee=Lots::fee($stored,$currency);
+            } else {
+                $op=$incoming[$key];$amount=$op['amount'];$currency=$op['currency'];
+                $fee=Lots::fee(['metadata_json'=>Numbers::json(['m3'=>['fees'=>$op['fees']??[]]])],$currency);
+            }
+            $quotes=$evidence=[];
+            foreach ($senders as $withdrawal=>$_) {
+                $w=$sql->rows("SELECT * FROM operations WHERE id=? AND kind='withdrawal' AND account_id<>? AND currency=?",
+                    [$withdrawal,$account,$currency])[0]??null;
+                if (!$w || bccomp($amount,$w['amount'],24)!==0) { continue; }
+                $wm=Numbers::decode($w['metadata_json'])['m3']??[];
+                $ref=$wm['profit_accounting']['withdrawal:'.$withdrawal]??null;
+                if (!$ref || isset($wm['transfer'])) { continue; }
+                $receipt=ReceiptStore::read($full->pdo(),$ref);
+                $evidence[$withdrawal]=hash('sha256',Numbers::json([$receipt,$w['lot_consumptions_json']]));
+                $lots=array_column($receipt['inputs']['lots'],null,'lot_id');
+                $left=Numbers::sub($amount,$fee);
+                foreach (Numbers::decode($w['lot_consumptions_json']) as $lotId=>$quantity) {
+                    if (bccomp($left,'0',24)<=0) { break; }
+                    $take=Numbers::min($left,$quantity);
+                    if (bccomp($take,'0',24)<=0) { continue; }
+                    $lot=$lots[$lotId]??throw new RuntimeException('Missing transfer source basis.');
+                    if ($lot['acquisition_cost']!==null) { $quotes[$lot['quote_currency']]=true; }
+                    $left=Numbers::sub($left,$take);
+                }
+            }
+            if (!$quotes) { continue; }
+            ksort($quotes);
+            $archived=$stored && $source!==$this->db && !$this->accounting->rows('SELECT id FROM operations WHERE id=?',[$stored['id']]);
+            $plan[$key]=['evidence'=>$evidence,'quotes'=>array_keys($quotes),'stored'=>$stored,'archived'=>$archived];
+        }
+        return $plan;
+    }
+
     public function autoLink(): array
     {
         $this->reuseProjection=true;
@@ -99,7 +195,8 @@ final class Transfers
             try {
                 $linked[] = $this->link($candidate['withdrawal'], $candidate['deposit'], false);
             } catch (RuntimeException $error) {
-                $linked[] = $candidate + ['linked' => false,'reason' => $error->getMessage()];
+                $linked[] = $candidate + ['linked' => false,'reason' => $error->getMessage()]
+                    + ($error instanceof TransferRateRequired?['rate_account'=>$error->receiver]:[]);
             }
         }
         return $linked;
@@ -236,7 +333,7 @@ final class Transfers
                 if ($lot['acquisition_cost'] !== null && $lot['quote_currency'] !== $targetMarket['quote_currency']) {
                     $rate = $dm['m3']['fx_rates'][$lot['quote_currency']] ?? null;
                     if ($rate === null || !empty($rate['requires_confirmation']) || ($rate['quote'] ?? null) !== $targetMarket['quote_currency']) {
-                        throw new RuntimeException('Transfer quote currencies differ; an audited historical conversion is required.');
+                        throw new TransferRateRequired($d['account_id']);
                     }
                     $rate['price'] = Ledger::decimal($rate['price'], true);
                 }

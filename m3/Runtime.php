@@ -19,6 +19,32 @@ final class Runtime
 {
     private array $clients = [];
     private array $published = [];
+    private const STARTUP_WAIT_MS = 2000;
+    private ?int $startupAt = null;
+    private bool $startupComplete = false;
+    private array $lastInvalidation = [];
+
+    private StartupSchedule $schedule;
+
+    /** An exchange read depends on its own account. Only advance peers across
+     * an exact locally witnessed transition. A gap preserves the conflict.
+     * Financial planning still reads current rows and validates its own evidence. */
+    private function advancePeer(string $id,array $before,array $after,string $kind):void
+    {
+        foreach ($this->syncs as $other=>&$sync) {
+            if ($other===$id || $sync['stage']!=='rest_snapshot' || ($sync['capture'][$id]??null)!==$before) { continue; }
+            $sync['capture'][$id]=$after;
+            $sync['isolated'][$kind]=($sync['isolated'][$kind]??0)+1;
+            if ($kind==='local') { $sync['noticed'][$id]=true; }
+            if ($kind==='unchanged') {
+                $sync['unchanged_peers']=($sync['unchanged_peers']??0)+1;
+                if (isset($sync['noticed'][$id])) {
+                    $sync['verified_startup_peers']=($sync['verified_startup_peers']??0)+1;
+                    unset($sync['noticed'][$id]);
+                }
+            }
+        }
+    }
 
     private array $localInvalidations=[], $annotations=[];
 
@@ -32,9 +58,20 @@ final class Runtime
 
     // A failed capture or private notification revokes this account's readiness.
     // Remember the exact nonce we wrote, never adopt another writer's generation.
-    private function invalidateLocal(string $id):void
+    private function invalidateLocal(string $id,string $reason,?string $channel=null):void
     {
-        $this->localInvalidations[$id]=$this->reconciler->invalidate($id);
+        $previous=null;
+        $next=$this->localInvalidations[$id]=$this->reconciler->invalidate($id,null,$previous);
+        $this->lastInvalidation[$id]=['reason'=>$reason,'channel'=>$channel];
+        if ($this->syncs) {
+            $revision=$this->db->revision($id);
+            $this->advancePeer($id,['revision'=>$revision,'generation'=>$previous],
+                ['revision'=>$revision,'generation'=>$next],'local');
+        }
+        // Initial readiness is reported with the first sync, before any capture.
+        if ($reason==='startup') { return; }
+        $this->emit('info','exchange_readiness_invalidated',['account_id'=>$id,'reason'=>$reason,
+            'channel'=>$channel,'sequence'=>$this->states[$id]['event_sequence']], 'Exchange readiness revoked.');
     }
 
     // Cross-wallet matching runs against current rows inside the write transaction.
@@ -110,8 +147,9 @@ final class Runtime
                 } $this->blockAuth($id, $error, 'initialization');
             }
         }
+        $this->schedule=new StartupSchedule(array_keys($this->states),$dataDir,StartupSchedule::gap());
         foreach (array_keys($this->states) as $id) {
-            $this->invalidateLocal($id);
+            $this->invalidateLocal($id,'startup');
         }
     }
     public function tick(?int $now = null, bool $deferFinancialStart = false,array $reservedAccounts=[]): void
@@ -120,6 +158,8 @@ final class Runtime
             return;
         }$now ??= (int)floor(microtime(true) * 1000);
         if ($this->settings['accounts'] !== []) { $this->mappings?->tick(); }
+        $this->startupAt??=$now;
+        $privatePending=false;
         // Run one bounded React turn; M1's IPC and M2 curl polling retain control.
         if (class_exists(Loop::class)) {
             Loop::futureTick(static function (): void {Loop::stop();});
@@ -146,13 +186,22 @@ final class Runtime
                 $this->poll($id,$now);
                 if ($s['state']==='AUTH_BLOCKED') { unset($s); continue; }
             }
+            // Watchers need only the account's symbols. Refresh once per tick,
+            // leaving the complete order and hard-point checks in each capture.
+            $watchSymbols=null;
             foreach ($this->clients[$id]->wsCapabilities() as $channel) {
-                $symbols = in_array($channel, ['orders','trades','ticker'], true) ? $this->reconciler->context($id, $account)['symbols'] : [null];
+                $symbols = in_array($channel, ['orders','trades','ticker'], true)
+                    ? ($watchSymbols ??= $this->reconciler->symbols($id)) : [null];
                 if ($this->clients[$id] instanceof CcxtAccount) {
                     $symbols=$this->clients[$id]->watchScope($channel,$symbols);
                 }
                 foreach ($symbols as $symbol) {
                     $this->watch($id, $channel, $symbol, $now);
+                    if (!$this->startupComplete && $channel!=='ticker'
+                        && ($s['ws'][$channel.':'.($symbol??'account')]['state']??'pending')==='pending'
+                        && isset($this->watchers[$id][$channel.':'.($symbol??'account')])) {
+                        $privatePending=true;
+                    }
                 }
             }
             if (isset($this->tasks[$id]) && $now >= $this->syncs[$id]['next_log_at_ms']) {
@@ -169,7 +218,16 @@ final class Runtime
         // Rotate the first due
         // account so a noisy/retrying account cannot monopolize that lease.
         // Watchers and status retain configured account order.
+        if (!$this->startupComplete) {
+            // Subscribe and service the loop before taking the shared generation
+            // snapshot. Quiet private streams must never block REST indefinitely.
+            $elapsed=$now-$this->startupAt;
+            if ($privatePending && count($this->states)>1 && in_array('ndax',$this->accountExchanges,true)
+                && $elapsed>=0 && $elapsed<self::STARTUP_WAIT_MS) { return; }
+            $this->startupComplete=true;
+        }
         if ($deferFinancialStart) { return; }
+        $this->schedule->begin($now);
         // Give a confirmed request the first available lease between account syncs.
         foreach ($this->pendingCsv as $id=>$intent) {
             if (isset($reservedAccounts[$id])) { continue; }
@@ -197,6 +255,7 @@ final class Runtime
             $account = $accounts[($first + $offset) % $count];
             $id = $account['account_id'];
             if (isset($reservedAccounts[$id]) || isset($this->pendingCsv[$id])) { continue; }
+            if ($this->schedule->waiting($id,$now)) { continue; }
             $state = $this->states[$id];
             if ($state['state'] !== 'AUTH_BLOCKED' && !isset($this->tasks[$id]) && $now >= $state['due']) {
                 $this->start($id, $account, $now);
@@ -215,7 +274,7 @@ final class Runtime
                 if ($s['rest_ok'] && $balances!==$s['balances']) {
                     $s['rest_ok']=false;
                     $s['state']='RECONCILING';
-                    $this->invalidateLocal($id);
+                    $this->invalidateLocal($id,'wallet_change','balance');
                     ++$s['event_sequence'];
                 }
                 if (!$s['failures']) { $s['due']=0; }
@@ -300,7 +359,7 @@ final class Runtime
                     $this->states[$id]['due'] = min($this->states[$id]['due'], $now + 250);
                     $this->states[$id]['rest_ok'] = false;
                     $this->states[$id]['state'] = 'RECONCILING';
-                    $this->invalidateLocal($id);
+                    $this->invalidateLocal($id,'private_event',$channel);
                 }
             }, function (Throwable $error) use ($id, $key, $generation, $wsGeneration): void {
                 if ($this->closed || $generation !== $this->generation[$id]) { return; }
@@ -335,7 +394,7 @@ final class Runtime
         }
         $this->states[$id]['due']=$now;
         $this->states[$id]['rest_ok']=false;
-        $this->invalidateLocal($id);
+        $this->invalidateLocal($id,'websocket_failure',explode(':',$key,2)[0]);
         try{$this->clients[$id]->resetWebSocket();}
         catch(Throwable $resetError) {
             if(self::auth($resetError)){$this->blockAuth($id,$resetError,'websocket:'.$key);return;}
@@ -465,16 +524,21 @@ final class Runtime
         $this->financialLeases[$id] = $lease;
         $this->lastFinancialAccount = $id;
         try {
-            $captureState = FinancialGeneration::snapshot($this->db);
-            $invalidation = FinancialGeneration::current($this->db, $id);
+            $initial = FinancialGeneration::snapshot($this->db);
+            $origin = $initial[$id];
+            $invalidation = $origin['generation'];
             $generation = $this->generation[$id];
             $eventSequence = $this->states[$id]['event_sequence'];
             $this->tasks[$id] = true;
-            $this->syncs[$id] = ['started_at_ms' => $now, 'stage' => 'prepare_reconciliation', 'next_log_at_ms' => $now + self::PROGRESS_INTERVAL_MS];
+            $this->syncs[$id] = ['started_at_ms' => $now, 'stage' => 'prepare_reconciliation',
+                'next_log_at_ms' => $now + self::PROGRESS_INTERVAL_MS, 'capture'=>$initial];
             $this->states[$id]['due'] = $now + $this->settings['sync_interval_ms'];
-            $this->emit('info', 'exchange_sync_started', ['account_id' => $id], 'Synchronizing exchange account; collecting authoritative REST history.');
+            $this->emit('info', 'exchange_sync_started', $this->schedule->start($id,$now)+['account_id' => $id,
+                'initial_capture'=>$this->states[$id]['cursor_ms']===null,
+                'last_local_invalidation'=>$this->lastInvalidation[$id]??null], 'Synchronizing exchange account; collecting authoritative REST history.');
             $historyContext=null;
-            $promise = async(function () use ($id, $account, $captureState, &$historyContext): array {
+            $promise = async(function () use ($id, $account, &$historyContext): array {
+                $captureState = &$this->syncs[$id]['capture'];
                 $context = $this->reconciler->context($id, $account);
                 $context['transfer_since_ms'] = $context['since_ms'];
                 if($this->clients[$id] instanceof CcxtAccount){
@@ -492,11 +556,24 @@ final class Runtime
                         $this->reconciler->matchingFill($id, $order, $symbol, $fills);
                 }
                 if(!$this->reviews->waiting($id) && !($this->hard?->verificationPending($id)??false)){
+                    $context['cancelled_match']=fn(array $order,array $fills)=>$this->reconciler->cancelledFillsMatch($id,$order,$fills);
                     $context['terminal_match']=fn(string $order,string $symbol,array $fills)=>$this->reconciler->matchingFill($id,$order,$symbol,$fills);
+                }
+                // A private startup event makes this account's existing capture
+                // unusable. Stop between successful reads, never mask a failed call.
+                if ($this->clients[$id] instanceof CcxtAccount && $this->states[$id]['cursor_ms']===null
+                    && empty($this->states[$id]['snapshot_retries']) && in_array('ndax',$this->accountExchanges,true)
+                    && in_array($this->accountExchanges[$id],['kraken','cryptocom'],true)) {
+                    $sequence=$this->states[$id]['event_sequence'];
+                    $context['startup_guard']=function()use($id,$sequence,&$captureState):void {
+                        if ($this->states[$id]['event_sequence']===$sequence) { return; }
+                        $this->financialLeases[$id]->assertHeld($this->db);
+                        throw new SnapshotSuperseded($captureState,FinancialGeneration::snapshot($this->db));
+                    };
                 }
                 $this->syncs[$id]['stage'] = 'rest_snapshot';
                 if ($this->accountExchanges[$id] === 'ndax' && $this->clients[$id] instanceof CcxtAccount) {
-                    // Recheck NDAX lists after a peer invalidation or known publication.
+                    // Unattributed changes still require the full NDAX guard.
                     // No transfer evidence, pricing or ledger writes cross this boundary.
                     $checkpoint = function () use ($id, &$captureState): bool {
                         if ($this->closed) { throw new RuntimeException('NDAX capture stopped.'); }
@@ -513,6 +590,15 @@ final class Runtime
                                 throw $conflict;
                             }
                         }
+                        $peers=[];
+                        foreach ($conflict->changes as $peer=>$kind) {
+                            $local=($this->localInvalidations[$peer]??null)===$current[$peer]['generation'];
+                            $peers[]=['invalidation'=>$local?($this->lastInvalidation[$peer]??null):null,'exchange'=>$this->accountExchanges[$peer]??'unknown','change'=>$kind,
+                                'origin'=>($this->published[$peer]??null)===$current[$peer]?'reconciliation':
+                                    ((($this->localInvalidations[$peer]??null)===$current[$peer]['generation'])?'local_invalidation':'unattributed')];
+                        }
+                        $this->emit('info','exchange_history_peer_change',['account_id'=>$id,'peers'=>$peers],
+                            'Peer financial evidence changed during NDAX capture.');
                         $captureState = $current;
                         return true;
                     };
@@ -567,22 +653,29 @@ final class Runtime
                         'Possible user transfers were soft-labeled; confirmation or an explanation is pending for the future UI.');
                 }
                 if ($this->clients[$id] instanceof CcxtAccount && $this->monitor->needsRate($id)) {
-                    $rates=new Prices($this->clients[$id]->publicClient(),$account,$this->settings['timeout_ms']);
+                    $rates=new Prices($this->clients[$id]->publicClient(),$account,$this->settings['timeout_ms'],
+                        candles:HistoricalCandles::open($this->dataDir));
                     try { $this->monitor->historical($id,$rates); }
                     finally { $rates->close(); }
                     $afterPrice=FinancialGeneration::snapshot($this->db);
                     if (!$this->compatible($id,$current,$afterPrice)) { throw new SnapshotSuperseded($current,$afterPrice); }
                 }
-                return await($this->preparation->prepare($id, $batch, $account,
-                    $this->clients[$id] instanceof CcxtAccount ? $this->clients[$id]->publicClient() : null,
-                    function (array $progress) use ($id): void {
-                        if (!$this->closed && isset($this->syncs[$id])) {
-                            $this->syncs[$id] = array_replace($this->syncs[$id], $progress);
-                        }
-                    },$this->compatible(...)));
+                // A peer can publish a transfer while public pricing is in flight.
+                // Replan once from the original private capture, never from stale rates.
+                for ($pass=0;;++$pass) {
+                    $prepared=await($this->preparation->prepare($id, $batch, $account,
+                        $this->clients[$id] instanceof CcxtAccount ? $this->clients[$id]->publicClient() : null,
+                        function (array $progress) use ($id): void {
+                            if (!$this->closed && isset($this->syncs[$id])) {
+                                $this->syncs[$id] = array_replace($this->syncs[$id], $progress);
+                            }
+                        },$this->compatible(...)));
+                    if ($pass || !$this->preparation->planChanged($id,$prepared)) { return $prepared; }
+                    $this->syncs[$id]['dependency_replans']=1;
+                }
             })();
             $this->tasks[$id] = $promise;
-            $promise->then(function (array $batch) use ($id, $account, $generation, $eventSequence, $invalidation, $lease, &$historyContext): void {
+            $promise->then(function (array $batch) use ($id, $account, $generation, $eventSequence, $invalidation, $origin, $lease, &$historyContext): void {
                 if ($this->closed || $generation !== $this->generation[$id]) {
                     $lease->close();
                     unset($this->financialLeases[$id]);
@@ -596,11 +689,13 @@ final class Runtime
                         $this->states[$id]['due'] = 0;
                         return;
                     }
+                    $wallet=$this->accounting->rows('SELECT wallet_balances_json FROM exchange_accounts WHERE id=?',[$id])[0];
+                    $priorRevision=$this->db->revision($id);
                     $result = $this->preparation->apply($id, $batch, $account,
                         function (array $progress) use ($id): void {
                             $this->syncs[$id] = array_replace($this->syncs[$id], $progress);
-                        },$lease);
-                    $this->published[$id]=FinancialGeneration::snapshot($this->db)[$id];
+                        },$lease,$invalidation);
+                    $published=$this->published[$id]=FinancialGeneration::snapshot($this->db)[$id];
                     if ($result['reconciled'] && $this->dataDir !== null) {
                         \Trademinator\Client\M1\Paths::atomicJson(
                             \Trademinator\Client\M2\CommercialState::directory($this->dataDir).'/wallet-'.hash('sha256', $id).'.json',
@@ -641,9 +736,16 @@ final class Runtime
                     } elseif (!empty($result['discrepancies'])) {
                         $this->states[$id]['warning']=$this->monitor->warning($id,(int)floor(microtime(true)*1000));
                     }
+                    $previous=array_column($this->transferCandidates,'withdrawal','deposit');
                     $this->transferCandidates = $result['transfer_candidates'];
                     $this->transferBlocks = $result['transfer_blocks'];
                     foreach ($result['transfer_links'] as $link) {
+                        $receiver=$link['rate_account']??null;
+                        if ($receiver!==null && $receiver!==$id && isset($this->states[$receiver])
+                            && ($previous[$link['deposit']]??null)!==$link['withdrawal']
+                            && $this->states[$receiver]['state']!=='AUTH_BLOCKED') {
+                            $this->states[$receiver]['due']=0;
+                        }
                         $this->emit(($link['linked'] ?? false) ? 'info' : 'warning', 'exchange_transfer_match', $link, 'Transfer matching reviewed.');
                     }
                     foreach ($result['affected_accounts'] as $other) {
@@ -674,9 +776,43 @@ final class Runtime
                     }
                     unset($this->states[$id]['last_error'], $this->states[$id]['last_review']);
                     if ($result['reconciled'] && $this->states[$id]['state']==='READY') {
+                        $totals=array_map(static fn($b)=>$b['total'],$result['balances']);
+                        if ($published['revision']===$origin['revision'] && !$result['affected_accounts']
+                            && $published['generation']===$result['invalidation_generation']
+                            && Numbers::decode($wallet['wallet_balances_json'])===Ledger::normalizeBalances($totals)) {
+                            $this->advancePeer($id,$origin,$published,'unchanged');
+                        } elseif ($priorRevision===$origin['revision'] && $published['revision']===$result['prepared_revision']
+                            && $published['generation']===$result['invalidation_generation']
+                            && !array_diff($result['affected_accounts'],[$id])) {
+                            $this->advancePeer($id,$origin,$published,'publication');
+                        }
                         $this->reviews->finishReceipt($id,$batch);
                     }
-                    $this->emit($result['reconciled'] ? 'info' : 'warning', 'exchange_sync_completed', ['account_id' => $id,'reconciled' => $result['reconciled'],'discrepancies' => $result['discrepancies']], 'Exchange account synchronization completed.');
+                    $this->emit($result['reconciled'] ? 'info' : 'warning', 'exchange_sync_completed',
+                        ($result['reconciled']?$this->schedule->complete($id,(int)floor(microtime(true)*1000)):[])+[
+                        'isolated_peer_events'=>$this->syncs[$id]['isolated']??[],
+                        'dependency_replans'=>$this->syncs[$id]['dependency_replans']??0,
+                        'bitso_http'=>$this->clients[$id] instanceof CcxtAccount
+                            ? ($this->clients[$id]->snapshotProgress()['bitso_http']??null) : null,
+                        'account_id' => $id,'reconciled' => $result['reconciled'],'discrepancies' => $result['discrepancies'],
+                        'reader_ms'=>$this->clients[$id] instanceof CcxtAccount
+                            ? ($this->clients[$id]->snapshotProgress()['reader_ms']??[]) : [],
+                        'reader_calls'=>$this->clients[$id] instanceof CcxtAccount
+                            ? ($this->clients[$id]->snapshotProgress()['reader_calls']??[]) : [],
+                        'cancelled_fill_lists_saved'=>$this->clients[$id] instanceof CcxtAccount
+                            ? ($this->clients[$id]->snapshotProgress()['cancelled_fill_lists_saved']??0) : 0,
+                        'pricing'=>$this->preparation->pricingStats($id),
+                        'ndax_http'=>$this->accountExchanges[$id]==='ndax' && $this->clients[$id] instanceof CcxtAccount
+                            ? ($this->clients[$id]->snapshotProgress()['ndax_http']??null) : null,
+                        'ndax_scans'=>$this->accountExchanges[$id]==='ndax' && $this->clients[$id] instanceof CcxtAccount
+                            ? ($this->clients[$id]->snapshotProgress()['ndax_scans']??[]) : [],
+                        'historical_candles'=>$this->preparation->candleStats($id),
+                        'soft_h'=>$this->reconciler->inventoryPreview($id)['soft_h']??null,
+                        'verified_startup_peers'=>$this->syncs[$id]['verified_startup_peers']??0,
+                        'unchanged_peer_refreshes'=>$this->syncs[$id]['unchanged_peers']??0,
+                        'history_rechecks'=>$this->clients[$id] instanceof CcxtAccount
+                            ? ($this->clients[$id]->snapshotProgress()['ndax_history_rechecks']??0) : 0],
+                        'Exchange account synchronization completed.');
                 } catch (Throwable $error) {
                     $this->failed($id, $error);
                 } finally {
@@ -717,7 +853,7 @@ final class Runtime
         if (isset($this->audits[$id])) { ++$this->audits[$id]['interruptions']; }
         $state = &$this->states[$id];
         $state['rest_ok'] = false;
-        $this->invalidateLocal($id);
+        $this->invalidateLocal($id,'snapshot_retry');
         if ($state['state'] === 'AUTH_BLOCKED') { return; }
         $attempt = ($state['snapshot_retries'] ?? 0) + 1;
         $delay = min($this->settings['retry_max_ms'], $this->settings['retry_base_ms'] * (2 ** min(16, $attempt - 1)));
@@ -742,7 +878,7 @@ final class Runtime
         $this->monitor->gap($id);
         unset($this->states[$id]['snapshot_retries'], $this->states[$id]['snapshot_changes']);
         $stage ??= $this->syncs[$id]['stage'] ?? 'reconcile_account';
-        $this->invalidateLocal($id);
+        $this->invalidateLocal($id,'capture_failed');
         $this->states[$id]['rest_ok'] = false;
         if (self::auth($error)) {
             $this->blockAuth($id, $error, $stage);
@@ -808,7 +944,7 @@ final class Runtime
         $this->states[$id]['state'] = 'AUTH_BLOCKED';
         $this->states[$id]['rest_ok'] = false;
         $this->states[$id]['warning'] = 'credentials_or_permissions';
-        $this->invalidateLocal($id);
+        $this->invalidateLocal($id,'auth_blocked');
         // Do not emit raw exception messages: exchange responses can echo keys/signatures.
         $diagnostic = $error instanceof CredentialError ? $error->diagnostic : match (true) {
             is_a($error, 'ccxt\\AccountSuspended') => ['reason' => 'account_suspended', 'detail' => 'Exchange reports that this account is suspended. Check account status with the exchange.'],
@@ -1038,7 +1174,16 @@ final class Runtime
             if ($command === 'transfer-link') {
                 if (($args['approve'] ?? '') !== 'yes') {
                     throw new RuntimeException('Explicit transfer confirmation is required.');
-                }return (new Transfers($this->db, $this->settings, $this->dataDir))->link($args['withdrawal'] ?? '', $args['deposit'] ?? '', true);
+                }
+                try {
+                    return (new Transfers($this->db, $this->settings, $this->dataDir))->link($args['withdrawal'] ?? '', $args['deposit'] ?? '', true);
+                } catch (TransferRateRequired $missing) {
+                    $receiver=$missing->receiver;
+                    if (!isset($this->states[$receiver]) || $this->states[$receiver]['state']==='AUTH_BLOCKED') { throw $missing; }
+                    $this->preparation->requestTransferRates($receiver,$args['withdrawal'],$args['deposit']);
+                    $this->states[$receiver]['due']=0;
+                    throw new RuntimeException('Historical transfer pricing scheduled. Review and confirm the link again after synchronization.',0,$missing);
+                }
             }
             if ($command === 'hard-h-propose') {
                 return $this->hard?->capture($args['account'] ?? '', true) ?? [];

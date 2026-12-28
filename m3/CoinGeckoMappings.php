@@ -17,6 +17,8 @@ use function React\Promise\resolve;
 final class CoinGeckoMappings
 {
     private ?object $api;
+    private ?ValuationServer $valuation=null;
+    public function valuation():?ValuationServer { return $this->valuation; }
     private \Closure $clock;
     private ?\Closure $sink;
     private array $mappings = [];
@@ -42,6 +44,7 @@ final class CoinGeckoMappings
         $this->api = ($settings['enabled'] ?? false)
             ? ($api ?? new ServerApi(new Transport($settings['url'], $settings['token'], $settings['timeout_ms'],
                 instanceId: $settings['instance_id'] ?? null), $settings['data_dir'] ?? null)) : null;
+        if ($this->api && $api===null) { $this->valuation=new ValuationServer($settings); }
         $this->clock = $clock === null ? static fn (): int => (int)floor(microtime(true) * 1000) : \Closure::fromCallable($clock);
         $this->sink = $sink === null ? null : \Closure::fromCallable($sink);
         if ($this->api === null) { $this->state = 'disabled'; }
@@ -50,6 +53,7 @@ final class CoinGeckoMappings
     public function tick(): void
     {
         if ($this->closed || $this->api === null) { return; }
+        $this->valuation?->tick();
         $now = $this->now();
         if ($this->startedAt !== null && $now - $this->startedAt >= 60000) {
             $this->fail('refresh_timeout', $now); return;
@@ -174,6 +178,7 @@ final class CoinGeckoMappings
     public function close(): void
     {
         $this->closed = true;
+        $this->valuation?->close();
         $this->api?->cancelAll();
         $this->mappings = $this->staged = $this->seen = [];
         $this->state = 'closed'; ++$this->revision;

@@ -24,6 +24,10 @@ final class ServerApi
         }
         $this->transport->start($requestId, '/api/v1/client/coingecko-mappings'.($after === null ? '' : '?after='.$after));
     }
+    public function historicalPrices(string $requestId,array $points): void
+    {
+        $this->transport->start($requestId,'/api/v1/client/historical-prices','POST',['points'=>$points]);
+    }
     public function pending(): int { return $this->transport->pending(); }
     public function cancelAll(): void { $this->transport->cancelAll(); }
 

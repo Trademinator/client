@@ -41,7 +41,7 @@ final class FinancialGeneration
     }
 
     /** Return this invalidation's token; compare-and-advance prevents adopting an intervening event. */
-    public static function advance(Database $database, string $account, ?string $expected = null): string
+    public static function advance(Database $database, string $account, ?string $expected = null, ?string &$previous = null): string
     {
         $path = self::path($database, $account);
         $token = bin2hex(random_bytes(32));
@@ -51,6 +51,7 @@ final class FinancialGeneration
             if ($expected !== null && !hash_equals($expected, $tokens[$account] ?? '')) {
                 throw new RuntimeException('Financial evidence changed before invalidation.');
             }
+            $previous = $tokens[$account] ?? '';
             $tokens[$account] = $token;
             self::$memory[$database] = $tokens;
         } else {
@@ -73,6 +74,8 @@ final class FinancialGeneration
                 if ($expected !== null && !hash_equals($expected, $current)) {
                     throw new RuntimeException('Financial evidence changed before invalidation.');
                 }
+                // Capture the predecessor under the same lock as the write.
+                $previous = $current;
                 Paths::atomicWrite($path, $token."\n");
             } finally {
                 flock($handle, LOCK_UN);

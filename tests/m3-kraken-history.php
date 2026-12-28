@@ -232,6 +232,22 @@ $storedIncome=array_column($incomeAcct->rows('SELECT * FROM operations WHERE acc
 check($storedIncome[$uid]['price_basis']===null,'missing historical price remains unknown, never zero or current spot price');
 $wrong=$incomeBatch;$wrong['prices'][$uid]=['price'=>'1','source'=>'ccxt:kraken','quote'=>'USD','at_ms'=>6000001,'estimated'=>true];
 refuses(fn()=>$incomeRecon->apply($incomeAccount,$wrong,$incomePolicy),'wrong-date reward valuation is rejected','Invalid historical income valuation evidence.');
+refuses(fn()=>$incomeDb->transaction(function() use($incomeBatch,$incomeDb,$incomeAcct,$incomeRecon,$incomePolicy,$incomeAccount,$uid) {
+$pendingBatch=$incomeBatch;
+$pendingBatch['prices'][$uid]=['price'=>'1','source'=>'server:kraken','quote'=>'USD','at_ms'=>6000000,'estimated'=>true,'requires_confirmation'=>true];
+$incomeRecon->apply($incomeAccount,$pendingBatch,$incomePolicy);
+$rev=$incomeDb->revision($incomeAccount);
+$incomeRecon->apply($incomeAccount,$pendingBatch,$incomePolicy);
+check($incomeDb->revision($incomeAccount)===$rev,'identical pending estimate preserves the revision');
+$pendingBatch['prices'][$uid]['price']='2';
+$incomeRecon->apply($incomeAccount,$pendingBatch,$incomePolicy);
+check($incomeDb->revision($incomeAccount)>$rev && $incomeAcct->rows('SELECT price_basis FROM operations WHERE account_id=? AND exchange_operation_id=?',[$incomeAccount,$uid])[0]['price_basis']===null,'changed pending estimate advances the revision without confirmation');
+$pendingBatch['prices'][$uid]=['price'=>'3','source'=>'ccxt:kraken','quote'=>'USD','at_ms'=>6000000,'estimated'=>true];
+$incomeRecon->apply($incomeAccount,$pendingBatch,$incomePolicy);
+$row=$incomeAcct->rows('SELECT * FROM operations WHERE account_id=? AND exchange_operation_id=?',[$incomeAccount,$uid])[0];
+check($row['price_basis']===null && json_decode($row['metadata_json'],true)['m3']['basis']['price']==='3','exchange upgrade leaves outstanding confirmation intact');
+throw new RuntimeException('restore missing price fixture');
+}),'pending price scenario isolated','restore missing price fixture');
 $incomeBatch['prices'][$uid]=['price'=>'1','source'=>'ccxt:kraken','quote'=>'USD','at_ms'=>6000000,'estimated'=>true];
 $incomeBatch['prices'][$rid]['price']='99';
 check($incomeRecon->apply($incomeAccount,$incomeBatch,$incomePolicy)['reconciled'],

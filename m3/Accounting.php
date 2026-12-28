@@ -12,9 +12,10 @@ use Trademinator\Client\M1\Ledger;
 final class Accounting
 {
     private Ledger $ledger;
-    public function __construct(private Database $db)
+    public function __construct(private Database $db,private ?InventoryPreview $preview=null)
     {
-        $this->ledger = new Ledger($db);
+        if ($preview && $preview->database()!==$db) { throw new RuntimeException('Inventory preview scope mismatch.'); }
+        $this->ledger = new Ledger($db,$preview ? $preview->rowId(...) : null);
         if (!$db->readOnly()) { new ReplayScope($db); }
     }
     public function rows(string $sql, array $args = []): array
@@ -221,12 +222,20 @@ final class Accounting
                 // A first valuation can be unavailable. Retry income basis
                 // until historical evidence exists; never overwrite an
                 // existing estimated or operator-confirmed price.
-                if (($income!==null || $event!==null) && $op['kind']==='deposit'
+                if (($income!==null || $event!==null || (!empty($meta['m3']['basis']['requires_confirmation'])
+                        && !isset($meta['m3']['transfer']))) && $op['kind']==='deposit'
                     && $existing['price_basis']===null && $existing['market_id']!==null) {
                     $owner=$this->rows('SELECT * FROM markets WHERE account_id=? AND id=?',
                         [$account,$existing['market_id']])[0];
                     $basis=self::acquisitionBasis($batch,$op,$owner);
-                    if ($basis===null) { continue; }
+                    if ($basis===null || ($meta['m3']['basis']['source']??null)==='user') { continue; }
+                    // Pending is a review state. Re-observing the identical estimate
+                    // must not advance the account revision or confirm the deposit.
+                    $previousBasis=$meta['m3']['basis']??null;
+                    if (!empty($previousBasis['requires_confirmation'])) {
+                        $basis=self::pendingUpdate($previousBasis,$basis,$settings['exchange']??'');
+                        if ($basis===null) { continue; }
+                    }
                     $meta['m3']['basis']=$basis;
                     $this->execute('UPDATE operations SET price_basis=?,metadata_json=? WHERE id=?',
                         [!empty($basis['requires_confirmation'])?null:$basis['price'],Numbers::json($meta),$existing['id']]);
@@ -242,7 +251,15 @@ final class Accounting
                 'metadata' => ['m3' => ['origin' => 'exchange','evidence' => $op,'fees' => $op['fees'],'basis' => $basis,'fx_rates' => $batch['transfer_rates'][$op['id']] ?? []]
                     + (isset($op['fee_evidence']) ? ['fee_evidence' => $op['fee_evidence']] : [])]]);
         }
-        foreach ($batch['transfer_rates'] ?? [] as $exchangeId => $rates) {
+        $this->enrichTransferRates($account,$batch['transfer_rates']??[],$settings);
+        (new Supplement($this->db))->apply($account,$batch,$settings);
+        $this->bindCashOperations($account, $settings);
+        $this->bindQuoteMarkets($account, $settings);
+    }
+    public function enrichTransferRates(string $account,array $updates,array $settings):bool
+    {
+        $written=false;
+        foreach ($updates as $exchangeId => $rates) {
             $op = $this->rows("SELECT * FROM operations WHERE account_id=? AND exchange_operation_id=? AND kind='deposit'", [$account,(string)$exchangeId])[0] ?? null;
             if ($op === null) { continue; }
             $meta = Numbers::decode($op['metadata_json']);
@@ -250,7 +267,11 @@ final class Accounting
                 || isset($meta['m3']['evidence']['exchange_event'])) { continue; }
             $changed = false;
             foreach ($rates as $currency => $rate) {
-                if ($rate !== null && !isset($meta['m3']['fx_rates'][$currency])) {
+                $old=$meta['m3']['fx_rates'][$currency]??null;
+                if ($rate!==null && $old!==null) {
+                    $rate=self::pendingUpdate($old,$rate,$settings['exchange']??'');
+                }
+                if ($rate !== null) {
                     $meta['m3']['fx_rates'][$currency] = $rate;
                     $changed = true;
                 }
@@ -258,12 +279,32 @@ final class Accounting
             if ($changed) {
                 $this->execute('UPDATE operations SET metadata_json=? WHERE id=?', [Numbers::json($meta),$op['id']]);
                 $this->touch($account, $op['market_id']);
+                $written=true;
             }
         }
-        (new Supplement($this->db))->apply($account,$batch,$settings);
-        $this->bindCashOperations($account, $settings);
-        $this->bindQuoteMarkets($account, $settings);
+        return $written;
     }
+
+    /** An outage cannot downgrade an outstanding review or resolve it automatically. */
+    private static function pendingUpdate(array $old,array $new,string $exchange):?array
+    {
+        if (empty($old['requires_confirmation']) || !empty($old['confirmed']) || ($old['source']??null)==='user'
+            || ($old['quote']??null)!==($new['quote']??null) || ($old['at_ms']??null)!==($new['at_ms']??null)) { return null; }
+        $rank=static function(array $value)use($exchange):int {
+            $v=$value['rate']??$value;
+            $source=$v['source']??'';
+            if (isset($v['via']) && in_array($source,['execution:'.$exchange,'ccxt:'.$exchange],true)) { return 6; }
+            return match(true) {
+                $source==='execution:'.$exchange=>3, $source==='ccxt:'.$exchange=>4,
+                $source==='server:'.$exchange=>5, str_starts_with($source,'server:')=>7,
+                str_starts_with($source,'ccxt:')=>8, str_starts_with($source,'coingecko:')=>9,
+                default=>10,
+            };
+        };
+        $new['requires_confirmation']=true;
+        return $old===$new || $rank($new)>$rank($old) ? null : $new;
+    }
+
     private static function acquisitionBasis(array $batch,array $op,?array $market):?array
     {
         if (isset($op['ndax_dust'])) { return null; }
@@ -301,7 +342,7 @@ final class Accounting
         if ($market===null || ($basis['quote']??null)!==$market['quote_currency']
             || ($basis['at_ms']??null)!==$op['timestamp'] || ($basis['estimated']??null)!==true
             || !is_string($basis['source']??null)
-            || !preg_match('/^(?:ccxt:[a-z0-9_]+|coingecko:[a-z0-9_-]+|quote_currency)$/D',$basis['source'])) {
+            || !preg_match('/^(?:(?:ccxt|execution|server):[a-z0-9_]+|coingecko:[a-z0-9_-]+|quote_currency)$/D',$basis['source'])) {
             throw new RuntimeException('Invalid historical income valuation evidence.');
         }
         $basis['price']=Ledger::decimal($basis['price']??null,true);
@@ -408,13 +449,19 @@ final class Accounting
         $this->replay($account,$cooperate,null);
     }
 
-    private function replay(string $account,?callable $cooperate,?array $marketIds):void
+    public function replayPreview(string $account,?SoftH $soft):void
+    {
+        if (!$this->preview) { throw new RuntimeException('Soft H requires an isolated inventory preview.'); }
+        $this->replay($account,null,null,$soft);
+    }
+
+    private function replay(string $account,?callable $cooperate,?array $marketIds,?SoftH $soft=null):void
     {
         // Only an isolated replay may yield while holding a write transaction.
         if ($cooperate!==null && !in_array($this->db->path(),[':memory:',''],true)) {
             throw new RuntimeException('Cannot yield while rebuilding a persistent ledger.');
         }
-        $this->db->transaction(function () use ($account,$cooperate,$marketIds): void {
+        $this->db->transaction(function () use ($account,$cooperate,$marketIds,$soft): void {
             \Trademinator\Client\M1\LedgerCache::forget($this->db, $account);
             $replay = new AccountingReplay($this->db);
             $replay->forgetRebuild($account);
@@ -543,6 +590,7 @@ final class Accounting
                 ($lot['available_at'] ?? $lot['acquired_at']) <= $at
                 && (!isset($lot['execution']) || isset($done[$lot['execution']]));
             foreach ($events->groups() as $at => $pending) {
+                $soft?->begin($at,$pending);
                 $groupSize=count($pending);
                 if ($cooperate) { $cooperate(); }
                 $active->advance($at,$completed);
@@ -572,9 +620,11 @@ final class Accounting
                             $prefix=$active->prefix($event['currency'],$event['quantity']);
                             $quote=isset($event['market'])?$marketMap[$event['market']]['quote_currency']:$prefix[0]['quote_currency'];
                             $input=Profit::inventory($prefix,$account,$event['currency'],$quote);
-                            $result=$event['kind']==='sell'
-                                ? Profit::calculator()->sale($input+$event['sale'])
-                                : Profit::calculator()->consume($input+['base_debit'=>$event['quantity']]);
+                            $sale=$event['kind']==='sell';
+                            $input+=$sale ? $event['sale'] : ['base_debit'=>$event['quantity']];
+                            $result=$soft?->result($event['key'],$event['kind'],$input)
+                                ?? ($sale ? Profit::calculator()->sale($input) : Profit::calculator()->consume($input));
+                            $soft?->record($event['key'],$result);
                             $fkey=$event['table'].':'.$event['row']['id'];
                             $profitEvents[$fkey][$event['key']]=ReceiptStore::store($this->db->pdo(),$account,$result);
                             $remaining=array_column($result['remaining_lots'],null,'lot_id');
@@ -622,6 +672,7 @@ final class Accounting
                         throw new InventoryEvidenceError($matching[0], $required, $blocked[$execution][$currency], $pool, $completed, $groupSize > 1);
                     }
                 }
+                $soft?->complete($at);
             }
             $dust->finish();
             foreach ($allocations as $a) {

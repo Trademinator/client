@@ -16,6 +16,7 @@ final class InventoryPreview
     private mixed $lock = null;
     private ?Database $copy = null;
     private bool $ephemeral;
+    private ?string $prior=null;
 
     public function __construct(Database $live, string $account)
     {
@@ -39,6 +40,15 @@ final class InventoryPreview
             self::secure($lockPath, 0600);
             if (!flock($this->lock, LOCK_EX | LOCK_NB)) {
                 throw new RuntimeException('Inventory validation is already running for this account.');
+            }
+            // Keep the previous disposable result opaque until Soft H authenticates it.
+            // No database with pending recovery sidecars is eligible.
+            $prior=$this->path.'.prior';
+            if (!$this->ephemeral && !is_link($this->path) && is_file($this->path)
+                && is_file($this->path.'.soft-h.jsonl') && !is_link($prior)
+                && !file_exists($this->path.'-wal') && !file_exists($this->path.'-shm')
+                && !file_exists($this->path.'-journal') && @rename($this->path,$prior)) {
+                $this->prior=$prior;
             }
             // Only this account's preview is replaced. Never unlink a live SQLite file.
             foreach (['', '-wal', '-shm', '-journal'] as $suffix) {
@@ -93,14 +103,39 @@ final class InventoryPreview
         });
     }
 
+    /** Live rows retain their original IDs. Temporary additions must have stable
+     * IDs so a retry of the same unresolved exchange history can reuse its prefix. */
+    public function rowId(string $account,string $kind,string $key):string
+    {
+        $hex=hash('sha256',Numbers::json(['preview-v1',$account,$kind,$key]));
+        return substr($hex,0,8).'-'.substr($hex,8,4).'-4'.substr($hex,13,3).'-8'.substr($hex,17,3).'-'.substr($hex,20,12);
+    }
+
     public function database(): Database
     {
         return $this->copy ?? throw new RuntimeException('Inventory validation database is closed.');
     }
 
+    /** An authenticated result is retained for inspection only, never opened
+     * as the live database. Call after dropping all other preview handles. */
+    public function restore(string $digest):bool
+    {
+        if (!$this->prior || is_link($this->prior) || !is_file($this->prior)
+            || !hash_equals($digest,(string)@hash_file('sha256',$this->prior))) { return false; }
+        $this->copy=null;
+        if (@rename($this->prior,$this->path)) {
+            $this->prior=null;
+            return true;
+        }
+        $this->copy=new Database($this->path);
+        $this->copy->pdo()->exec('PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA cache_size=-8192; PRAGMA temp_store=FILE; PRAGMA mmap_size=0');
+        return false;
+    }
+
     public function close(): void
     {
         $this->copy = null;
+        if ($this->prior!==null) { @unlink($this->prior); $this->prior=null; }
         if (is_resource($this->lock)) { flock($this->lock, LOCK_UN); fclose($this->lock); }
         $this->lock = null;
         // In-memory live databases are fixtures/embedded use: no durable data directory.

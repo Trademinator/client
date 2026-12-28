@@ -21,6 +21,9 @@ final class CcxtAccount
     private int $proWatchSequence = 0;
     private array $options;
     private ?HistorySpool $historySpool=null;
+    private ?string $historyDir=null;
+    private ?NdaxCoverage $ndaxCoverage=null;
+    private int $ndaxBase=0, $ndaxStarted=0;
     private bool $closing=false;
     private array $captureScans=[];
     private array $captureRanges=[];
@@ -29,6 +32,7 @@ final class CcxtAccount
     public function acceptCapture(array $batch):void
     {
         if(($batch['complete']??false)!==true || ($batch['capture_identity']??null)!==$this->historyIdentity()){return;}
+        if (($batch['started_at_ms']??null)===$this->ndaxStarted) { $this->ndaxCoverage?->accept(); }
         foreach($batch['capture_scans']??[] as $id){$this->historySpool?->discard($id);}
         foreach($batch['capture_ranges']??[] as $id){$this->historySpool?->acceptRange($id);}
     }
@@ -40,9 +44,10 @@ final class CcxtAccount
             $context['history_proof']['boundary']??null,isset($context['cutoff_ms'])?'weekly':'wallet',$this->account,$this->settings,Profit::identity(),FinancialSemantics::VERSION]));
     }
     public function historyIdentity():string{return hash('sha256',Numbers::json([$this->exchange,$this->account['account_id']??null,$this->rest->apiKey??null,$this->rest->uid??null]));}
-    public function historyDirectory(string $directory):void{$this->historySpool=new HistorySpool($directory);}
+    public function historyDirectory(string $directory):void{$this->historySpool=new HistorySpool($directory);$this->historyDir=$directory;}
     private array $requestContext = [];
     private array $progress = [];
+    private array $httpStart = [];
     private ?\WeakMap $failureContexts = null;
     public function __construct(private string $exchange, private array $settings, private array $account, ?object $rest = null, ?object $pro = null)
     {
@@ -52,7 +57,7 @@ final class CcxtAccount
         $this->options = ['enableRateLimit' => true,'timeout' => $settings['timeout_ms'],'newUpdates' => true,'number' => 'strval','options' => ['defaultType' => 'spot']];
         if ($rest === null) {
             $class = match ($exchange) { 'bitso' => BitsoReadClient::class, 'kraken' => KrakenReadClient::class,
-                'cryptocom' => CryptocomReadClient::class, default => '\\ccxt\\async\\'.$exchange };
+                'cryptocom' => CryptocomReadClient::class, 'ndax' => NdaxReadClient::class, default => '\\ccxt\\async\\'.$exchange };
             if (!class_exists($class)) {
                 throw new RuntimeException('Exchange is unavailable in installed CCXT.');
             }
@@ -137,6 +142,10 @@ final class CcxtAccount
     {
         return async(function () use ($context, $ndaxCheckpoint): array {
             $started = (int)floor(microtime(true) * 1000);
+            $this->ndaxCoverage=null;
+            $this->ndaxStarted=$started;
+            $this->ndaxBase=$context['transfer_since_ms']??$context['since_ms'];
+            $this->httpStart=($this->rest instanceof NdaxReadClient || $this->rest instanceof BitsoReadClient) ? $this->rest->httpCounters() : [];
             $this->beginCapture($context);
             $this->requestContext = [];
             $this->progress = ['requests_started' => 0, 'requests_finished' => 0];
@@ -161,6 +170,8 @@ final class CcxtAccount
             }
             $loaded = $this->read('load_markets');
             $balanceBefore = Normalize::balances($this->read('fetch_balance', [], ['phase' => 'opening_balance']));
+            $startupGuard=$context['startup_guard']??null;
+            $startupGuard?->__invoke();
             $symbols = $context['symbols'];
             // Some exchanges require a symbol for private trade history. Scan all spot markets
             // to include manual activity outside the subscription list; CCXT limits every call.
@@ -185,7 +196,9 @@ final class CcxtAccount
                 // Do not silently substitute the incremental overlap cursor.
                 $tradeSince = $context['transfer_since_ms'] ?? $since;
                 $rawTrades = $this->krakenHistory('trades', $tradeSince, $started);
+                $startupGuard?->__invoke();
                 $walletLedger = $this->krakenHistory('ledger', $tradeSince, $started);
+                $startupGuard?->__invoke();
                 $feeLedger = array_values(array_filter($walletLedger,static fn($row)=>$row['type']==='trade'));
                 $this->requestContext = ['operation'=>'kraken_fee_matching','phase'=>'ledger_reconciliation'];
                 foreach (KrakenReadClient::actualFees($rawTrades, $feeLedger) as $trade) {
@@ -213,6 +226,7 @@ final class CcxtAccount
                     $trade = $entry['data'];
                     $trades[$trade['symbol'].'|'.$trade['id']] = $trade;
                 }
+                $startupGuard?->__invoke();
                 foreach ($this->read('cryptocom_open_orders', [], ['phase' => 'cryptocom_account_open_orders']) as $entry) {
                     $order = $entry['order'];
                     if (isset($orders[$order['id']]) || !in_array($order['status'], ['open','partially_filled'], true)) {
@@ -243,6 +257,7 @@ final class CcxtAccount
                 $wanted[$order['id']] = $order['symbol'];
             }
             foreach ($wanted as $id => $symbol) {
+                $startupGuard?->__invoke();
                 if (in_array($this->exchange,['ndax','binance','bitso'],true) && (isset($context['terminal_match']) || ($this->exchange==='ndax' && isset($context['startup_match'])))
                     && !isset($orders[$id]) && !isset($context['known_orders'][$id])) {
                     $match = ($context['terminal_match']??$context['startup_match'])((string)$id, $symbol, $observedByOrder[$id] ?? []);
@@ -305,6 +320,16 @@ final class CcxtAccount
                     continue;
                 }
                 if (bccomp($o['filled'], '0', 24) > 0 && $this->supports('fetchOrderTrades')) {
+                    // Only the verified native NDAX scan proves full account coverage.
+                    // Never infer cancellation from absence in the open list.
+                    if ($this->exchange==='ndax' && $o['status']==='cancelled' && isset($context['cancelled_match'])
+                        && !isset($open[$id]) && !isset($context['known_orders'][$id])
+                        && $since===$this->ndaxBase && ($this->account['history_params']['fetch_order_trades']??[])===[]
+                        && in_array($this->progress['ndax_scans'][0]['strategy']??null,['account_verified','compared_equal'],true)
+                        && ($context['cancelled_match'])($o,$observedByOrder[$id]??[])) {
+                        $this->progress['cancelled_fill_lists_saved']=($this->progress['cancelled_fill_lists_saved']??0)+1;
+                        continue;
+                    }
                     foreach ($this->history('fetch_order_trades', $symbol, null, (string)$id) as $row) {
                         $trade = Normalize::trade($row);
                         if (isset($trades[$trade['symbol'].'|'.$trade['id']]) && $trades[$trade['symbol'].'|'.$trade['id']] !== $trade) {
@@ -410,6 +435,7 @@ final class CcxtAccount
             if (!isset($balance)) { $balance = $this->closingBalance($balanceBefore); }
             $quotes = [];
             foreach ($context['symbols'] as $symbol) {
+                $startupGuard?->__invoke();
                 if (isset($loaded[$symbol]) && $this->supports('fetchTicker')) {
                     try {
                         $quotes[$symbol] = Normalize::quote($this->read('fetch_ticker', [$symbol], ['symbol' => $symbol]));
@@ -577,13 +603,97 @@ final class CcxtAccount
         })();
     }
 
+    /** CCXT's pinned NDAX adapter already traverses all 100-row pages for a
+     * non-null since. A null unified limit keeps it from slicing the result
+     * back to the first 100 fills and downloading each remaining page again. */
+    private function ndaxList(?string $symbol,int $since,array $catalogue):array
+    {
+        $rows=$this->read('fetch_my_trades',[$symbol,$since,null,[]],
+            ['symbol'=>$symbol,'since_ms'=>$since,'pagination_mode'=>'ndax_native']);
+        if (!is_array($rows) || !array_is_list($rows)) {
+            throw new RuntimeException('Invalid NDAX history list.');
+        }
+        $out=[];
+        foreach ($rows as $row) {
+            $fill=Normalize::trade($row);
+            $pair=$fill['symbol'];
+            $id=$pair.'|'.$fill['id'];
+            if (!isset($catalogue[$pair]) || ($symbol!==null && $symbol!==$pair)
+                || (string)($row['info']['InstrumentId']??'')!==$catalogue[$pair]
+                || $fill['timestamp']<$since || isset($out[$id])) {
+                throw new RuntimeException('Invalid NDAX trade identity or coverage.');
+            }
+            $out[$id]=$fill;
+        }
+        return $out;
+    }
+
+    private function ndaxTrades(array $symbols,int $since,string &$strategy):array
+    {
+        $catalogue=[];
+        foreach ($symbols as $symbol) {
+            $id=(string)($this->rest->markets[$symbol]['id']??'');
+            if ($id==='') { throw new RuntimeException('Missing NDAX instrument identity.'); }
+            $catalogue[$symbol]=$id;
+        }
+        ksort($catalogue,SORT_STRING);
+        $base=$this->ndaxBase;
+        $wide=null;
+        $strategy='per_market';
+        if ($base<=$since && $catalogue && count(array_unique($catalogue))===count($catalogue)) {
+            $scope=hash('sha256',serialize(['ndax-v1',$this->historyIdentity(),$base,$catalogue,
+                $this->account,$this->rest->options['accountId']??null,$this->rest->options['omsId']??1,
+                \Composer\InstalledVersions::getReference('ccxt/ccxt'),FinancialSemantics::VERSION]));
+            $this->ndaxCoverage??=new NdaxCoverage($this->historyDir,$scope,$this->account['account_id']);
+            try {
+                $this->rest->startWideRead();
+                $wide=$this->ndaxList(null,$base,$catalogue);
+            } catch (NdaxWideLimit|\ccxt\NotSupported $unavailable) {
+                // Only an explicit capability/size limit can replace the wide
+                // request. Authentication, transport and malformed data propagate.
+                $strategy='per_market_limit';
+            } finally {
+                $this->rest->endWideRead();
+            }
+        }
+        if ($wide!==null) {
+            $digest=self::scanDigest($wide,[]);
+            if ($this->ndaxCoverage->matches($digest)) {
+                $strategy='account_verified';
+                // Preserve the Client's market order and CCXT's within-market order.
+                $byMarket=[];
+                foreach ($wide as $key=>$fill) {
+                    if ($fill['timestamp']>=$since) { $byMarket[$fill['symbol']][$key]=$fill; }
+                }
+                $ordered=[];
+                foreach ($symbols as $symbol) { $ordered+=$byMarket[$symbol]??[]; }
+                return $ordered;
+            }
+        }
+        $reference=[];
+        foreach ($symbols as $symbol) {
+            $reference+=$this->ndaxList($symbol,$wide===null?$since:$base,$catalogue);
+        }
+        if ($wide!==null) {
+            $strategy=$this->ndaxCoverage->compare($wide,$reference,$digest)
+                ? 'compared_equal' : 'per_market_incomplete';
+        }
+        return array_filter($reference,static fn($t)=>$t['timestamp']>=$since);
+    }
+
     private function scanTradesAndOpenOrders(array $symbols, int $since): array
     {
+        $before=$this->rest instanceof NdaxReadClient ? $this->rest->httpCounters() : [];
         $trades = $orders = [];
         // NDAX GetOpenOrders is account-wide. CCXT applies symbol and limit locally.
         // Always read a fresh, untruncated list, including on checkpoint retries.
         $wide=$this->exchange==='ndax' && ($this->account['history_params']['fetch_open_orders']??[])===[];
-        foreach ($symbols as $symbol) {
+        $strategy='configured';
+        $native=$wide && $this->rest instanceof NdaxReadClient
+            && ($this->account['history_params']['fetch_my_trades']??[])===[]
+            && method_exists($this->rest,'ndaxTradePages');
+        if ($native) { $trades=$this->ndaxTrades($symbols,$since,$strategy); }
+        foreach ($native?[]:$symbols as $symbol) {
             foreach ($this->history('fetch_my_trades', $symbol, $since) as $row) {
                 $trade = Normalize::trade($row);
                 $key = $trade['symbol'].'|'.$trade['id'];
@@ -609,6 +719,10 @@ final class CcxtAccount
                 }
                 $orders[$order['id']]=$order;
             }
+        }
+        if ($before) {
+            $this->progress['ndax_scans'][]=$this->rest->sinceCounters($before)+[
+                'strategy'=>$strategy,'markets'=>count($symbols),'fills'=>count($trades)];
         }
         return [$trades, $orders];
     }
@@ -663,6 +777,7 @@ final class CcxtAccount
         $this->requestContext = ['operation' => $method] + $context;
         $started = (int)floor(microtime(true) * 1000);
         ++$this->progress['requests_started'];
+        $this->progress['reader_calls'][$method]=($this->progress['reader_calls'][$method]??0)+1;
         $this->progress['request'] = $this->requestContext + ['started_at_ms' => $started, 'in_flight' => true];
         try {
             return await($this->rest->$method(...$arguments));
@@ -670,12 +785,14 @@ final class CcxtAccount
             ++$this->progress['requests_finished'];
             $this->progress['request']['in_flight'] = false;
             $this->progress['request']['elapsed_ms'] = max(0, (int)floor(microtime(true) * 1000) - $started);
+            $this->progress['reader_ms'][$method]=($this->progress['reader_ms'][$method]??0)+$this->progress['request']['elapsed_ms'];
         }
     }
     /** Safe metadata only; elapsed time includes CCXT rate-limit waiting. */
     public function snapshotProgress(?int $now = null): array
     {
         $progress = $this->progress;
+        if ($this->httpStart && ($this->rest instanceof NdaxReadClient || $this->rest instanceof BitsoReadClient)) { $progress[$this->exchange.'_http']=$this->rest->sinceCounters($this->httpStart); }
         if ($progress['request']['in_flight'] ?? false) {
             $now ??= (int)floor(microtime(true) * 1000);
             $progress['request']['elapsed_ms'] = max(0, $now - $progress['request']['started_at_ms']);

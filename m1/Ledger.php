@@ -14,7 +14,13 @@ final class Ledger
     public const SCALE = 24;
     private const TABLES = ['markets', 'orders', 'operations', 'buys_vs_sells', 'checkpoints', 'signal_decisions'];
 
-    public function __construct(private readonly Database $database) {}
+    public function __construct(private readonly Database $database, private readonly ?\Closure $previewId=null) {}
+
+    /** Only the isolated inventory preview supplies a repeatable row identity. */
+    private function rowId(string $account,string $kind,string $key):string
+    {
+        return $this->previewId===null ? self::uuid() : ($this->previewId)($account,$kind,$key);
+    }
     public function database(): Database { return $this->database; }
 
     public static function uuid(): string
@@ -140,7 +146,7 @@ final class Ledger
             if (($options['allow_currency_roles'] ?? false) !== true && $this->one('SELECT id FROM markets WHERE account_id=? AND (base_currency=? OR quote_currency=?)', [$accountId, $quote, $base])) {
                 throw new RuntimeException('M1 does not yet support spending one market inventory as another market quote currency.');
             }
-            $marketId = $id ?? self::uuid();
+            $marketId = $id ?? $this->rowId($accountId,'market',$symbol);
             $lots = $options['opening_lots'] ?? [];
             if (!is_array($lots)) { throw new InvalidArgumentException('opening_lots must be an array.'); }
             // An initial wallet holding has unknown cost unless the operator supplied its basis.
@@ -257,7 +263,7 @@ final class Ledger
                 // Corrections must never reduce already committed lot allocations.
                 $this->marketState($market['id']);
             } else {
-                $id = self::uuid();
+                $id = $this->rowId($accountId,'order',$exchangeId);
                 $row['observations_json'] = self::json([$this->orderObservation($row)]);
                 $this->insert('orders', ['id' => $id] + $row);
             }
@@ -318,7 +324,7 @@ final class Ledger
                 }
                 if (bccomp($left, '0', self::SCALE) > 0) { throw new RuntimeException('Withdrawal exceeds attributable market inventory.'); }
             }
-            $id = self::uuid();
+            $id = $this->rowId($accountId,'operation',$exchangeId);
             $this->insert('operations', ['id' => $id] + $row + ['lot_consumptions_json' => self::json((object) $consumptions)]);
             $this->touch($accountId, $marketId);
             return $id;

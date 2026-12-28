@@ -15,6 +15,74 @@ class BitsoReadClient extends \ccxt\async\bitso
 {
     private ?\WeakMap $withdrawalFailures = null;
 
+    private array $counts=['http'=>0,'lists'=>0,'batches'=>0,'singles'=>0,'fallbacks'=>0];
+
+    public function httpCounters():array { return $this->counts; }
+
+    public function sinceCounters(array $before):array
+    {
+        $out=$this->counts;
+        foreach ($before as $key=>$value) { $out[$key]-=$value; }
+        return $out;
+    }
+
+    protected function do_fetch($url,$method='GET',$headers=null,$body=null)
+    {
+        ++$this->counts['http'];
+        $path=rtrim((string)parse_url($url,PHP_URL_PATH),'/');
+        if (str_ends_with($path,'/withdrawals')) {
+            ++$this->counts[preg_match('/(?:^|&)wids=/',(string)parse_url($url,PHP_URL_QUERY))?'batches':'lists'];
+        } elseif (str_ends_with(dirname($path),'/withdrawals')) {
+            ++$this->counts['singles'];
+        }
+        return parent::do_fetch($url,$method,$headers,$body);
+    }
+
+    /** Only the second authenticated BT lookup can be grouped. Never filter the history scan. */
+    private function internalDetails(array $page):array
+    {
+        $ids=[];
+        foreach ($page as $raw) {
+            if (!is_array($raw) || ($raw['status']??null)!=='complete' || isset($raw['fid'])
+                || isset($raw['details']['fee']) || isset($raw['details']['amount_to_send'])
+                || !is_string($raw['wid']??null) || !preg_match('/^[a-zA-Z0-9_-]{1,64}$/D',$raw['wid'])) { continue; }
+            foreach (['method','network','protocol','integration'] as $field) {
+                if (!is_string($raw[$field]??null) || strtolower($raw[$field])!=='bt') { continue 2; }
+            }
+            $ids[$raw['wid']]=$raw['wid'];
+        }
+        $out=[];
+        foreach (array_chunk($ids,25) as $group) {
+            if (count($group)<2) { continue; }
+            try {
+                $answer=await($this->privateGetWithdrawals(['wids'=>implode(',',$group)]));
+            } catch (\ccxt\ExchangeNotAvailable $error) {
+                // Some CCXT versions map an empty 403 to ExchangeNotAvailable.
+                $status=SyncDiagnostics::describe($error,'bitso')['http_status']??null;
+                if ($status===403) { throw new \ccxt\PermissionDenied('Bitso withdrawal batch HTTP 403'); }
+                if ($status===401) { throw new \ccxt\AuthenticationError('Bitso withdrawal batch HTTP 401'); }
+                throw $error;
+            } catch (\ccxt\NotSupported $error) {
+                $this->counts['fallbacks']+=count($group);
+                continue;
+            }
+            if (($answer['success']??null)!==true || !is_array($answer['payload']??null)
+                || !array_is_list($answer['payload']) || count($answer['payload'])>count($group)) {
+                throw new RuntimeException('Invalid Bitso batch withdrawal response.');
+            }
+            foreach ($answer['payload'] as $item) {
+                $wid=$item['wid']??null;
+                if (!in_array($wid,$group,true) || isset($out[$wid])) {
+                    throw new RuntimeException('Unexpected or duplicate Bitso batch withdrawal identity.');
+                }
+                $out[$wid]=$item;
+            }
+            // Missing rows use individual authenticated reads. Contradictions fail closed.
+            $this->counts['fallbacks']+=count($group)-count($answer['payload']);
+        }
+        return $out;
+    }
+
     public function describe(): array
     {
         return $this->deep_extend(parent::describe(), ['has' => ['fetchWithdrawals' => true]]);
@@ -191,6 +259,7 @@ class BitsoReadClient extends \ccxt\async\bitso
                 throw new RuntimeException('Bitso transfer history response is not a valid bounded payload list.');
             }
             $out = [];
+            $batchDetails=$kind==='withdrawal'?$this->internalDetails($response['payload']):[];
             $previousTimestamp = PHP_INT_MAX;
             foreach ($response['payload'] as $raw) {
                 if (!is_array($raw) || !isset($raw[$kind === 'deposit' ? 'fid' : 'wid'])
@@ -214,7 +283,7 @@ class BitsoReadClient extends \ccxt\async\bitso
                     $gross = Numbers::decimal($raw['amount'] ?? null);
                     $details = is_array($raw['details'] ?? null) ? $raw['details'] : [];
                     if (!isset($details['fee']) && !isset($details['amount_to_send'])) {
-                        $details = $this->withdrawalDetails($row, $gross, $raw);
+                        $details = $this->withdrawalDetails($row, $gross, $raw, $batchDetails[$raw['wid']]??null);
                     }
                     $fee = isset($details['fee']) ? Numbers::decimal($details['fee']) : null;
                     $net = isset($details['amount_to_send']) ? Numbers::decimal($details['amount_to_send']) : null;
@@ -249,7 +318,7 @@ class BitsoReadClient extends \ccxt\async\bitso
     }
 
     /** One bounded GET may supply fields omitted from the list; never guess a fee. */
-    private function withdrawalDetails(array &$listed, string $gross, array $raw): array
+    private function withdrawalDetails(array &$listed, string $gross, array $raw, ?array $batched=null): array
     {
         $credentials = [$this->apiKey, $this->secret, $this->password, $this->uid];
         $context = WithdrawalEvidenceError::withdrawalContext($listed, $gross)
@@ -262,7 +331,7 @@ class BitsoReadClient extends \ccxt\async\bitso
             }
             $context['phase'] = 'withdrawal_detail_lookup';
             $context['withdrawal_lookup_attempted'] = true;
-            $response = await($this->privateGetWithdrawalsWid(['wid' => rawurlencode(Normalize::id($listed['id']))]));
+            $response = $batched!==null ? ['success'=>true,'payload'=>[$batched]] : await($this->privateGetWithdrawalsWid(['wid' => rawurlencode(Normalize::id($listed['id']))]));
             if (!is_array($response) || ($response['success'] ?? null) !== true
                 || !is_array($response['payload'] ?? null) || !array_is_list($response['payload'])
                 || count($response['payload']) !== 1 || !is_array($response['payload'][0])) {

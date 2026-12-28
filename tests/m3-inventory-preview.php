@@ -116,6 +116,45 @@ try {
     failed(fn()=>$reconciler->validateInventory($id,$incomplete,$settings));
     check(hash_file('sha256',$path)===$hash, 'incomplete snapshots do not replace the previous preview');
 
+    // Reopen from disk after a failed preview. The complete t=2 group may be
+    // reused, but the next blocked group cannot be certified even partially.
+    $sequence=snapshot([operation('seed','deposit','4',1000),operation('first','withdrawal','1',2000),
+        operation('second','withdrawal','1',3000),operation('short','withdrawal','4',3000)]);
+    $run=function(array $batch,bool $fail)use($db,$id,$settings) {
+        $r=new Reconciler($db);
+        if ($fail) {
+            $error=failed(fn()=>$r->validateInventory($id,$batch,$settings));
+            check($error instanceof InventoryEvidenceError,'Soft H preserves chronological failure');
+        } else { $r->validateInventory($id,$batch,$settings); }
+        return $r->inventoryPreview($id)['soft_h'];
+    };
+    $first=$run($sequence,true);
+    check($first['published'] && $first['groups']===1 && $first['restored_receipts']===0,'Only complete groups before the gap are published');
+    $second=$run($sequence,true);
+    check($second['restored_receipts']===1 && $second['through']===$first['through'],'Reopened checkpoint restores only the verified prefix');
+    $journal=$path.'.soft-h.jsonl';
+    $original=file_get_contents($journal);
+    file_put_contents($journal,substr($original,0,-6));
+    check($run($sequence,true)['restored_receipts']===0,'Truncation forces full replay');
+    file_put_contents($journal,str_replace('"result":','"altered":',$original));
+    check($run($sequence,true)['restored_receipts']===0,'Altered receipt rejected before prefix reuse');
+    $changed=$sequence;
+    $changed['operations'][0]['amount']='3';
+    check($run($changed,true)['restored_receipts']===0,'Backdated inventory changes discard dependent matches');
+    $run($sequence,true);
+    $sequence['operations'][3]['amount']='1';
+    $fixed=$run($sequence,false);
+    check($fixed['groups']===2 && $fixed['restored_receipts']===1,'Correction advances the prefix through the final group');
+    $projection=static fn()=>readPreview($path)->query("SELECT exchange_operation_id,lot_consumptions_json,metadata_json FROM operations ORDER BY exchange_operation_id")->fetchAll(PDO::FETCH_ASSOC);
+    $normal=$projection();
+    check($run($sequence+['fixture_revision'=>2],false)['restored_end'] && $projection()===$normal,'Restored receipts preserve exact lot debits and accounting evidence');
+    file_put_contents($path,"damaged",FILE_APPEND);
+    $damaged=$run($sequence+['fixture_revision'=>4],false);
+    check(!$damaged['restored_end'] && $damaged['restored_receipts']===3 && $projection()===$normal,
+        'Damaged preview cannot be restored and verified journal still rebuilds exact projection');
+    unlink($journal);
+    check($run($sequence+['fixture_revision'=>3],false)['restored_receipts']===0 && $projection()===$normal,'Cold replay exactly matches restored preview');
+    check($ledger->accountSnapshot($id)===$before,'Replay journal never writes live financial state');
     $memory = new Database(':memory:'); $temporary = new InventoryPreview($memory,$id); $temporaryPath = $temporary->path;
     check(is_file($temporaryPath), 'in-memory fixtures still perform validation on disk');
     $temporary->close();

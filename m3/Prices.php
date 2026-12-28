@@ -21,6 +21,7 @@ final class Prices
     private array $loaded = [];
     private array $rates = [];
     private array $estimates = [];
+    private array $prepared=[];
     private int $started = 0;
     private int $finished = 0;
     private ?array $request = null;
@@ -28,7 +29,7 @@ final class Prices
     private bool $closed = false;
     private const CACHE_LIMIT = 4096;
 
-    public function __construct(private object $receiving, private array $account, private int $timeoutMs, private ?CoinGeckoMappings $mappings = null, private ?object $browser = null)
+    public function __construct(private object $receiving, private array $account, private int $timeoutMs, private ?CoinGeckoMappings $mappings = null, private ?object $browser = null, private ?HistoricalCandles $candles = null, private ?ExecutionRates $executions=null)
     {
         $this->providers[] = $receiving;
     }
@@ -44,15 +45,95 @@ final class Prices
             return $result;
         })();
     }
+    /** Resolve one bounded group in priority order. No lower tier sees resolved points. */
+    public function prime(array $points):void
+    {
+        $server=$this->mappings?->valuation();
+        if (!$server || $this->closed) { return; }
+        $exchange=$this->receiving->id??'';
+        $pending=[];
+        foreach ($points as [$base,$quote,$at]) {
+            if ($this->closed) { return; }
+            $key=$base.'/'.$quote.':'.$at;
+            if ($base===$quote || array_key_exists($key,$this->prepared)) { continue; }
+            $direct=$this->direct($this->receiving,$base,$quote,$at);
+            if ($direct!==null) { $this->remember($this->prepared,$key,$direct); }
+            else { $pending[$key]=[$base,$quote,$at]; }
+        }
+        if (!$pending || !$exchange) { return; }
+        $answers=$server->lookup($exchange,$pending,$this->candles);
+        $pending=array_diff_key($pending,$answers);
+        foreach ($pending as $key=>[$base,$quote,$at]) {
+            if ($this->closed) { return; }
+            $legs=$this->bridge($this->receiving,$base,$quote,$at);
+            if ($legs!==null) { $answers[$key]=$legs; unset($pending[$key]); }
+        }
+        foreach ($this->account['public_price_exchanges'] as $name) {
+            if (!$pending || $this->closed) { break; }
+            if ($name===$exchange) { continue; }
+            $extra=$server->lookup($name,$pending,$this->candles);
+            $answers+=$extra;
+            $pending=array_diff_key($pending,$extra);
+        }
+        foreach ($answers as $key=>$value) { $this->remember($this->prepared,$key,$value); }
+    }
+
+    private function load(object $provider):bool
+    {
+        $id=spl_object_id($provider);
+        if (!array_key_exists($id,$this->loaded)) {
+            $this->loaded[$id]=false;
+            try {
+                $this->read($provider->id??'exchange','load_markets',null,null,null,fn()=>$provider->load_markets());
+                $this->loaded[$id]=true;
+            } catch (Throwable) { return false; }
+        }
+        return $this->loaded[$id] && !$this->closed;
+    }
+
+    private function direct(object $provider,string $base,string $quote,int $at):?array
+    {
+        $fill=$provider===$this->receiving ? $this->executions?->rate($base,$quote,$at) : null;
+        $price=$fill??($this->load($provider)?$this->rate($provider,$base,$quote,$at):null);
+        if ($price===null) { return null; }
+        return $price+['source'=>($fill?'execution:':'ccxt:').$provider->id,'quote'=>$quote,
+            'at_ms'=>$at,'estimated'=>true,'semantics'=>FinancialSemantics::VERSION];
+    }
+
+    private function bridge(object $provider,string $currency,string $quote,int $timestamp):?array
+    {
+        $local=$provider===$this->receiving?$this->executions:null;
+        $loaded=$this->load($provider);
+        foreach (['USD','USDT','BTC'] as $bridge) {
+            if (in_array($bridge,[$currency,$quote],true)) { continue; }
+            $b=$local?->rate($bridge,$quote,$timestamp);
+            if (!$b && (!$loaded || (!isset($provider->markets[$bridge.'/'.$quote])
+                && !isset($provider->markets[$quote.'/'.$bridge])))) { continue; }
+            $a=$local?->rate($currency,$bridge,$timestamp)??($loaded?$this->rate($provider,$currency,$bridge,$timestamp):null);
+            if (!$a) { continue; }
+            $b??=$this->rate($provider,$bridge,$quote,$timestamp);
+            if (!$b) { continue; }
+            $price=Numbers::decimal(bcmul($a['price'],$b['price'],24));
+            if (bccomp($price,'0',24)<=0) { continue; }
+            $execution=$a['method']==='execution_vwap'||$b['method']==='execution_vwap';
+            return ['price'=>$price,'legs'=>[$a,$b],'requires_confirmation'=>($a['requires_confirmation']||$b['requires_confirmation']),
+                'semantics'=>FinancialSemantics::VERSION,'source'=>($execution?'execution:':'ccxt:').$provider->id,
+                'quote'=>$quote,'via'=>$bridge,'at_ms'=>$timestamp,'estimated'=>true];
+        }
+        return null;
+    }
+
     private function lookup(string $currency, string $quote, int $timestamp): ?array
     {
         if ($this->closed) { return null; }
         if ($currency === $quote) {
             return ['price' => '1','source' => 'quote_currency','quote' => $quote,'at_ms' => $timestamp,'estimated' => true];
         }
+        $point=$currency.'/'.$quote.':'.$timestamp;
+        if (isset($this->prepared[$point])) { return $this->prepared[$point]; }
         // Keep public clients for this snapshot: load their markets once, not for every deposit.
         foreach ($this->account['public_price_exchanges'] as $name) {
-            if (isset($this->created[$name])) { continue; }
+            if ($name===($this->receiving->id??null) || isset($this->created[$name])) { continue; }
             $class = '\\ccxt\\async\\'.$name;
             if (!class_exists($class)) { continue; }
             $client = new $class(['enableRateLimit' => true,'timeout' => $this->timeoutMs,'number' => 'strval']);
@@ -61,28 +142,8 @@ final class Prices
         }
         foreach ($this->providers as $provider) {
             if ($this->closed) { return null; }
-            $id = spl_object_id($provider);
-            try {
-                if (!array_key_exists($id, $this->loaded)) {
-                    $this->loaded[$id] = false;
-                    $this->read($provider->id ?? 'exchange', 'load_markets', null, null, null, fn () => $provider->load_markets());
-                    $this->loaded[$id] = true;
-                }
-                if (!$this->loaded[$id]) { continue; }
-                $price = $this->rate($provider, $currency, $quote, $timestamp);
-                if ($price !== null) {
-                    return $price+['source'=>'ccxt:'.$provider->id,'quote'=>$quote,'at_ms'=>$timestamp,'estimated'=>true,'semantics'=>FinancialSemantics::VERSION];
-                }
-                foreach (['USD','USDT','BTC'] as $bridge) {
-                    if (in_array($bridge, [$currency,$quote], true)) { continue; }
-                    $a = $this->rate($provider, $currency, $bridge, $timestamp);
-                    if ($a === null) { continue; } // A missing first leg cannot be repaired by fetching the second.
-                    $b = $this->rate($provider, $bridge, $quote, $timestamp);
-                    if ($b !== null) {
-                        return ['price' => Numbers::decimal(bcmul($a['price'], $b['price'], 24)),'legs'=>[$a,$b],'requires_confirmation'=>($a['requires_confirmation']||$b['requires_confirmation']),'semantics'=>FinancialSemantics::VERSION,'source' => 'ccxt:'.$provider->id,'quote' => $quote,'via' => $bridge,'at_ms' => $timestamp,'estimated' => true];
-                    }
-                }
-            } catch (Throwable) { /* Next source; never substitute today's price. */ }
+            $price=$this->direct($provider,$currency,$quote,$timestamp)??$this->bridge($provider,$currency,$quote,$timestamp);
+            if ($price!==null) { return $price; }
         }
         if ($this->mappings !== null) { await($this->mappings->ready()); }
         $exchange = $this->receiving->id ?? '';
@@ -122,8 +183,15 @@ final class Prices
                 if (!array_key_exists($key, $this->rates)) {
                     $price = null;
                     try {
-                        $bars = $this->read($client->id ?? 'exchange', 'fetch_ohlcv', $symbol, $period, $start,
-                            fn () => $client->fetch_ohlcv($symbol, $period, $start, 2));
+                        $scope = $this->candles?->scope($client,$symbol,$period,$start,$width);
+                        $bars = $this->candles?->read($scope,$start);
+                        if ($bars===null && $this->candles?->outside($scope,$start,$width)) { $bars=[]; }
+                        if ($bars === null) {
+                            $bars = $this->read($client->id ?? 'exchange', 'fetch_ohlcv', $symbol, $period, $start,
+                                fn () => $client->fetch_ohlcv($symbol, $period, $start, 2));
+                            if (!$this->closed) { $this->candles?->save($scope,$start,$width,$bars); }
+                            if (!$this->closed && is_array($bars) && $bars) { $this->candles?->outside($scope,$start,$width,$bars); }
+                        }
                         foreach ($bars as $bar) {
                             if ((int)$bar[0] !== $start) { continue; }
                             $p = Numbers::decimal($bar[1]);

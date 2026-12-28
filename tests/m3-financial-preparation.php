@@ -5,8 +5,8 @@ require_once dirname(__DIR__).'/vendor/autoload.php';
 require_once dirname(__DIR__).'/m1/bootstrap.php';
 
 use React\Promise\Deferred;
-use Trademinator\Client\M1\{Database,Ledger};
-use Trademinator\Client\M3\{Accounting,FinancialGeneration,FinancialLease,FinancialPreparation,
+use Trademinator\Client\M1\{Backup,Database,Ledger};
+use Trademinator\Client\M3\{Accounting,HardPoints,FinancialGeneration,FinancialLease,FinancialPreparation,
     FinancialPreparationBusy,MovementDecisions,Numbers,Reconciler,Runtime,Settings};
 use function React\Async\await;
 use function React\Promise\resolve;
@@ -68,6 +68,41 @@ final class PreparationPrices
 }
 
 $time=1700000000000;
+// A deposit may already be behind a hard point when a sender first connects.
+$root=sys_get_temp_dir().'/late-fx-'.bin2hex(random_bytes(8));
+Backup::ensureDirectory($root);
+try {
+    $db=new Database(':memory:');$ledger=new Ledger($db);
+    $target=$ledger->createAccount('fixture','Archived target');
+    $market=$ledger->registerMarket($target,'BTC/USD','BTC','USD');
+    $source=$ledger->createAccount('fixture','Late CAD sender',null,['BTC'=>'1']);
+    $ledger->registerMarket($source,'BTC/CAD','BTC','CAD',null,['opening_lots'=>[
+        ['id'=>'origin','quantity'=>'1','unit_cost'=>'100','acquired_at'=>'2020-01-01T00:00:00Z']]]);
+    $settings=Settings::validate(['accounts'=>[policy($source,'CAD'),policy($target)]]);
+    [$sp,$tp]=$settings['accounts'];
+    $initial=batch([operation('old','deposit','BTC','1',$time,'late-hash')],['BTC'=>'1'],$time+1000);
+    $initial['prices']['deposit:old']=['price'=>'99','source'=>'fixture','quote'=>'USD'];
+    $r=new Reconciler($db);
+    $r->apply($target,$initial,$tp);
+    $hard=new HardPoints($db,$root);
+    $point=$hard->capture($target);
+    $initial['at_ms']=$point['cutoff_ms']+1;
+    $hard->verifyPending($target,$initial);
+    $hard->promote($target,$point['token']);
+    $file=$root.'/hard-points/'.$target.'/'.$point['id'].'/hard.json';
+    $hash=hash_file('sha256',$file);
+    $r->apply($source,batch([operation('late','withdrawal','BTC','1',$time-500,'late-hash')],[],$time+2000),$sp);
+    $service=new FinancialPreparation($db,$settings,$root);
+    $suffix=batch([],['BTC'=>'1'],$point['cutoff_ms']+2000);
+    $suffix['since_ms']=$point['cutoff_ms']+1;
+    $prices=new PreparationPrices(['CAD/USD'=>'0.75']);
+    $prepared=await($service->prepare($target,$suffix,$tp,$prices));
+    $result=$service->apply($target,$prepared,$tp);
+    check($result['reconciled'] && $ledger->marketLots($market)[0]['unit_cost']==='75'
+        && hash_file('sha256',$file)===$hash,'late FX restores exact archived transfer cost without rewriting the hard point');
+    $service->close();
+} finally { Backup::removeTree($root); }
+
 $db=new Database(':memory:');$ledger=new Ledger($db);$sql=new Accounting($db);
 $source=$ledger->createAccount('fixture','Sender',null,['CAD'=>'500']);
 $sourceMarket=$ledger->registerMarket($source,'BTC/CAD','BTC','CAD');
@@ -85,7 +120,13 @@ foreach ([['1','100','1'],['2','110','2']] as $index=>[$amount,$price,$fee]) {
 $out=operation('out','withdrawal','BTC','2.5',$time+3000,'shared-transfer',[['currency'=>'BTC','cost'=>'0.1']]);
 $sent=batch([$out],['BTC'=>'0.4','CAD'=>'177'],$time+4000,$fills);
 $sent=await($service->prepare($source,$sent,$sourcePolicy,null));
+$early=batch([operation('in','deposit','BTC','2.5',$time+3500,'shared-transfer')],['BTC'=>'2.5'],$time+5000);
+$beforeSender=await($service->prepare($target,$early,$targetPolicy,new PreparationPrices(['BTC/USD'=>'999'])));
+check(!$service->planChanged($target,$beforeSender) && empty($beforeSender['transfer_rates']),
+    'unmatched deposit needs no transfer quote');
 check($service->apply($source,$sent,$sourcePolicy)['reconciled'],'shared preparation ingests actual BUY fees and the separate withdrawal expense');
+check($service->planChanged($target,$beforeSender),
+    'newly published matching withdrawal requires repricing even when original quote set was empty');
 $in=operation('in','deposit','BTC','2.5',$time+3500,'shared-transfer');
 $received=batch([$in],['BTC'=>'2.5'],$time+5000);
 $prices=new PreparationPrices(['BTC/USD'=>'999','CAD/USD'=>'0.75']);$progress=[];
@@ -94,6 +135,17 @@ $prepared=await($service->prepare($target,$received,$targetPolicy,$prices,
 check($prepared['prices'][$in['id']]['price']==='999'
     && $prepared['transfer_rates'][$in['id']]['CAD']['price']==='0.75',
     'funded preparation obtains historical deposit and source-quote evidence');
+// A changed source receipt must invalidate only the tentative pricing work.
+try {
+    $db->transaction(function() use($db,$service,$target,$prepared,$targetPolicy) {
+        $db->pdo()->exec("UPDATE operations SET lot_consumptions_json='{}' WHERE kind='withdrawal'");
+        $service->apply($target,$prepared,$targetPolicy);
+        throw new RuntimeException('Stale transfer plan accepted');
+    });
+} catch (RuntimeException $error) {
+    check($error->getMessage()==='Transfer pricing dependencies changed during preparation.',
+        'changed withdrawal consumption rejects prepared FX before attribution');
+}
 $result=$service->apply($target,$prepared,$targetPolicy);
 check($result['reconciled'] && $ledger->accountState($target)['reconciled']
     && $result['prepared_revision']===$db->revision($target),
@@ -348,6 +400,23 @@ check($readers[$first]->calls===2 && $readers[$second]->calls===1
     'independent owners keep the second capture running through a first-account retry');
 $readers[$second]->pending->resolve(batch([],[],$now+2001));
 $runtime->close();
+
+// Queue only the first capture. The first reader stays active as the second starts.
+$oldGap=getenv('TRADEMINATOR_STARTUP_GAP_MS');
+try {
+    putenv('TRADEMINATOR_STARTUP_GAP_MS=5000');
+    $db=new Database(':memory:');$ledger=new Ledger($db);
+    $a=$ledger->createAccount('fixture','A');$b=$ledger->createAccount('fixture','B');
+    $settings=Settings::validate(['accounts'=>[policy($a),policy($b)]]);
+    $readers=[$a=>new WaitingSnapshot(),$b=>new WaitingSnapshot()];
+    $runtime=new Runtime($db,$settings,fn($exchange,$all,$account)=>$readers[$account['account_id']]);
+    $runtime->tick($now);$runtime->tick($now+4999);
+    check($readers[$a]->calls===1 && !$readers[$b]->calls,'startup deadline gates only queued REST work');
+    $runtime->tick($now+5000);
+    check($readers[$b]->calls===1 && $runtime->status()['accounts'][$a]['sync']['in_progress'],
+        'staggered captures still overlap');
+    $runtime->close();
+} finally { putenv('TRADEMINATOR_STARTUP_GAP_MS'.($oldGap===false?'':'='.$oldGap)); }
 
 // The slow capture must survive repeated failures of an independent peer.
 foreach ([false,true] as $changeRevision) {

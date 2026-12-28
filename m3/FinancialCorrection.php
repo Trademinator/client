@@ -111,6 +111,7 @@ final class FinancialCorrection
         $reference=['file'=>basename($file),'sha256'=>hash_file('sha256',$file),'semantics'=>FinancialSemantics::VERSION,'reason'=>$plan['reason']];
         $this->db->transaction(function()use($prepared,$report,$reference):void{
             if($this->fingerprint()!==$report['fingerprint']){throw new RuntimeException('Financial review changed before commit.');}
+            HistoricalCandles::invalidate($this->dataDir);
             (new History($this->db,$this->dataDir))->apply($prepared['database'],$report['plan']['reason'],true);
             $math=new Accounting($this->db);
             foreach($math->rows('SELECT id,hard_t0_json FROM exchange_accounts') as $account){

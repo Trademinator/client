@@ -24,11 +24,15 @@ final class Reconciler
     {
         if ($this->db !== $database) { throw new RuntimeException('Financial reconciler belongs to another ledger.'); }
     }
-    public function invalidate(string $account, ?string $expectedGeneration = null): string
+    public function invalidate(string $account, ?string $expectedGeneration = null, ?string &$previous = null): string
     {
-        $generation = FinancialGeneration::advance($this->db, $account, $expectedGeneration);
+        $generation = FinancialGeneration::advance($this->db, $account, $expectedGeneration, $previous);
         $this->accounting->execute('UPDATE exchange_accounts SET reconciled_revision=NULL,reconciled_at=NULL WHERE id=?', [$account]);
         return $generation;
+    }
+    public function symbols(string $account): array
+    {
+        return array_column($this->accounting->rows('SELECT symbol FROM markets WHERE account_id=?', [$account]), 'symbol');
     }
     public function context(string $account, array $settings): array
     {
@@ -44,7 +48,7 @@ final class Reconciler
             $market = $this->accounting->rows('SELECT symbol FROM markets WHERE id=?', [$order['market_id']])[0];
             $orders[$order['exchange_order_id']] = $market['symbol'];
         }
-        return ['since_ms' => $since,'known_orders' => $orders,'symbols' => array_column($this->accounting->rows('SELECT symbol FROM markets WHERE account_id=?', [$account]), 'symbol')];
+        return ['since_ms' => $since,'known_orders' => $orders,'symbols' => $this->symbols($account)];
     }
     /** Only reuse a completed NDAX order when the fresh account scan reproduces every fill. */
     public function matchingFill(string $account, string $id, string $symbol, array $observed): ?array
@@ -67,6 +71,36 @@ final class Reconciler
             'status'=>'filled', 'amount'=>$row['quantity'], 'filled'=>$row['filled_quantity'],
             'price'=>$row['price'], 'cost'=>$row['cost_amount'], 'timestamp'=>Numbers::ms($row['occurred_at']),
             'client_order_id'=>$meta['client_order_id'] ?? null];
+    }
+
+    /** Fresh terminal status is mandatory. Only avoid the duplicate fill list. */
+    public function cancelledFillsMatch(string $account,array $order,array $observed):bool
+    {
+        if (!$observed || $order['status']!=='cancelled' || bccomp($order['filled'],'0',24)<=0
+            || bccomp($order['filled'],$order['amount'],24)>=0) { return false; }
+        $row=$this->accounting->rows("SELECT o.* FROM orders o JOIN markets m
+            ON m.id=o.market_id AND m.account_id=o.account_id
+            WHERE o.account_id=? AND o.exchange_order_id=? AND m.symbol=? AND o.status='cancelled'",
+            [$account,$order['id'],$order['symbol']])[0]??null;
+        if (!$row || $row['side']!==$order['side'] || $row['order_type']!==$order['type']
+            || Numbers::ms($row['occurred_at'])!==$order['timestamp']
+            || bccomp($row['quantity'],$order['amount'],24)!==0
+            || bccomp($row['filled_quantity'],$order['filled'],24)!==0
+            || ($order['price']!==null && bccomp($order['price'],'0',24)>0 && bccomp($order['price'],$row['price'],24)!==0)
+            || ($order['cost']!==null && bccomp($order['cost'],$row['cost_amount'],24)!==0)) { return false; }
+        $meta=Numbers::decode($row['metadata_json'])['m3']??[];
+        $fills=$meta['fills']??[];
+        if (($meta['submission']??null)!=='confirmed' || ($meta['client_order_id']??null)!==$order['client_order_id']
+            || count($fills)!==count($observed)) { return false; }
+        $quantity=$cost='0';
+        foreach ($observed as $trade) {
+            if (($fills[$trade['id']]??null)!==$trade || $trade['order']!==$order['id']
+                || $trade['symbol']!==$order['symbol'] || $trade['side']!==$order['side']) { return false; }
+            unset($fills[$trade['id']]);
+            $quantity=Numbers::add($quantity,$trade['amount']);
+            $cost=Numbers::add($cost,$trade['cost']);
+        }
+        return !$fills && bccomp($quantity,$order['filled'],24)===0 && bccomp($cost,$row['cost_amount'],24)===0;
     }
 
     /** Quantity attribution is independent of prices; reject it before expensive public lookups. */
@@ -97,11 +131,26 @@ final class Reconciler
             $this->inventoryPreviews[$account]['stage'] = 'copy_account';
             $copy = $preview->database();
             $preview->copyFrom($this->db,$account,(new ReplayScope($this->db))->previewMarkets($account,$batch));
-            $accounting = new Accounting($copy);
+            $accounting = new Accounting($copy,$preview);
             $this->inventoryPreviews[$account]['stage'] = 'ingest';
             $accounting->ingest($account, $batch, $settings);
             $this->inventoryPreviews[$account]['stage'] = 'rebuild';
-            $accounting->rebuild($account);
+            $soft=SoftH::open($this->db,$preview,$account,$settings);
+            try {
+                unset($accounting,$copy);
+                if (!$soft?->restore($preview)) {
+                    $accounting=new Accounting($preview->database(),$preview);
+                    $accounting->replayPreview($account,$soft);
+                    $soft?->publish($preview);
+                }
+            } catch (InventoryEvidenceError $error) {
+                // Only groups completed before the blocked timestamp are eligible.
+                $soft?->publish();
+                throw $error;
+            } finally {
+                if ($soft) { $this->inventoryPreviews[$account]['soft_h']=$soft->stats(); }
+                unset($soft);
+            }
             $this->inventoryPreviews[$account]['stage'] = 'resolve_reviews';
             (new MovementReviews($this->db))->resolveInventoryGaps($account);
             $passed = true;
@@ -119,9 +168,9 @@ final class Reconciler
         }
     }
     public function inventoryPreview(string $account): ?array { return $this->inventoryPreviews[$account] ?? null; }
-    public function apply(string $account, array $batch, array $settings): array
+    public function apply(string $account, array $batch, array $settings, ?string $expectedGeneration=null): array
     {
-        $generation = $this->invalidate($account);
+        $generation = $this->invalidate($account, $expectedGeneration);
         if (($batch['complete'] ?? false) !== true) {
             throw new RuntimeException('Incomplete exchange snapshot.');
         }
