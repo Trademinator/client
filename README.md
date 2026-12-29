@@ -6,7 +6,7 @@ password with `php bin/client.php web-setup --config=config.local.json` and find
 its local URL with `php bin/client.php instances`. Web access does not authorize
 orders. Existing paper and exchange settings remain in effect.
 
-See the [Client milestone plan](docs/M-PLAN.md) for M6.3. The [shared capability catalogue and parity tests](docs/M6.3A.md) are implemented; pairing and operator management (M6.3B) is next.
+See the [Client milestone plan](docs/M-PLAN.md) for M6.3. The [shared capability catalogue and parity tests](docs/M6.3A.md) are implemented; [operator management and scoped reports (M6.3B/C)](docs/M6.3BC.md) are implemented. Work pauses before M6.3D for the separate Telegram Proxy project.
 
 ## Permanent interface requirements
 

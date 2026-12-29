@@ -14,6 +14,7 @@ final class Foundation
     private ?Listener $listener = null;
     private ?Instances $instances = null;
     private ?Auth $auth = null;
+    private ?Operators $operators = null;
     private ?Languages $languages = null;
     private Activity $activity;
     private array $subscriptions = [];
@@ -46,6 +47,7 @@ final class Foundation
         $this->state = 'unavailable';
         $dir = Settings::directory($this->config->dataDir);
         $this->auth = new Auth($dir);
+        $this->operators = new Operators($dir);
         $this->languages = new Languages($dir);
         $this->instances = new Instances($dir, $web);
         $this->listener = $this->instances->listen(fn(int $port) => new Listener(
@@ -114,9 +116,20 @@ final class Foundation
             ])) + ['version'=>self::VERSION],
             'commands' => ['commands'=>Registry::describe(), 'aliases'=>array_keys($this->config->commandAliases)],
             'instances.list' => Instances::discover([]),
-            'activity.history' => ['events'=>array_map(Visibility::event(...),$this->activity->history($args, $interface === 'cli' ? 114688 : 196608))],
+            'activity.history' => ['events'=>array_map(Visibility::event(...),$this->activityHistory($args, $interface))],
             default => throw new RuntimeException('unknown_command'),
         };
+    }
+
+    private function activityHistory(array $args,string $interface):array
+    {
+        $events=$this->activity->history($args,$interface==='cli'?114688:196608);
+        foreach ($this->operators?->activity()??[] as $event) {
+            $event['severity']=$event['level'];$event['exchange']=null;$event['market']=null;
+            if ($this->visible($event) && Activity::matches($event,Activity::filters($args))) { $events[]=$event; }
+        }
+        usort($events,static fn($a,$b)=>strcmp($a['at'],$b['at']));
+        return array_slice($events,-($args['limit']??100));
     }
 
     public function request(string $id, #[\SensitiveParameter] array $request): array
@@ -136,25 +149,64 @@ final class Foundation
             $level = Registry::validate($command, $args, 'web');
             if ($level !== 'public') { $this->auth->authorize($id, $level, $args); }
             $data = $this->execute($id, $command, $args);
+            if (in_array($command,['operators.approve','operators.update','operators.revoke','operators.context.set'],true)) {
+                foreach (array_keys($this->subscriptions) as $client) {
+                    try { $this->auth->session((string)$client);$this->listener?->send((string)$client,['v'=>1,'event'=>'operators.changed']); }
+                    catch (Throwable) { $this->disconnect((string)$client); }
+                }
+            }
             return $reply + ['ok'=>true,'data'=>$data];
         } catch (Throwable $error) {
+            if (is_string($request['command']??null)&&str_starts_with($request['command'],'operators.')) {
+                try { $this->operators?->record('admin','','request','denied'); } catch (Throwable) {}
+            }
             $code = $error instanceof \InvalidArgumentException ? 'invalid_arguments' : $error->getMessage();
             if (!in_array($code, ['invalid_request','invalid_arguments','unknown_command','missing_argument',
                 'authentication_failed','authentication_required','authentication_unavailable','forbidden',
-                'rate_limited','reauthentication_required','confirmation_required','review_busy','review_stale','review_unavailable','csv_invalid','csv_range','csv_conflict','visual_unavailable','visual_busy','chart_unavailable','history_unavailable'], true)) { $code = 'request_failed'; }
+                'operator_denied','operator_conflict','pairing_unavailable','report_unavailable','rate_limited','reauthentication_required','confirmation_required','review_busy','review_stale','review_unavailable','csv_invalid','csv_range','csv_conflict','visual_unavailable','visual_busy','chart_unavailable','history_unavailable'], true)) { $code = 'request_failed'; }
             return $reply + ['ok'=>false,'error'=>$code];
         }
+    }
+
+    private function operatorReports(string $id):OperatorReports
+    {
+        return new OperatorReports($this->operators,fn(string $command,array $args):array=>$this->execute($id,$command,$args),$this->instances->identity());
     }
 
     private function execute(string $id, string $command, #[\SensitiveParameter] array $args): array
     {
         switch ($command) {
+            case 'operators.list':
+                return $this->operators->listing();
+            case 'operators.pair':
+            case 'operators.approve':
+            case 'operators.update':
+            case 'operators.revoke':
+            case 'operators.context.set':
+                if (($args['confirm']??false)!==true) { throw new RuntimeException('confirmation_required'); }
+                if ($command==='operators.pair') { return $this->operators->begin(); }
+                if ($command==='operators.approve') {
+                    return $this->operators->approve($args['pairing']??'',$args['identity']??'',$args['label']??'',$args['policy']??[]);
+                }
+                if ($command==='operators.update') {
+                    return $this->operators->update($args['identity']??'',$args['revision']??0,$args['label']??'',$args['policy']??[]);
+                }
+                if ($command==='operators.revoke') { return $this->operators->revoke($args['identity']??'',$args['revision']??0); }
+                return $this->operatorReports($id)->context($args['identity']??'',$args['revision']??0,$args['context']??[]);
+            case 'operators.audit':
+                return ['events'=>$this->operators->history($args['identity']??null,$args['warnings']??false)];
+            case 'operators.targets':
+                return $this->operatorReports($id)->targets($args['identity']??'',$args['revision']??0);
+            case 'operators.report':
+                return $this->operatorReports($id)->read($args['identity']??'',$args['revision']??0,$args['report']??'',$args['filters']??[]);
+            case 'operators.context':
+                return $this->operatorReports($id)->context($args['identity']??'',$args['revision']??0);
             case 'hello':
                 $locale = Languages::locale($args['locale'] ?? $this->config->webUi['locale']);
                 return [
                     'instance'=>$this->instances->identity(), 'configured'=>$this->auth->configured(),
                     'totp'=>$this->auth->totpEnabled(), 'locale'=>$locale,
-                    'market_refresh'=>$this->marketRefresh !== null,
+                    'market_refresh'=>$this->marketRefresh !== null, 'operator_management'=>true,
                     'locales'=>$this->languages->available(), 'messages'=>$this->languages->catalog($locale),
                 ];
             case 'auth.login':

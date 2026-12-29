@@ -130,7 +130,7 @@ try {
     protocolError($call('b', 'activity.history', ['limit'=>0]), 'invalid_arguments', 'activity.history');
     protocolError($call('b', 'activity.subscribe', ['severity'=>'bogus']), 'invalid_arguments', 'activity.subscribe');
     $history = protocolData($call('b', 'warnings', ['pair'=>'XRP/USD']), 'warnings');
-    $subscribed = protocolData($call('b', 'activity.subscribe'), 'activity.subscribe');
+    $subscribed = protocolData($call('b', 'activity.subscribe', ['severity'=>'warning','market'=>'XRP/USD']), 'activity.subscribe');
     protocolCheck(count($history['events']) === 1 && $history === $subscribed
         && $history['events'][0]['event'] === 'account_review', 'filters and severity policy agree on history and initial subscription');
     $events = json_encode($history);

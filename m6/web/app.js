@@ -92,6 +92,10 @@ function receive(event) {
     let message;
     try { message = JSON.parse(event.data); } catch { socket.close(); return; }
     if (message?.v !== 1) return;
+    if (message.event === 'operators.changed') {
+        OperatorUI.invalidate();
+        return;
+    }
     if (message.event === 'activity') {
         if (active) operations.changed();
         if (active && !paused) appendEvent(message.data);
@@ -201,6 +205,7 @@ function connect() {
 
 function lock() {
     active = false;
+    OperatorUI.reset();
     operations.reset();
     el("order-detail")?.remove();
     pendingCommercial = null;
@@ -239,6 +244,7 @@ function enter() {
     el('nav-toggle').hidden = el('workspace').hidden = el('logout').hidden = false;
     syncNavigation();
     operations.open('dashboard');
+    if (hello.operator_management) OperatorUI.start({rpc,instance:hello.instance,active:()=>active,mutate:operatorMutation});
     updateStatus().catch(report);
     statusTimer = setInterval(() => {
         updateStatus().catch(report);
@@ -302,7 +308,7 @@ function showInstance(show) {
     el('stream').hidden = show;
     el(show ? 'instance-tab' : 'activity-tab').setAttribute('aria-current', 'page');
     el(show ? 'activity-tab' : 'instance-tab').removeAttribute('aria-current');
-    if (show) refresh().catch(report);
+    if (show) { refresh().catch(report); if(hello.operator_management) OperatorUI.open().catch(report); }
 }
 el('activity-tab').onclick = () => showInstance(false);
 el('instance-tab').onclick = () => showInstance(true);
@@ -425,6 +431,10 @@ el('verify').onsubmit = async event => {
         await rpc('auth.reauthenticate', proof('admin-'));
         if (!el('reauth').open || id !== targetSession || action !== pendingCommercial) return;
         if (action) {
+            if (action.command.startsWith('operators.')) {
+                const result=await rpc(action.command,action.args);
+                el('reauth').close();action.done(result);return;
+            }
             if (action.command==='reviews.action' || action.command==='reviews.import') {
                 await rpc(action.command,action.args);
                 if (active && el('reauth').open && pendingCommercial===action) {
@@ -521,6 +531,10 @@ async function refreshNews() {
     for (const row of data.recent) log.append(text('p', [row.mode, row.exchange, row.symbol, row.selected_period,
         stamp(row.execute_at_ms), row.trigger, row.state, row.result].filter(Boolean).join(' · ')));
     panel.append(log);
+}
+function operatorMutation(command,args,done) {
+    pendingCommercial={command,args:{...args,confirm:true},done};targetSession=null;
+    displayError('reauth-error');el('reauth').showModal();
 }
 async function commercialAction(command, args) {
     try {

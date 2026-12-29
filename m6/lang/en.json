@@ -493,5 +493,15 @@
     "ui.performance_help": "Realized profit covers verified matched sales. Portfolio returns also reflect wallet value and external contributions. Missing prices or costs are excluded and reported below.",
     "ui.latest_activity": "Latest activity",
     "ops.last_signal": "Last signal",
-    "command.wallets_activity": "Read recent order activity for a wallet without changing balances or orders."
+    "command.wallets_activity": "Read recent order activity for a wallet without changing balances or orders.",
+    "command.operators_list": "Operators list",
+    "command.operators_pair": "Operators pair",
+    "command.operators_approve": "Operators approve",
+    "command.operators_update": "Operators update",
+    "command.operators_revoke": "Operators revoke",
+    "command.operators_audit": "Operators audit",
+    "command.operators_targets": "Operators targets",
+    "command.operators_report": "Operators report",
+    "command.operators_context": "Operators context",
+    "command.operators_context_set": "Operators context set"
 }

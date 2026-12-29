@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "baseline": "eac664f",
+  "baseline": "36143de",
   "purpose": "Descriptive capability inventory; never authorization or dispatch. screen means equivalent visible information, not a Telegram transport format.",
   "capabilities": [
     {
@@ -2889,33 +2889,36 @@
       "id": "planned.operators.pairing",
       "kind": "gap",
       "help": "Pair, approve, revoke and manage individual operators",
-      "service": "unavailable: shared scoped service/workflow not implemented",
-      "proof": "unavailable: daemon and per-user proof design required",
-      "disclosure": "Daemon authorization and Visibility filtering remain authoritative; metadata grants no access.",
-      "remote_allowed": true,
+      "service": "M6/Operators",
+      "proof": "read / reauth for administrator changes",
+      "disclosure": "Pairing creation and explicit approval after a verified transport claim; claim transport remains M6.3D",
+      "remote_allowed": false,
       "backlog": ["W2"],
       "evidence": [
         {
-          "path": "docs/WEBUI-PARITY.md",
-          "needle": "W2"
+          "path": "m6/web/operators.js",
+          "needle": "operator-approve"
+        },
+        {
+          "path": "tests/m63bc.php",
+          "needle": "operator_denied"
         }
       ],
       "interfaces": {
         "web": {
-          "status": "planned",
-          "equivalent": "WebUI Pair, approve, revoke and manage individual operators",
-          "milestone": "M6.3B"
+          "status": "implemented",
+          "equivalent": "Pairing creation and explicit approval after a verified transport claim; claim transport remains M6.3D",
+          "guards": ["read"]
         },
         "telegram": {
-          "status": "planned",
-          "equivalent": "Telegram subset after shared daemon service and WebUI parity",
-          "milestone": "M6.3D",
-          "guards": ["unavailable: daemon and per-user proof design required", "per-user-grant", "scoped-disclosure"]
+          "status": "unavailable",
+          "equivalent": "Approval and grant administration are local WebUI only; verified remote claims arrive in M6.3D"
         },
         "text": {
           "status": "planned",
           "equivalent": "Text controls and tables preserving pair, approve, revoke and manage individual operators; same service, scope, data and export formats.",
-          "milestone": "Text UI"
+          "milestone": "Text UI",
+          "guards": ["read"]
         },
         "cli": {
           "status": "unavailable",
@@ -2928,7 +2931,7 @@
         "batches": [],
         "fields": ["operator", "identities", "grants", "roles", "restrictions"],
         "formats": ["screen"],
-        "guards": ["unavailable: daemon and per-user proof design required"],
+        "guards": ["read"],
         "format_fields": {
           "screen": ["operator", "identities", "grants", "roles", "restrictions"]
         }
@@ -3036,33 +3039,38 @@
       "id": "planned.operators.audit",
       "kind": "gap",
       "help": "Redacted command history, denials, attribution and delivery warnings",
-      "service": "unavailable: shared scoped service/workflow not implemented",
-      "proof": "unavailable: daemon and per-user proof design required",
-      "disclosure": "Daemon authorization and Visibility filtering remain authoritative; metadata grants no access.",
+      "service": "M6/Operators::history / M6/Foundation::activityHistory",
+      "proof": "read / reauth for administrator changes",
+      "disclosure": "Redacted operator journal and warnings, also projected into authenticated Activity",
       "remote_allowed": true,
       "backlog": ["W4"],
       "evidence": [
         {
-          "path": "docs/WEBUI-PARITY.md",
-          "needle": "W4"
+          "path": "m6/web/operators.js",
+          "needle": "operator-audit"
+        },
+        {
+          "path": "tests/m63bc.php",
+          "needle": "operator_denied"
         }
       ],
       "interfaces": {
         "web": {
-          "status": "planned",
-          "equivalent": "WebUI Redacted command history, denials, attribution and delivery warnings",
-          "milestone": "M6.3B"
+          "status": "implemented",
+          "equivalent": "Redacted operator journal and warnings, also projected into authenticated Activity",
+          "guards": ["read"]
         },
         "telegram": {
           "status": "planned",
           "equivalent": "Telegram subset after shared daemon service and WebUI parity",
           "milestone": "M6.3D",
-          "guards": ["unavailable: daemon and per-user proof design required", "per-user-grant", "scoped-disclosure"]
+          "guards": ["read", "per-user-grant", "scoped-disclosure"]
         },
         "text": {
           "status": "planned",
           "equivalent": "Text controls and tables preserving redacted command history, denials, attribution and delivery warnings; same service, scope, data and export formats.",
-          "milestone": "Text UI"
+          "milestone": "Text UI",
+          "guards": ["read"]
         },
         "cli": {
           "status": "unavailable",
@@ -3075,7 +3083,7 @@
         "batches": ["selection"],
         "fields": ["actor", "instance", "command", "denial", "outcome", "delivery"],
         "formats": ["screen"],
-        "guards": ["unavailable: daemon and per-user proof design required"],
+        "guards": ["read"],
         "format_fields": {
           "screen": ["actor", "instance", "command", "denial", "outcome", "delivery"]
         }
@@ -3085,33 +3093,38 @@
       "id": "planned.instances.aggregate",
       "kind": "gap",
       "help": "Authorized multi-instance reports with partial results and target previews",
-      "service": "unavailable: shared scoped service/workflow not implemented",
-      "proof": "unavailable: daemon and per-user proof design required",
-      "disclosure": "Daemon authorization and Visibility filtering remain authoritative; metadata grants no access.",
+      "service": "M6/OperatorReports / ReportHub",
+      "proof": "read / reauth for administrator changes",
+      "disclosure": "Independently authenticated source windows with explicit consent; grouped reports, no cross-instance financial sum",
       "remote_allowed": true,
       "backlog": ["W5"],
       "evidence": [
         {
-          "path": "docs/WEBUI-PARITY.md",
-          "needle": "W5"
+          "path": "m6/web/report-hub.js",
+          "needle": "collect"
+        },
+        {
+          "path": "tests/m63bc.php",
+          "needle": "operator_denied"
         }
       ],
       "interfaces": {
         "web": {
-          "status": "planned",
-          "equivalent": "WebUI Authorized multi-instance reports with partial results and target previews",
-          "milestone": "M6.3C"
+          "status": "implemented",
+          "equivalent": "Independently authenticated source windows with explicit consent; grouped reports, no cross-instance financial sum",
+          "guards": ["read"]
         },
         "telegram": {
           "status": "planned",
           "equivalent": "Telegram subset after shared daemon service and WebUI parity",
           "milestone": "M6.3D",
-          "guards": ["unavailable: daemon and per-user proof design required", "per-user-grant", "scoped-disclosure"]
+          "guards": ["read", "per-user-grant", "scoped-disclosure"]
         },
         "text": {
           "status": "planned",
           "equivalent": "Text controls and tables preserving authorized multi-instance reports with partial results and target previews; same service, scope, data and export formats.",
-          "milestone": "Text UI"
+          "milestone": "Text UI",
+          "guards": ["read"]
         },
         "cli": {
           "status": "unavailable",
@@ -3124,7 +3137,7 @@
         "batches": ["selection"],
         "fields": ["instances", "targets", "rows", "totals", "partial", "timeout", "declined"],
         "formats": ["screen"],
-        "guards": ["unavailable: daemon and per-user proof design required"],
+        "guards": ["read"],
         "format_fields": {
           "screen": ["instances", "targets", "rows", "totals", "partial", "timeout", "declined"]
         }
@@ -3134,33 +3147,38 @@
       "id": "planned.context.manage",
       "kind": "gap",
       "help": "Inspect and reset scoped conversation context",
-      "service": "unavailable: shared scoped service/workflow not implemented",
-      "proof": "unavailable: daemon and per-user proof design required",
-      "disclosure": "Daemon authorization and Visibility filtering remain authoritative; metadata grants no access.",
+      "service": "M6/OperatorReports::context",
+      "proof": "read / reauth for administrator changes",
+      "disclosure": "Persistent validated local context; distributed Session integration remains M6.3D",
       "remote_allowed": true,
       "backlog": ["W5"],
       "evidence": [
         {
-          "path": "docs/WEBUI-PARITY.md",
-          "needle": "W5"
+          "path": "m6/web/operators.js",
+          "needle": "operator-context"
+        },
+        {
+          "path": "tests/m63bc.php",
+          "needle": "operator_denied"
         }
       ],
       "interfaces": {
         "web": {
-          "status": "planned",
-          "equivalent": "WebUI Inspect and reset scoped conversation context",
-          "milestone": "M6.3C"
+          "status": "implemented",
+          "equivalent": "Persistent validated local context; distributed Session integration remains M6.3D",
+          "guards": ["read"]
         },
         "telegram": {
           "status": "planned",
           "equivalent": "Telegram subset after shared daemon service and WebUI parity",
           "milestone": "M6.3D",
-          "guards": ["unavailable: daemon and per-user proof design required", "per-user-grant", "scoped-disclosure"]
+          "guards": ["read", "per-user-grant", "scoped-disclosure"]
         },
         "text": {
           "status": "planned",
           "equivalent": "Text controls and tables preserving inspect and reset scoped conversation context; same service, scope, data and export formats.",
-          "milestone": "Text UI"
+          "milestone": "Text UI",
+          "guards": ["read"]
         },
         "cli": {
           "status": "unavailable",
@@ -3173,7 +3191,7 @@
         "batches": ["selection"],
         "fields": ["instance", "account", "market", "mode", "simulation", "context"],
         "formats": ["screen"],
-        "guards": ["unavailable: daemon and per-user proof design required"],
+        "guards": ["read"],
         "format_fields": {
           "screen": ["instance", "account", "market", "mode", "simulation", "context"]
         }
@@ -3183,33 +3201,38 @@
       "id": "planned.chart.image",
       "kind": "gap",
       "help": "Export chart image preserving visible data and scope",
-      "service": "unavailable: shared scoped service/workflow not implemented",
-      "proof": "unavailable: daemon and per-user proof design required",
-      "disclosure": "Daemon authorization and Visibility filtering remain authoritative; metadata grants no access.",
+      "service": "M6/OperatorReports / ReportExport",
+      "proof": "read / reauth for administrator changes",
+      "disclosure": "Scoped candle PNG with instance/account/mode/simulation/market attribution; advanced private overlays not exported",
       "remote_allowed": true,
       "backlog": ["W6"],
       "evidence": [
         {
-          "path": "docs/WEBUI-PARITY.md",
-          "needle": "W6"
+          "path": "m6/web/report-export.js",
+          "needle": "function chart"
+        },
+        {
+          "path": "tests/m63bc.php",
+          "needle": "operator_denied"
         }
       ],
       "interfaces": {
         "web": {
-          "status": "planned",
-          "equivalent": "WebUI Export chart image preserving visible data and scope",
-          "milestone": "M6.3C"
+          "status": "implemented",
+          "equivalent": "Scoped candle PNG with instance/account/mode/simulation/market attribution; advanced private overlays not exported",
+          "guards": ["read"]
         },
         "telegram": {
           "status": "planned",
           "equivalent": "Telegram subset after shared daemon service and WebUI parity",
           "milestone": "M6.3D",
-          "guards": ["unavailable: daemon and per-user proof design required", "per-user-grant", "scoped-disclosure"]
+          "guards": ["read", "per-user-grant", "scoped-disclosure"]
         },
         "text": {
           "status": "planned",
           "equivalent": "Text controls and tables preserving export chart image preserving visible data and scope; same service, scope, data and export formats.",
-          "milestone": "Text UI"
+          "milestone": "Text UI",
+          "guards": ["read"]
         },
         "cli": {
           "status": "unavailable",
@@ -3220,11 +3243,11 @@
         "actions": ["export"],
         "scopes": ["instance:one", "account:one", "market:one", "mode:paper", "mode:live"],
         "batches": [],
-        "fields": ["candles", "indicators", "markers", "timestamps", "filters"],
+        "fields": ["candles", "period", "source", "scope", "generated_at"],
         "formats": ["png"],
-        "guards": ["unavailable: daemon and per-user proof design required"],
+        "guards": ["read"],
         "format_fields": {
-          "png": ["candles", "indicators", "markers", "timestamps", "filters"]
+          "png": ["candles", "period", "source", "scope", "generated_at"]
         }
       }
     },
@@ -6716,6 +6739,715 @@
         "formats": [],
         "guards": ["unavailable"],
         "format_fields": {}
+      }
+    },
+    {
+      "id": "rpc.operators.list",
+      "kind": "rpc",
+      "help": "operators list",
+      "service": "M6/Foundation -> M6/Operators / M6/OperatorReports",
+      "proof": "read",
+      "disclosure": "Authenticated administrator controls; operator previews additionally intersect versioned capability and exact resource grants. No transport pairing claim or operator login endpoint.",
+      "remote_allowed": false,
+      "backlog": ["W2", "W4", "W5", "W6"],
+      "evidence": [
+        {
+          "path": "m6/Registry.php",
+          "needle": "'operators.list'"
+        },
+        {
+          "path": "m6/Foundation.php",
+          "needle": "'operators.list'"
+        },
+        {
+          "path": "m6/web/operators.js",
+          "needle": "operators.list"
+        }
+      ],
+      "interfaces": {
+        "web": {
+          "status": "implemented",
+          "equivalent": "Operators and scoped reports in Instance"
+        },
+        "telegram": {
+          "status": "unavailable",
+          "equivalent": "Administrator management is not a Telegram capability; transport integration remains M6.3D"
+        },
+        "text": {
+          "status": "planned",
+          "equivalent": "Authorized operator management and report tables through the same services",
+          "milestone": "Text UI"
+        },
+        "cli": {
+          "status": "unavailable",
+          "equivalent": "Not exposed by Registry LOCAL"
+        }
+      },
+      "coverage": {
+        "actions": ["operators.list"],
+        "scopes": ["instance:one", "administrator-session"],
+        "batches": [],
+        "fields": ["operators"],
+        "formats": ["screen"],
+        "guards": ["read"],
+        "format_fields": {
+          "screen": ["operators"]
+        }
+      },
+      "command": "operators.list",
+      "parameters": [],
+      "permission": "administrator",
+      "result": "operators",
+      "protocol_interfaces": ["web"],
+      "help_key": "command.operators_list"
+    },
+    {
+      "id": "rpc.operators.pair",
+      "kind": "rpc",
+      "help": "operators pair",
+      "service": "M6/Foundation -> M6/Operators / M6/OperatorReports",
+      "proof": "reauth",
+      "disclosure": "Authenticated administrator controls; operator previews additionally intersect versioned capability and exact resource grants. No transport pairing claim or operator login endpoint.",
+      "remote_allowed": false,
+      "backlog": ["W2", "W4", "W5", "W6"],
+      "evidence": [
+        {
+          "path": "m6/Registry.php",
+          "needle": "'operators.pair'"
+        },
+        {
+          "path": "m6/Foundation.php",
+          "needle": "'operators.pair'"
+        },
+        {
+          "path": "m6/web/operators.js",
+          "needle": "operators.pair"
+        }
+      ],
+      "interfaces": {
+        "web": {
+          "status": "implemented",
+          "equivalent": "Operators and scoped reports in Instance"
+        },
+        "telegram": {
+          "status": "unavailable",
+          "equivalent": "Administrator management is not a Telegram capability; transport integration remains M6.3D"
+        },
+        "text": {
+          "status": "planned",
+          "equivalent": "Authorized operator management and report tables through the same services",
+          "milestone": "Text UI"
+        },
+        "cli": {
+          "status": "unavailable",
+          "equivalent": "Not exposed by Registry LOCAL"
+        }
+      },
+      "coverage": {
+        "actions": ["operators.pair"],
+        "scopes": ["instance:one", "administrator-session"],
+        "batches": [],
+        "fields": ["pairing"],
+        "formats": ["screen"],
+        "guards": ["reauth"],
+        "format_fields": {
+          "screen": ["pairing"]
+        }
+      },
+      "command": "operators.pair",
+      "parameters": ["confirm"],
+      "permission": "administrator",
+      "result": "pairing",
+      "protocol_interfaces": ["web"],
+      "help_key": "command.operators_pair"
+    },
+    {
+      "id": "rpc.operators.approve",
+      "kind": "rpc",
+      "help": "operators approve",
+      "service": "M6/Foundation -> M6/Operators / M6/OperatorReports",
+      "proof": "reauth",
+      "disclosure": "Authenticated administrator controls; operator previews additionally intersect versioned capability and exact resource grants. No transport pairing claim or operator login endpoint.",
+      "remote_allowed": false,
+      "backlog": ["W2", "W4", "W5", "W6"],
+      "evidence": [
+        {
+          "path": "m6/Registry.php",
+          "needle": "'operators.approve'"
+        },
+        {
+          "path": "m6/Foundation.php",
+          "needle": "'operators.approve'"
+        },
+        {
+          "path": "m6/web/operators.js",
+          "needle": "operators.approve"
+        }
+      ],
+      "interfaces": {
+        "web": {
+          "status": "implemented",
+          "equivalent": "Operators and scoped reports in Instance"
+        },
+        "telegram": {
+          "status": "unavailable",
+          "equivalent": "Administrator management is not a Telegram capability; transport integration remains M6.3D"
+        },
+        "text": {
+          "status": "planned",
+          "equivalent": "Authorized operator management and report tables through the same services",
+          "milestone": "Text UI"
+        },
+        "cli": {
+          "status": "unavailable",
+          "equivalent": "Not exposed by Registry LOCAL"
+        }
+      },
+      "coverage": {
+        "actions": ["operators.approve"],
+        "scopes": ["instance:one", "administrator-session"],
+        "batches": [],
+        "fields": ["operator"],
+        "formats": ["screen"],
+        "guards": ["reauth"],
+        "format_fields": {
+          "screen": ["operator"]
+        }
+      },
+      "command": "operators.approve",
+      "parameters": ["pairing", "identity", "label", "policy", "confirm"],
+      "permission": "administrator",
+      "result": "operator",
+      "protocol_interfaces": ["web"],
+      "help_key": "command.operators_approve"
+    },
+    {
+      "id": "rpc.operators.update",
+      "kind": "rpc",
+      "help": "operators update",
+      "service": "M6/Foundation -> M6/Operators / M6/OperatorReports",
+      "proof": "reauth",
+      "disclosure": "Authenticated administrator controls; operator previews additionally intersect versioned capability and exact resource grants. No transport pairing claim or operator login endpoint.",
+      "remote_allowed": false,
+      "backlog": ["W2", "W4", "W5", "W6"],
+      "evidence": [
+        {
+          "path": "m6/Registry.php",
+          "needle": "'operators.update'"
+        },
+        {
+          "path": "m6/Foundation.php",
+          "needle": "'operators.update'"
+        },
+        {
+          "path": "m6/web/operators.js",
+          "needle": "operators.update"
+        }
+      ],
+      "interfaces": {
+        "web": {
+          "status": "implemented",
+          "equivalent": "Operators and scoped reports in Instance"
+        },
+        "telegram": {
+          "status": "unavailable",
+          "equivalent": "Administrator management is not a Telegram capability; transport integration remains M6.3D"
+        },
+        "text": {
+          "status": "planned",
+          "equivalent": "Authorized operator management and report tables through the same services",
+          "milestone": "Text UI"
+        },
+        "cli": {
+          "status": "unavailable",
+          "equivalent": "Not exposed by Registry LOCAL"
+        }
+      },
+      "coverage": {
+        "actions": ["operators.update"],
+        "scopes": ["instance:one", "administrator-session"],
+        "batches": [],
+        "fields": ["operator"],
+        "formats": ["screen"],
+        "guards": ["reauth"],
+        "format_fields": {
+          "screen": ["operator"]
+        }
+      },
+      "command": "operators.update",
+      "parameters": ["identity", "revision", "label", "policy", "confirm"],
+      "permission": "administrator",
+      "result": "operator",
+      "protocol_interfaces": ["web"],
+      "help_key": "command.operators_update"
+    },
+    {
+      "id": "rpc.operators.revoke",
+      "kind": "rpc",
+      "help": "operators revoke",
+      "service": "M6/Foundation -> M6/Operators / M6/OperatorReports",
+      "proof": "reauth",
+      "disclosure": "Authenticated administrator controls; operator previews additionally intersect versioned capability and exact resource grants. No transport pairing claim or operator login endpoint.",
+      "remote_allowed": false,
+      "backlog": ["W2", "W4", "W5", "W6"],
+      "evidence": [
+        {
+          "path": "m6/Registry.php",
+          "needle": "'operators.revoke'"
+        },
+        {
+          "path": "m6/Foundation.php",
+          "needle": "'operators.revoke'"
+        },
+        {
+          "path": "m6/web/operators.js",
+          "needle": "operators.revoke"
+        }
+      ],
+      "interfaces": {
+        "web": {
+          "status": "implemented",
+          "equivalent": "Operators and scoped reports in Instance"
+        },
+        "telegram": {
+          "status": "unavailable",
+          "equivalent": "Administrator management is not a Telegram capability; transport integration remains M6.3D"
+        },
+        "text": {
+          "status": "planned",
+          "equivalent": "Authorized operator management and report tables through the same services",
+          "milestone": "Text UI"
+        },
+        "cli": {
+          "status": "unavailable",
+          "equivalent": "Not exposed by Registry LOCAL"
+        }
+      },
+      "coverage": {
+        "actions": ["operators.revoke"],
+        "scopes": ["instance:one", "administrator-session"],
+        "batches": [],
+        "fields": ["ack"],
+        "formats": ["screen"],
+        "guards": ["reauth"],
+        "format_fields": {
+          "screen": ["ack"]
+        }
+      },
+      "command": "operators.revoke",
+      "parameters": ["identity", "revision", "confirm"],
+      "permission": "administrator",
+      "result": "ack",
+      "protocol_interfaces": ["web"],
+      "help_key": "command.operators_revoke"
+    },
+    {
+      "id": "rpc.operators.audit",
+      "kind": "rpc",
+      "help": "operators audit",
+      "service": "M6/Foundation -> M6/Operators / M6/OperatorReports",
+      "proof": "read",
+      "disclosure": "Authenticated administrator controls; operator previews additionally intersect versioned capability and exact resource grants. No transport pairing claim or operator login endpoint.",
+      "remote_allowed": false,
+      "backlog": ["W2", "W4", "W5", "W6"],
+      "evidence": [
+        {
+          "path": "m6/Registry.php",
+          "needle": "'operators.audit'"
+        },
+        {
+          "path": "m6/Foundation.php",
+          "needle": "'operators.audit'"
+        },
+        {
+          "path": "m6/web/operators.js",
+          "needle": "operators.audit"
+        }
+      ],
+      "interfaces": {
+        "web": {
+          "status": "implemented",
+          "equivalent": "Operators and scoped reports in Instance"
+        },
+        "telegram": {
+          "status": "unavailable",
+          "equivalent": "Administrator management is not a Telegram capability; transport integration remains M6.3D"
+        },
+        "text": {
+          "status": "planned",
+          "equivalent": "Authorized operator management and report tables through the same services",
+          "milestone": "Text UI"
+        },
+        "cli": {
+          "status": "unavailable",
+          "equivalent": "Not exposed by Registry LOCAL"
+        }
+      },
+      "coverage": {
+        "actions": ["operators.audit"],
+        "scopes": ["instance:one", "administrator-session"],
+        "batches": [],
+        "fields": ["events"],
+        "formats": ["screen"],
+        "guards": ["read"],
+        "format_fields": {
+          "screen": ["events"]
+        }
+      },
+      "command": "operators.audit",
+      "parameters": ["identity", "warnings"],
+      "permission": "administrator",
+      "result": "events",
+      "protocol_interfaces": ["web"],
+      "help_key": "command.operators_audit"
+    },
+    {
+      "id": "rpc.operators.targets",
+      "kind": "rpc",
+      "help": "operators targets",
+      "service": "M6/Foundation -> M6/Operators / M6/OperatorReports",
+      "proof": "read",
+      "disclosure": "Authenticated administrator controls; operator previews additionally intersect versioned capability and exact resource grants. No transport pairing claim or operator login endpoint.",
+      "remote_allowed": false,
+      "backlog": ["W2", "W4", "W5", "W6"],
+      "evidence": [
+        {
+          "path": "m6/Registry.php",
+          "needle": "'operators.targets'"
+        },
+        {
+          "path": "m6/Foundation.php",
+          "needle": "'operators.targets'"
+        },
+        {
+          "path": "m6/web/operators.js",
+          "needle": "operators.targets"
+        }
+      ],
+      "interfaces": {
+        "web": {
+          "status": "implemented",
+          "equivalent": "Operators and scoped reports in Instance"
+        },
+        "telegram": {
+          "status": "unavailable",
+          "equivalent": "Administrator management is not a Telegram capability; transport integration remains M6.3D"
+        },
+        "text": {
+          "status": "planned",
+          "equivalent": "Authorized operator management and report tables through the same services",
+          "milestone": "Text UI"
+        },
+        "cli": {
+          "status": "unavailable",
+          "equivalent": "Not exposed by Registry LOCAL"
+        }
+      },
+      "coverage": {
+        "actions": ["operators.targets"],
+        "scopes": ["instance:one", "administrator-session"],
+        "batches": [],
+        "fields": ["targets"],
+        "formats": ["screen"],
+        "guards": ["read"],
+        "format_fields": {
+          "screen": ["targets"]
+        }
+      },
+      "command": "operators.targets",
+      "parameters": ["identity", "revision"],
+      "permission": "administrator",
+      "result": "targets",
+      "protocol_interfaces": ["web"],
+      "help_key": "command.operators_targets"
+    },
+    {
+      "id": "rpc.operators.report",
+      "kind": "rpc",
+      "help": "operators report",
+      "service": "M6/Foundation -> M6/Operators / M6/OperatorReports",
+      "proof": "read",
+      "disclosure": "Authenticated administrator controls; operator previews additionally intersect versioned capability and exact resource grants. No transport pairing claim or operator login endpoint.",
+      "remote_allowed": false,
+      "backlog": ["W2", "W4", "W5", "W6"],
+      "evidence": [
+        {
+          "path": "m6/Registry.php",
+          "needle": "'operators.report'"
+        },
+        {
+          "path": "m6/Foundation.php",
+          "needle": "'operators.report'"
+        },
+        {
+          "path": "m6/web/operators.js",
+          "needle": "operators.report"
+        }
+      ],
+      "interfaces": {
+        "web": {
+          "status": "implemented",
+          "equivalent": "Operators and scoped reports in Instance"
+        },
+        "telegram": {
+          "status": "unavailable",
+          "equivalent": "Administrator management is not a Telegram capability; transport integration remains M6.3D"
+        },
+        "text": {
+          "status": "planned",
+          "equivalent": "Authorized operator management and report tables through the same services",
+          "milestone": "Text UI"
+        },
+        "cli": {
+          "status": "unavailable",
+          "equivalent": "Not exposed by Registry LOCAL"
+        }
+      },
+      "coverage": {
+        "actions": ["operators.report"],
+        "scopes": ["instance:one", "administrator-session"],
+        "batches": [],
+        "fields": ["report"],
+        "formats": ["screen"],
+        "guards": ["read"],
+        "format_fields": {
+          "screen": ["report"]
+        }
+      },
+      "command": "operators.report",
+      "parameters": ["identity", "revision", "report", "filters"],
+      "permission": "administrator",
+      "result": "report",
+      "protocol_interfaces": ["web"],
+      "help_key": "command.operators_report"
+    },
+    {
+      "id": "rpc.operators.context",
+      "kind": "rpc",
+      "help": "operators context",
+      "service": "M6/Foundation -> M6/Operators / M6/OperatorReports",
+      "proof": "read",
+      "disclosure": "Authenticated administrator controls; operator previews additionally intersect versioned capability and exact resource grants. No transport pairing claim or operator login endpoint.",
+      "remote_allowed": false,
+      "backlog": ["W2", "W4", "W5", "W6"],
+      "evidence": [
+        {
+          "path": "m6/Registry.php",
+          "needle": "'operators.context'"
+        },
+        {
+          "path": "m6/Foundation.php",
+          "needle": "'operators.context'"
+        },
+        {
+          "path": "m6/web/operators.js",
+          "needle": "operators.context"
+        }
+      ],
+      "interfaces": {
+        "web": {
+          "status": "implemented",
+          "equivalent": "Operators and scoped reports in Instance"
+        },
+        "telegram": {
+          "status": "unavailable",
+          "equivalent": "Administrator management is not a Telegram capability; transport integration remains M6.3D"
+        },
+        "text": {
+          "status": "planned",
+          "equivalent": "Authorized operator management and report tables through the same services",
+          "milestone": "Text UI"
+        },
+        "cli": {
+          "status": "unavailable",
+          "equivalent": "Not exposed by Registry LOCAL"
+        }
+      },
+      "coverage": {
+        "actions": ["operators.context"],
+        "scopes": ["instance:one", "administrator-session"],
+        "batches": [],
+        "fields": ["context"],
+        "formats": ["screen"],
+        "guards": ["read"],
+        "format_fields": {
+          "screen": ["context"]
+        }
+      },
+      "command": "operators.context",
+      "parameters": ["identity", "revision"],
+      "permission": "administrator",
+      "result": "context",
+      "protocol_interfaces": ["web"],
+      "help_key": "command.operators_context"
+    },
+    {
+      "id": "rpc.operators.context.set",
+      "kind": "rpc",
+      "help": "operators context set",
+      "service": "M6/Foundation -> M6/Operators / M6/OperatorReports",
+      "proof": "reauth",
+      "disclosure": "Authenticated administrator controls; operator previews additionally intersect versioned capability and exact resource grants. No transport pairing claim or operator login endpoint.",
+      "remote_allowed": false,
+      "backlog": ["W2", "W4", "W5", "W6"],
+      "evidence": [
+        {
+          "path": "m6/Registry.php",
+          "needle": "'operators.context.set'"
+        },
+        {
+          "path": "m6/Foundation.php",
+          "needle": "'operators.context.set'"
+        },
+        {
+          "path": "m6/web/operators.js",
+          "needle": "operators.context.set"
+        }
+      ],
+      "interfaces": {
+        "web": {
+          "status": "implemented",
+          "equivalent": "Operators and scoped reports in Instance"
+        },
+        "telegram": {
+          "status": "unavailable",
+          "equivalent": "Administrator management is not a Telegram capability; transport integration remains M6.3D"
+        },
+        "text": {
+          "status": "planned",
+          "equivalent": "Authorized operator management and report tables through the same services",
+          "milestone": "Text UI"
+        },
+        "cli": {
+          "status": "unavailable",
+          "equivalent": "Not exposed by Registry LOCAL"
+        }
+      },
+      "coverage": {
+        "actions": ["operators.context.set"],
+        "scopes": ["instance:one", "administrator-session"],
+        "batches": [],
+        "fields": ["context"],
+        "formats": ["screen"],
+        "guards": ["reauth"],
+        "format_fields": {
+          "screen": ["context"]
+        }
+      },
+      "command": "operators.context.set",
+      "parameters": ["identity", "revision", "context", "confirm"],
+      "permission": "administrator",
+      "result": "context",
+      "protocol_interfaces": ["web"],
+      "help_key": "command.operators_context_set"
+    },
+    {
+      "id": "browser.operator.reports",
+      "kind": "browser",
+      "help": "Scoped exact read reports and exports",
+      "service": "M6/OperatorReports",
+      "proof": "read",
+      "disclosure": "Each source independently authorizes its selected identity and current grant version; authenticated administrator previews do not enable Telegram.",
+      "remote_allowed": true,
+      "backlog": ["W5", "W6"],
+      "evidence": [
+        {
+          "path": "m6/web/operators.js",
+          "needle": "operator-read"
+        },
+        {
+          "path": "tests/m63bc.php",
+          "needle": "OperatorReports"
+        }
+      ],
+      "coverage": {
+        "actions": ["read", "export"],
+        "scopes": ["instance:selection", "account:selection", "mode:paper", "mode:live", "simulation:one", "market:selection"],
+        "batches": ["independent-read-results"],
+        "fields": ["instance", "operator", "permission_version", "generated_at", "report", "scope", "data", "partial"],
+        "formats": ["text", "csv", "json", "pdf"],
+        "guards": ["read", "per-user-grant", "scoped-disclosure"],
+        "format_fields": {
+          "text": ["instance", "operator", "permission_version", "generated_at", "report", "scope", "data", "partial"],
+          "csv": ["instance", "operator", "permission_version", "generated_at", "report", "scope", "data", "partial"],
+          "json": ["instance", "operator", "permission_version", "generated_at", "report", "scope", "data", "partial"],
+          "pdf": ["instance", "operator", "permission_version", "generated_at", "report", "scope", "data", "partial"]
+        }
+      },
+      "interfaces": {
+        "web": {
+          "status": "implemented",
+          "equivalent": "Scoped exact read reports and exports"
+        },
+        "text": {
+          "status": "planned",
+          "equivalent": "Scoped exact read reports and exports as text tables with identical formats",
+          "milestone": "Text UI"
+        },
+        "telegram": {
+          "status": "planned",
+          "equivalent": "Same scoped report data after authenticated proxy/session integration",
+          "milestone": "M6.3D"
+        },
+        "cli": {
+          "status": "unavailable",
+          "equivalent": "No existing CLI workflow"
+        }
+      }
+    },
+    {
+      "id": "browser.operator.hub",
+      "kind": "browser",
+      "help": "Consent-based grouped per-instance reports",
+      "service": "M6/OperatorReports",
+      "proof": "read",
+      "disclosure": "Each source independently authorizes its selected identity and current grant version; authenticated administrator previews do not enable Telegram.",
+      "remote_allowed": true,
+      "backlog": ["W5", "W6"],
+      "evidence": [
+        {
+          "path": "m6/web/report-hub.js",
+          "needle": "sourceRequest"
+        },
+        {
+          "path": "tests/m63bc.php",
+          "needle": "OperatorReports"
+        }
+      ],
+      "coverage": {
+        "actions": ["connect", "read", "export"],
+        "scopes": ["instance:selection", "account:selection", "mode:paper", "mode:live", "simulation:one", "market:selection"],
+        "batches": ["independent-read-results"],
+        "fields": ["instance", "scope", "status", "partial", "data"],
+        "formats": ["screen", "text", "csv", "json", "pdf"],
+        "guards": ["read", "per-user-grant", "scoped-disclosure"],
+        "format_fields": {
+          "screen": ["instance", "scope", "status", "partial", "data"],
+          "text": ["instance", "scope", "status", "partial", "data"],
+          "csv": ["instance", "scope", "status", "partial", "data"],
+          "json": ["instance", "scope", "status", "partial", "data"],
+          "pdf": ["instance", "scope", "status", "partial", "data"]
+        }
+      },
+      "interfaces": {
+        "web": {
+          "status": "implemented",
+          "equivalent": "Consent-based grouped per-instance reports"
+        },
+        "text": {
+          "status": "planned",
+          "equivalent": "Consent-based grouped per-instance reports as text tables with identical formats",
+          "milestone": "Text UI"
+        },
+        "telegram": {
+          "status": "planned",
+          "equivalent": "Same scoped report data after authenticated proxy/session integration",
+          "milestone": "M6.3D"
+        },
+        "cli": {
+          "status": "unavailable",
+          "equivalent": "No existing CLI workflow"
+        }
       }
     }
   ]

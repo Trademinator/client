@@ -13,6 +13,16 @@ final class Registry
 {
     private const FILTERS = ['severity','exchange','market','event','search','limit'];
     private const COMMANDS = [
+        'operators.list'       => ['read', [], 'operators'],
+        'operators.pair'       => ['reauth', ['confirm'], 'pairing'],
+        'operators.approve'    => ['reauth', ['pairing','identity','label','policy','confirm'], 'operator'],
+        'operators.update'     => ['reauth', ['identity','revision','label','policy','confirm'], 'operator'],
+        'operators.revoke'     => ['reauth', ['identity','revision','confirm'], 'ack'],
+        'operators.audit'      => ['read', ['identity','warnings'], 'events'],
+        'operators.targets'    => ['read', ['identity','revision'], 'targets'],
+        'operators.report'     => ['read', ['identity','revision','report','filters'], 'report'],
+        'operators.context'    => ['read', ['identity','revision'], 'context'],
+        'operators.context.set'=> ['reauth', ['identity','revision','context','confirm'], 'context'],
         'hello'                => ['public', ['locale'], 'catalog'],
         'auth.login'           => ['public', ['password','code','remember'], 'session'],
         'auth.resume'          => ['public', ['token'], 'session'],
@@ -84,6 +94,10 @@ final class Registry
         if (array_diff(array_keys($args), $allowed)) { throw new InvalidArgumentException('invalid_arguments'); }
         foreach ($args as $key => $value) {
             $valid = match ($key) {
+                'policy','filters','context' => str_starts_with($command,'operators.') && is_array($value)
+                    && strlen(json_encode($value,JSON_THROW_ON_ERROR))<=8192,
+                'revision' => is_int($value) && $value>=1,
+                'warnings' => is_bool($value),
                 'before' => is_int($value) && $value>=0 && $value<=(int)(microtime(true)*1000)+1,
                 'count' => is_int($value) && $value>=1 && $value<=300,
                 'value' => is_string($value) && strlen($value)<=2048,

@@ -121,5 +121,5 @@ foreach (array_keys(Registry::describe()) as $command) {
     }
 }
 $gaps = Capabilities::gaps($catalogue);
-capabilityCheck(count($gaps) === 12, 'Twelve planned gaps remain visible and disabled');
+capabilityCheck(count($gaps) === 7, 'Seven remaining planned gaps stay visible and disabled');
 echo 'PASS '.count($rows).' capabilities; '.count(Registry::describe()).' protocol commands; '.count($gaps).' planned parity gaps'.PHP_EOL;

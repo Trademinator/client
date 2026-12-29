@@ -428,3 +428,19 @@ pre { padding: 1.1rem; max-height: 64vh; margin: 0; white-space: pre-wrap; overf
 .market-exchange-heading h2 { margin: 0; font-size: 1.1rem; }
 .market-exchange-heading > .subtle { font-size: .85rem; white-space: nowrap; }
 .market-exchange + .market-exchange { margin-top: .65rem; }
+
+/* Scoped operator management and report tables. */
+#operator-panel label { display:block; margin:.65rem 0; }
+#operator-panel button { margin:.3rem; }
+#operator-panel input[type=checkbox] { width:auto; display:inline-block; margin:.3rem .6rem; }
+#operator-panel select[multiple] { min-height:9rem; }
+#operator-panel pre, #operator-panel td, #operator-panel th { overflow-wrap:anywhere; white-space:pre-wrap; }
+#operator-panel canvas { max-width:100%; height:auto; }
+#operator-panel table { table-layout:fixed; width:100%; }
+.operator-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr)); gap:.8rem; }
+.operator-print { display:none; }
+@media print {
+  body.operator-printing > * { display:none!important; }
+  body.operator-printing > .operator-print { display:block!important; color:black; background:white; }
+  .operator-print pre { white-space:pre-wrap; overflow-wrap:anywhere; }
+}
