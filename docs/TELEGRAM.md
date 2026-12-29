@@ -1,12 +1,12 @@
 # Telegram interface decisions · TG1–TG40
 
-This is the consolidated specification, not a list of shipped commands. It supersedes earlier Telegram proposals. The [permanent interface requirements](INTERFACES.md) govern every decision. See the [WebUI backlog](WEBUI-PARITY.md) for prerequisites. Proxy internals belong to the separate proxy project.
+This is the consolidated specification, not a list of shipped commands. It supersedes earlier Telegram proposals. The [permanent interface requirements](INTERFACES.md) govern every decision. See the [WebUI backlog](WEBUI-PARITY.md) for prerequisites. See the [Telegram Proxy project reference](M-PLAN.md#external-dependency). Delivery, caching, routing, response aggregation and offline queue behaviour below describe expected external service behaviour. Client work covers requests, authorization, response metadata, acknowledgements and presentation only within that integration boundary.
 
 ## Architecture and access
 
 ### TG1 — Official bot and delivery
 
-Use only the official bot through the independent Telegram proxy. TG1.2 customer-owned bots was withdrawn. Trademinator Server stays outside Telegram messaging. Clients initiate outbound long polls and retain execution authority. Use Client-controlled caching only for explicitly reusable reads. Support ETag revalidation with incremental SHA-256 over report bytes and reuse a Telegram file reference where appropriate. Bind cache entries to authorized user, chat, instance, scope, parameters, format and permission version. Reject stale authorization. Never cache secrets, proofs or actions. Label permitted offline snapshots with generation time.
+Use only the official bot through the independent Telegram proxy. TG1.2 customer-owned bots was withdrawn. Trademinator Server stays outside Telegram messaging. Clients initiate outbound long polls and retain execution authority. Use Client-controlled caching only for explicitly reusable reads. Support ETag revalidation with incremental SHA-256 over report bytes and supply authorization scope and expiry metadata. The external service handles Telegram file reuse and cache storage scoped to authorized user, chat, instance, parameters, format and permission version. Reject stale authorization. Never cache secrets, proofs or actions. Label permitted offline snapshots with generation time.
 
 ### TG2 — Remote operations
 

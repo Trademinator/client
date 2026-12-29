@@ -8,6 +8,10 @@ M6 established the [WebUI and command boundary](M6-foundation.md). M6.1 added [o
 
 The [permanent requirements](INTERFACES.md) govern all releases. Telegram is the least powerful interface. The WebUI must cover every Telegram operation and report before or with its release. The planned Text UI must cover WebUI capabilities within text presentation limits and add authorized controls. The daemon remains authoritative. Use [TG1–TG40](TELEGRAM.md) for behaviour and the [WebUI backlog](WEBUI-PARITY.md) for missing features.
 
+## External dependency
+
+**Telegram Proxy** is a separate project. Its implementation, deployment and operation are outside every Client milestone. M6.3 consumes its published interface and tests Client behaviour with fixtures.
+
 ## M6.3 — Shared capabilities, WebUI parity and Telegram
 
 Work in independently testable steps. W1–W10 refer to the numbered backlog entries. A later dependency blocks only the affected feature.
@@ -17,7 +21,7 @@ Work in independently testable steps. W1–W10 refer to the numbered backlog ent
 | M6.3A · Next | W1. Inventory existing commands, reports, exports and controls. Map the planned Telegram and Text UI equivalents. | Executable parity checks and reviewed gap list. No permissions or execution behaviour changed. |
 | M6.3B | W2, W4. After A, add WebUI pairing approval, revocation, identities, role templates, account restrictions, redacted history and warnings. | Two operators sharing an account have distinct permissions. Denied and revoked users cannot obtain restricted fields or cause side effects. |
 | M6.3C | W5, W6. After A and B, expose scoped multi-instance views, filters, context controls and shared report data and exports in WebUI. | Compare rows, totals, redaction, formats and partial results with the daemon. Distinguish account, market, mode and simulation. |
-| M6.3D | W5, W8. After B and C, integrate the proxy contract and Session package. Deliver read-only Telegram first. Include help, list, context, long polling, authorized cache reuse, progress and timeouts. | Two fixture Clients demonstrate routing, context recovery, timeout warnings and suppression of unrelated replies. Revocation blocks cached results. No remote writes enabled. |
+| M6.3D | W5, W8. After B and C, connect the Client to the [external interface](#external-dependency) and the Session package. Deliver read-only commands, help, lists, context, outbound polling, report validators and request status. | Fixture requests verify Client scope checks, context recovery, response attribution, authorization and timeout display. No remote writes enabled. |
 | M6.3E | W7, W8. After B, implement notification controls and connection status in WebUI. Connect delivery after D. | Verify mandatory and prohibited settings, severity deadlines, access filtering, recovery messages and independent delivery during a long poll. |
 | M6.3F | W3, W4. After B, implement credential enrollment and confirmation in WebUI. After D, expose only supported protected actions such as eligible review confirmations. | Verify expiry, revocation, replay rejection, frozen scope, cross-instance disambiguation and existing reauthentication rules. No secrets in history, logs or cache. |
 | M6.3G | W9. After D and F, verify daemon support for operator pauses and implement WebUI controls before Telegram pause and resume. | Demonstrate durable idempotent pause, offline delivery, independent batch results and safe recovery. No resumption clears an unrelated restriction. |
@@ -34,7 +38,7 @@ Work in independently testable steps. W1–W10 refer to the numbered backlog ent
 
 ## Later dependencies and open points
 
-- **Before D:** obtain the Session package contract from the owner and agree on the separate proxy project's delivery and context protocol. Use fixtures meanwhile. TG17's suggested intermediate high-severity polling interval remains unapproved.
+- **Before D:** obtain the Session package contract from the owner and check compatibility with the external project's published delivery and context protocol. Use fixtures meanwhile. TG17's suggested intermediate high-severity polling interval remains unapproved.
 - **Before F:** clarify whether multiple authenticators per Telegram user are required. Keep per-user credentials separate from WebUI administrator authentication.
 - **Before G and H:** check for shared operator controls. TG21's BUY-only cancellation preference and TG37's SELL-only preference cannot authorize new daemon behaviour. Record any missing policy for separate Client review. Do not add Telegram-specific financial options.
 - **Throughout:** TG36 follows daemon intelligence and commercial eligibility. TG38 and TG39 follow daemon order replacement, cancellation and partial-fill reconciliation. Test the outcomes without implementing parallel rules.
