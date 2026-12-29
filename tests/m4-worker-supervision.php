@@ -184,6 +184,11 @@ try {
         usleep(25000);
     } while (microtime(true) < $deadline);
     check($supervisor->status()['state'] === 'failed', 'Supervisor observes actual child memory exhaustion');
+    $failedView=$supervisor->operations()[0];
+    check($failedView['warning']==='paper_worker_memory'
+        && $failedView['markets'][0]['worker_failure']==='paper_worker_memory'
+        && $failedView['markets'][0]['current']===null && !isset($failedView['error']),
+        'Worker cleanup leaves a bounded warning without stale prices or raw diagnostics');
     $failure = $supervisor->status();
     check(($failure['failure']['kind'] ?? null) === 'memory_exhausted'
         && ($failure['failure']['limit_bytes'] ?? null) === 33554432

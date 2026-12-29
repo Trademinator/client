@@ -27,7 +27,16 @@ final class IntelligenceSetup
                 if (($response['api_version'] ?? null) !== 1 || ($response['symbol'] ?? null) !== $symbol || !is_array($response['models'] ?? null)) { throw new RuntimeException('Invalid Server model discovery response for '.$symbol.'.'); }
                 $matches = array_values(array_filter($response['models'], static fn($row): bool => is_array($row)
                     && ($row['family'] ?? null) === 'production' && ($row['current'] ?? false) === true && ($row['status'] ?? null) === 'ready'));
-                if (count($matches) !== 1) { throw new CurrentModelUnavailable('No unique ready current production model for '.$exchange.' '.$symbol.' '.$period.'. Wait for the Server to publish its intelligence model.'); }
+                if (count($matches) !== 1) {
+                    $detail = match ($matches === [] ? ($response['production_wait_reason'] ?? null) : null) {
+                        'insufficient_action_history' => 'Training needs more finalized Action labels.',
+                        'insufficient_directional_evidence' => 'Validation needs more directional observations.',
+                        'holdout_failed' => 'The model failed validation on later data.',
+                        'no_eligible_k' => 'No neighbor count passed validation.',
+                        default => 'Wait for the Server to publish its intelligence model.',
+                    };
+                    throw new CurrentModelUnavailable('No unique ready current production model for '.$exchange.' '.$symbol.' '.$period.'. '.$detail);
+                }
                 $spec['model_id'] = $matches[0]['model_id'] ?? null;
             }
             foreach (['subscription', 'model_id'] as $field) {

@@ -36,3 +36,7 @@ for (const state of ['STOPPED','stopped','STOPPING','stopping']) {
 assert.equal(view.marketState({state:'ACTIVE',current:null,period:null,at:null},now),'Unavailable');
 assert.equal(view.marketState({state:'STOPPED',disconnected:true},now),'Disconnected');
 console.log('PASS stopped and stopping states remain visible without price or intelligence; active and disconnected diagnostics remain intact');
+for (const key of ['paper_worker_failed','paper_worker_memory']) {
+    assert.equal(view.marketState({state:'failed',current:null,worker_failure:key},now),context.messages['ops.'+key]);
+}
+console.log('PASS worker failures take precedence over missing prices');

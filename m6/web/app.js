@@ -1222,7 +1222,7 @@ const operations = (() => {
             const name = ()=>ClientView.account(a);
             if (a.warning) out.push([name(),label(a.warning)+(a.snapshot_retries?' · '+a.snapshot_retries:''),kind(a.warning)]);
             if (a.mode === 'paper' && a.sampled && now()-a.sampled>15000) out.push([name(),label('stale')]);
-            if (a.state === 'offline' || a.state === 'failed') out.push([name(),stateName(a.state)]);
+            if (a.state === 'offline' || (a.state === 'failed' && !(a.mode === 'paper' && a.warning))) out.push([name(),stateName(a.state)]);
             if (a.discrepancies) out.push([name(),label('discrepancies')+' · '+a.discrepancies,'review']);
             const link=()=>page==='warnings' && a.mode==='live'?button(name(),()=>loadReview(a)):name();
             if (a.movement_reviews) out.push([link(),label('movement_reviews')+' · '+a.movement_reviews,'review']);
@@ -1480,7 +1480,7 @@ const operations = (() => {
             const warnings = issues(accounts,markets);
             const orders = markets.flatMap(([,m])=>m.orders);
             const waiting = accounts.some(a=>a.warning==='waiting_for_sample');
-            const incomplete = waiting || markets.some(([,m])=>m.unconfirmed?.length) || snapshot.warnings.includes('snapshot_truncated');
+            const incomplete = waiting || accounts.some(a=>a.mode==='paper' && a.state==='failed') || markets.some(([,m])=>m.unconfirmed?.length) || snapshot.warnings.includes('snapshot_truncated');
             if (page!=='dashboard' && page!=='warnings' && (incomplete || accounts.some(a=>a.sampled && now()-a.sampled>15000))) {
                 body.append(button(label('incomplete')+' →',()=>open('warnings'),'op-alert'));
             }

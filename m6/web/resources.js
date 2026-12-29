@@ -42,6 +42,7 @@ window.ResourceView = (() => {
         const state=String(m.state).toLowerCase();
         if (state==='stopped') return translated('stopped','Stopped');
         if (state==='stopping') return translated('stopping','Stopping');
+        if (state==='failed' && m.worker_failure) return translated(m.worker_failure,'Paper worker failed');
         const reason=failure(m);
         if (m.state==='paused') return translated('paused','Market paused')+(reason ? ' · '+reason : '');
         return reason || m.warning || freshness(m,now) || m.state;

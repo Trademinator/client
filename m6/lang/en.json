@@ -292,6 +292,8 @@
     "ops.no_match": "No matched sales available",
     "ops.unconfirmed": "Unconfirmed orders",
     "ops.overdue": "Evaluation overdue",
+    "ops.paper_worker_memory": "Paper worker stopped after reaching its memory limit",
+    "ops.paper_worker_failed": "Paper worker failed. Check worker diagnostics.",
     "ops.failed": "Worker failed",
     "ops.market_order": "Market order",
     "ops.reconciling": "Reconciliation in progress",

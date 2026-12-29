@@ -287,6 +287,18 @@ try {
     check($resolved['markets']['ATOM/USD']['intelligence']['subscription']===uuid(1),'Custom configurations can also omit UUIDs');
     $bad=new Server($minimal,static function($sub,$resource,$body,$query){$a=answer($sub,$resource,$body,$query);if($resource==='replay/models'){$a['models']=[];}return $a;});
     check(rejects(fn()=>IntelligenceSetup::resolve($custom,$bad),'production model'),'Missing current models cause a clear wait condition rather than selection of an unrelated model');
+    foreach (['holdout_failed'=>'later data','insufficient_action_history'=>'finalized Action labels',
+        'insufficient_directional_evidence'=>'directional observations','no_eligible_k'=>'neighbor count','unexpected'=>'Wait for the Server'] as $reason=>$expected) {
+        $waiting=new Server($minimal,static function($sub,$resource,$body,$query)use($reason){
+            $response=answer($sub,$resource,$body,$query);
+            if($resource==='replay/models'){
+                $response['models']=[['family'=>'production','status'=>'abstaining','current'=>false,'model_id'=>uuid(199)]];
+                $response['production_wait_reason']=$reason;
+            }
+            return $response;
+        });
+        check(rejects(fn()=>IntelligenceSetup::resolve($custom,$waiting),$expected),'Rejected model remains unavailable with diagnostic '.$reason);
+    }
     $missingStatus=new Server($minimal,static function($sub,$resource,$body,$query){
         $response=answer($sub,$resource,$body,$query);
         if($resource==='replay/models') { foreach($response['models'] as &$model) { unset($model['status']); } unset($model); }

@@ -49,7 +49,24 @@ final class Runtime
         $runs=[];
         foreach ($this->sessions??[] as $session) { array_push($runs,...$session->operations()); }
         $config=$this->config->paperTrading;
-        if (!$this->directory || !isset($config['markets'])) { return $runs; }
+        if (!isset($config['markets'])) { return $runs; }
+        if ($this->status['state']==='failed') {
+            // Cleanup removes the sample directory. Keep the failure visible until
+            // discovery replaces this session, without reusing stale prices or orders.
+            $reason=($this->status['failure']['kind']??null)==='memory_exhausted'
+                ? 'paper_worker_memory' : 'paper_worker_failed';
+            $markets=[];
+            foreach ($config['markets'] as $symbol=>$spec) {
+                $markets[]=['symbol'=>$symbol,'state'=>'failed','worker_failure'=>$reason,
+                    'period'=>$spec['period']??$spec['intelligence']['period']??null,
+                    'current'=>null,'at'=>null,'next'=>null,'orders'=>[],'decision'=>[]];
+            }
+            $runs[]=['mode'=>'paper','id'=>$this->status['run_id'],'state'=>'failed',
+                'exchange'=>$config['execution_exchange'],'source_exchange'=>$config['source_exchange'],
+                'wallet'=>[],'markets'=>$markets,'warning'=>$reason];
+            return $runs;
+        }
+        if (!$this->directory) { return $runs; }
         $file=$this->directory.'/operations.json';
         $flag=$this->directory.'/sample';
         clearstatcache(true,$file);
