@@ -6,6 +6,16 @@ password with `php bin/client.php web-setup --config=config.local.json` and find
 its local URL with `php bin/client.php instances`. Web access does not authorize
 orders. Existing paper and exchange settings remain in effect.
 
+## Permanent interface requirements
+
+**Telegram ⊂ WebUI ⊂ Text UI.** The daemon owns Client policy and execution.
+Every Telegram operation and report must be available in the WebUI before or
+with its Telegram release. The planned Text UI must cover all WebUI actions
+and reports within text presentation limits, plus additional authorized actions.
+
+Read the [interface contract](docs/INTERFACES.md), [Telegram decisions TG1–TG40](docs/TELEGRAM.md)
+and [WebUI capability backlog](docs/WEBUI-PARITY.md) before adding interface features.
+
 ## Commercial access
 
 Use the [commercial operating guide](docs/M6-F2.md) for instance identity, credit warnings, dispute recovery and isolated acceptance. The Server controls access to intelligence. The Client enforces local trading safeguards and executes authorized exchange operations.
