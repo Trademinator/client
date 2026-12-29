@@ -227,7 +227,8 @@ final class Live
                         }
                         if ($evaluate) {
                             // Current transport evidence gates new activity; replay never calls the transport.
-                            if($execution instanceof LiveFeed){$stage='rules';$operation='market_rules';$execution->assertPaperRules($symbol,$m);}
+                            $index=null;
+                            if($execution instanceof LiveFeed){$stage='rules';$operation='market_rules';$index=$execution->assertPaperRules($symbol,$m);}
                             if (isset($refreshModels[$symbol])) {
                                 $stage='inference';$operation='server_model_refresh';
                                 $replacement=IntelligenceSetup::refresh($c,$symbol,$server);
@@ -305,6 +306,7 @@ final class Live
                             // Receiving a book alone cannot recover an unresolved inference failure.
                             $decision=['lifecycle'=>'m6.1c','type'=>'evaluate','time_ms'=>$time,'symbol'=>$symbol,'action'=>$action,'next_evaluation_ms'=>$next[$symbol],
                                 'expires_at_ms'=>$response['signal']['expires_at_ms']??$next[$symbol],'intelligence'=>$response];
+                            if($index!==null){$decision['quote_index']=$index;}
                             if (($response['signal']['backup_context']['supported']??false)===true && !($gapped[$symbol]??false)) {
                                 if ($source instanceof LiveFeed) {
                                     try {

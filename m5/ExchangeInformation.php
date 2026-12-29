@@ -35,7 +35,7 @@ final class ExchangeInformation
             && $e['reviewed_at']<=gmdate('Y-m-d',$now);
     }
 
-    public function fees(string $exchange,string $symbol,bool $paper=false):array
+    private function entry(string $exchange):array
     {
         $now=($this->clock)();
         if ($this->entries===null || $now >= $this->until) {
@@ -58,7 +58,28 @@ final class ExchangeInformation
             }
             $this->entries=$entries;$this->until=$now+300;
         }
-        $entry=$this->entries[$exchange]??[];
+        return $this->entries[$exchange]??[];
+    }
+
+    public function paperMinimum(string $exchange):?array
+    {
+        $rule=$this->entry($exchange)['paper_spot_minimum']??null;
+        if($rule===null){return null;}
+        $date=$rule['reviewed_at']??null;
+        if(!is_array($rule) || ($rule['usage']??null)!=='paper_only' || ($rule['scope']??null)!=='spot_limit'
+            || !is_string($date) || !preg_match('/^\d{4}-\d{2}-\d{2}$/D',$date)
+            || !checkdate((int)substr($date,5,2),(int)substr($date,8,2),(int)substr($date,0,4))
+            || $date>gmdate('Y-m-d',($this->clock)()) || !is_string($rule['source']??null)
+            || !filter_var($rule['source'],FILTER_VALIDATE_URL) || parse_url($rule['source'],PHP_URL_SCHEME)!=='https'){
+            throw new RuntimeException('Invalid Server spot minimum evidence.');
+        }
+        return $rule;
+    }
+
+    public function fees(string $exchange,string $symbol,bool $paper=false):array
+    {
+        $entry=$this->entry($exchange);
+        $now=($this->clock)();
         $fees=$entry['fees']??null;
         $out=[];
         if ($fees!==null) {

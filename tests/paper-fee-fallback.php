@@ -76,3 +76,67 @@ $age->setValue($f,0);$rest->fail=true;
 refuses(fn()=>$f->rules('ATOM/USD'),'failed fresh market-rule refresh never falls back to Server fee metadata');
 check($age->getValue($f)===0,'failed exchange refresh leaves the freshness deadline expired');
 echo $n.' paper fee fallback checks passed'.PHP_EOL;
+
+$clock=(int)floor(microtime(true)*1000);
+$kMarket=array_replace($market,['symbol'=>'BTC/CAD','info'=>['lot_decimals'=>8,'cost_decimals'=>5]]);
+$kEntry=['class'=>'kraken','fees'=>array_replace($published,['published_taker_ceiling'=>'0.008']),
+    'paper_spot_fee_convention'=>array_replace($policy,['fee_side'=>'give','symbols'=>['BTC/CAD']])];
+$min=['model'=>'usd_notional_and_quantity_tick','usage'=>'paper_only','scope'=>'spot_limit','reviewed_at'=>'2026-12-28',
+    'source'=>'https://help.crypto.com/en/articles/10511090-crypto-com-exchange-minimum-order-size-faq','minimum_usd'=>'1'];
+$cEntry=['class'=>'cryptocom','fees'=>$published,'paper_spot_minimum'=>$min,
+    'paper_spot_fee_convention'=>array_replace($policy,['symbols'=>['ETH/BTC']])];
+$providerFor=fn($entries)=>new ExchangeInformation(fn()=>['api_version'=>1,'exchanges'=>$entries],fn()=>strtotime('2026-12-28 23:00 UTC'));
+$meta=$providerFor([$kEntry,$cEntry]);
+$kr=MarketRules::from($kMarket,\ccxt\TICK_SIZE,[],'kraken',null,$meta);
+check($kr['live_fee_policy_ready']===false && $kr['fee_asset']==='give' && $kr['taker_fee']==='0.008','Kraken uses the spending asset for paper with live veto intact');
+check(!isset($meta->fees('kraken','BTC/CAD')['feeSide']),'Kraken paper preference never authorizes a live denomination');
+refuses(fn()=>MarketRules::from(array_replace($kMarket,['symbol'=>'ETH/CAD']),\ccxt\TICK_SIZE,[],'kraken',null,$meta),'Kraken requires exact symbol convention');
+refuses(fn()=>MarketRules::from(array_replace($kMarket,['info'=>[]]),\ccxt\TICK_SIZE,[],'kraken',null,$meta),'Kraken requires fee precision');
+refuses(fn()=>MarketRules::from(array_replace($kMarket,['feeSide'=>'quote']),\ccxt\TICK_SIZE,[],'kraken',null,$meta),'Kraken conflicting fee evidence is rejected');
+$cross=array_replace($market,['symbol'=>'ETH/BTC','limits'=>[],'precision'=>['price'=>'0.00001','amount'=>'0.0001']]);
+$book=['symbol'=>'ETH/BTC','bids'=>[['0.027','1']],'asks'=>[['0.028','1']]];
+$index=['instrument'=>'BTCUSD-INDEX','rate'=>'100000','at'=>$clock];
+$crypto=fn($idx,$api)=>MarketRules::from($cross,\ccxt\TICK_SIZE,[],'cryptocom',$book,$api,$idx);
+$cm=$crypto($index,$meta);
+check($cm['fee_asset']==='get' && $cm['minimum_amount']==='0.0001','Crypto.com verified quantity tick and received asset');
+foreach([null,['at'=>$clock-91000]+$index,['at'=>$clock+6100]+$index,['instrument'=>'USDTUSD-INDEX']+$index,['rate'=>'0']+$index] as $invalid){
+    refuses(fn()=>$crypto($invalid,$meta),'invalid index rejected');
+}
+foreach([['minimum_usd'=>'0'],['usage'=>'live'],['reviewed_at'=>'2099-01-01']] as $bad){
+    refuses(fn()=>$crypto($index,$providerFor([['paper_spot_minimum'=>$bad+$min]+$cEntry])),'invalid Server minimum rejected');
+}
+$engine=new \Trademinator\Client\M4\Engine(['markets'=>['ETH/BTC'=>$cm]],['version'=>'m4-paper-v1','books'=>['ETH/BTC'=>$book]]);
+$method=new ReflectionMethod($engine,'minimumQuantity');
+$quantity=fn($side,$p,$i)=>$method->invoke($engine,'ETH/BTC',$side,$p,['quote_index'=>$i],$clock);
+check(bccomp($quantity('buy','0.05',$index),'0.0004',24)===0,'Crypto.com cross buy uses best ask and rounds up');
+check(bccomp($quantity('sell','0.05',$index),'0.0002',24)===0,'Crypto.com cross sell uses limit');
+check(bccomp($quantity('buy','0.05',['rate'=>'50000']+$index),'0.0008',24)===0,'replay sizes with the event index');
+refuses(fn()=>$quantity('buy','0.05',null),'missing event index cannot use startup evidence');
+$feed=new class($clock){
+    public function __construct(public int $at){}
+    public ?array $native=null;
+    public function conversion($a,$b){return $this->native;}
+    public function initialCadConversion(){return ['rate'=>'1.42','observed_at_ms'=>$this->at];}
+};
+$initial=fn($q)=>\Trademinator\Client\M4\CommercialPaper::initialQuote($q,$feed,$clock);
+check(bccomp($initial('CAD'),'1420',24)===0,'timestamped CAD fallback seeds only the paper balance');
+refuses(fn()=>$initial('MXN'),'CAD fallback is currency-specific');
+$feed->at=$clock-86400001;
+refuses(fn()=>$initial('CAD'),'stale USD/CAD rejected');
+$feed->at=$clock+5001;
+refuses(fn()=>$initial('CAD'),'future USD/CAD rejected');
+$feed->native=['rate'=>'1.40','observed_at_ms'=>$clock];
+check(bccomp($initial('CAD'),'1400',24)===0,'native conversion takes priority');
+$ndax=array_replace($market,['symbol'=>'TEST/CAD','feeSide'=>'quote']);
+unset($ndax['limits']['cost']);
+$pair=['minimum_cost'=>'2.3','source'=>'https://ndax.io/fixture','reviewed_at'=>'2026-12-28'];
+$ndPolicy=['scope'=>'spot_limit','usage'=>'paper_only','reviewed_at'=>'2026-12-28','source'=>'https://ndax.io/fixture','model'=>'unverified_notional'];
+$ndRules=fn($m,$pairs)=>MarketRules::from($m,\ccxt\TICK_SIZE,[],'ndax',null,$providerFor([
+    ['class'=>'ndax','fees'=>null,'paper_spot_minimum'=>$ndPolicy+['verified_pairs'=>$pairs]]]));
+check($ndRules($ndax,['TEST/CAD'=>$pair])['minimum_cost']==='2.3','exact authenticated NDAX minimum fills a missing cost');
+foreach([[],['OTHER/CAD'=>$pair],['TEST/CAD'=>['minimum_cost'=>'0']+$pair],['TEST/CAD'=>['source'=>'https://example.com']+$pair]] as $bad){
+    refuses(fn()=>$ndRules($ndax,$bad),'missing, invalid or unrelated NDAX cost blocks paper activity');
+}
+$ndax['limits']['cost']['min']='6';
+check($ndRules($ndax,['TEST/CAD'=>$pair])['minimum_cost']==='6','fresh CCXT cost takes priority');
+echo $n.' total checks passed'.PHP_EOL;

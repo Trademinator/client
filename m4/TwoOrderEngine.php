@@ -240,7 +240,7 @@ final class TwoOrderEngine extends Engine
                 }
             }
             $budget=TwoOrder::budget($free,$held,$markets,$m['risk_factor']);
-            $minimum=D::step(D::max($m['minimum_amount'],D::div($m['minimum_cost'],$price)),$m['amount_step'],true);
+            $minimum=$this->minimumQuantity($s,$side,$price,$e,$t);
             $spend=$role==='main'?$budget['ordinary']:TwoOrder::spend($budget,$free,D::mul($minimum,$reserveUnit),D::mul($m['amount_step'],$reserveUnit));
             $risk=D::div($spend,$reserveUnit);
             $rows=$this->state['candles'][$s]??[];
@@ -273,7 +273,7 @@ final class TwoOrderEngine extends Engine
         }
         if(isset($m['maximum_amount'])) { $quantity=D::min($quantity,$m['maximum_amount']); }
         if(isset($m['maximum_cost'])) { $quantity=D::min($quantity,D::div($m['maximum_cost'],$price)); }
-        $minimum=D::step(D::max($m['minimum_amount'],D::div($m['minimum_cost'],$price)),$m['amount_step'],true);
+        $minimum=$this->minimumQuantity($s,$side,$price,$e,$t);
         // Exchange minimum is allowed only while all capacity/risk/liquidity gates still hold.
         $quantity=D::step($quantity,$m['amount_step']);
         $dedusted=false;

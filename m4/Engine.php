@@ -161,6 +161,27 @@ class Engine
         }
         $this->state['decisions'][]=$decision;
     }
+    protected function minimumQuantity(string $symbol,string $side,string $price,array $event,int $time):string
+    {
+        $m=$this->config['markets'][$symbol];
+        if(!isset($m['minimum_usd'])){
+            return D::step(D::max($m['minimum_amount'],D::div($m['minimum_cost'],$price)),$m['amount_step'],true);
+        }
+        $rate=isset($m['index_quote'])
+            ? MarketRules::indexRate($event['quote_index']??null,$m['index_quote'],$time) : '1';
+        $effective=$side==='buy'?D::min($price,D::value($this->state['books'][$symbol]['asks'][0][0]??null,true)):$price;
+        // Compare exact products after division so a truncated fraction never loses a tick.
+        $usdPrice=bcmul($effective,$rate,48);
+        $step=$m['amount_step'];
+        $quantity=D::step(D::max($m['minimum_amount'],D::div($m['ccxt_cost_floor']??'0',$price),
+            bcdiv($m['minimum_usd'],$usdPrice,24)),$step,true);
+        if(bccomp(bcmul($quantity,$usdPrice,72),$m['minimum_usd'],72)<0
+            || bccomp(bcmul($quantity,$price,48),$m['ccxt_cost_floor']??'0',48)<0){
+            $quantity=D::add($quantity,$step);
+        }
+        return $quantity;
+    }
+
     protected function submit(string $s,string $side,string $price,string $role,?string $parent,array $e,int $t): ?string
     {
         $m=$this->config['markets'][$s];[$base,$quote]=explode('/',$s);$fee=$m['taker_fee'];$feeAsset=self::feeAsset($m['fee_asset'],$side);
@@ -195,7 +216,7 @@ class Engine
         }
         if(isset($m['maximum_amount'])) { $quantity=D::min($quantity,$m['maximum_amount']); }
         if(isset($m['maximum_cost'])) { $quantity=D::min($quantity,D::div($m['maximum_cost'],$price)); }
-        $minimum=D::step(D::max($m['minimum_amount'],D::div($m['minimum_cost'],$price)),$m['amount_step'],true);
+        $minimum=$this->minimumQuantity($s,$side,$price,$e,$t);
         // Exchange minimum is allowed only while all capacity/risk/liquidity gates still hold.
         $quantity=D::step($quantity,$m['amount_step']);
         if(D::cmp($quantity,$minimum)<0) { return null; }

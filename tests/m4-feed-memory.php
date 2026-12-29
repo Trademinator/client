@@ -20,6 +20,7 @@ $rest=new class {
     public array $fees=['trading'=>['maker'=>'0.001','taker'=>'0.001','percentage'=>true,'feeSide'=>'get']];
     public int $loads=0;public bool $fail=false;
     public array $markets=[],$markets_by_id=[],$symbols=[],$ids=[];
+    public array $currencies=[],$currencies_by_id=[],$baseCurrencies=[],$quoteCurrencies=[],$codes=[],$options=[];
     public array $value=['symbol'=>'BTC/USDT','spot'=>true,'active'=>true,
         'precision'=>['price'=>'0.01','amount'=>'0.001'],
         'limits'=>['amount'=>['min'=>'0.001'],'cost'=>['min'=>'1']]];
@@ -59,3 +60,19 @@ try {
     if($mode==='oom'){verifyFeed($r['failure']['limit_bytes']===33554432 && str_contains($r['error'],'memory limit'),'Actual exhaustion reports the limit and actionable message');}
  }
 } finally {foreach(glob($dir.'/*') as $p){unlink($p);}rmdir($dir);}
+
+// Exercise the installed Pro promise cache offline, including a retained socket after fallback.
+$pro=new \Trademinator\Client\M4\BinancePro();
+$rest->value['active']=true;
+(new ReflectionProperty($f,'ws'))->setValue($f,$pro);
+foreach (['0.1','0.01','0.001'] as $tick) {
+    $rest->value['precision']['price']=$tick;
+    $age->setValue($f,0);
+    $f->rules('BTC/USDT');
+    $resolved=\React\Async\await($pro->load_markets());
+    verifyFeed($resolved===$rest->markets && $pro->markets_by_id===$rest->markets_by_id,
+        'Resolved Pro catalogue follows current REST precision '.$tick);
+}
+$f->close();
+verifyFeed($pro->marketsLoading===null && !$pro->markets && !$pro->markets_by_id && $rest->markets!==[],
+    'Closed Pro releases both catalogue indexes and promise without clearing REST');

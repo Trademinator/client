@@ -31,6 +31,9 @@ final class LiveFeed
         if($exchange==='coinbase') { $class=CoinbaseSpot::class; }
         $this->information=$information;
         $this->rest=new $class(['enableRateLimit'=>true,'timeout'=>10000,'number'=>'strval']);
+        // The public feed consumes parsed data only. Avoid retaining Binance's
+        // full exchangeInfo response between observations.
+        if ($exchange==='binance') { $this->rest->enableLastHttpResponse=false; }
         SpotMarketCatalog::configure($this->rest);
         SpotMarketCatalog::load($this->rest);$this->rulesLoadedAt=(int)floor(microtime(true)*1000);
         $pro='\\ccxt\\pro\\'.$exchange;
@@ -70,16 +73,48 @@ final class LiveFeed
             SpotMarketCatalog::load($this->rest, true);
             if($this->ws!==null) {
                 $this->ws->set_markets_from_exchange($this->rest);
+                if ($this->ws instanceof BinancePro) {
+                    // Pro memoizes the resolved catalogue separately from its indexes.
+                    // The next load will resolve from the freshly shared REST maps.
+                    $this->ws->marketsLoading=null;
+                }
             }
             $this->rulesLoadedAt=$now;
         }
         $market=$this->market($symbol);
         $book=(($market['active']??null)!==true || $this->rest->id==='cryptocom')?$this->book($symbol,30000):null;
-        return MarketRules::from($market,$this->rest->precisionMode,$this->rest->fees['trading']??[],$this->rest->id,$book,$this->information);
+        $index=null;
+        if($this->rest->id==='cryptocom' && !str_ends_with($symbol,'/USD')
+            && !isset($market['limits']['amount']['min'],$market['limits']['cost']['min'])){
+            $instrument=explode('/',$symbol)[1].'USD-INDEX';
+            $reply=$this->rest->v1PublicGetPublicGetValuations([
+                'instrument_name'=>$instrument,'valuation_type'=>'index_price','count'=>1]);
+            $result=$reply['result']??[];
+            if(($reply['code']??null)!==0 || ($reply['method']??null)!=='public/get-valuations'
+                || ($result['instrument_name']??null)!==$instrument || count($result['data']??[])!==1){
+                throw new RuntimeException('Invalid exchange index response.');
+            }
+            $point=$result['data'][0];
+            $index=['instrument'=>$instrument,'at'=>$point['t']??null,'rate'=>$point['v']??null];
+        }
+        $rules=MarketRules::from($market,$this->rest->precisionMode,$this->rest->fees['trading']??[],$this->rest->id,$book,$this->information,$index);
+        if($index!==null){$rules['quote_index']=$index;}
+        return $rules;
     }
-    public function assertPaperRules(string $symbol,array $recorded):void
+    public function assertPaperRules(string $symbol,array $recorded):?array
     {
-        MarketRules::assertCompatible($recorded,$this->rules($symbol));
+        $current=$this->rules($symbol);
+        if(isset($recorded['index_quote'])){
+            if(($current['index_quote']??null)!==$recorded['index_quote'] || !isset($current['quote_index'])
+                || $current['minimum_usd']!==$recorded['minimum_usd']){
+                throw new RuntimeException('Paper index rule changed.');
+            }
+            // Compare static CCXT limits independently. The varying index is
+            // journaled with each evaluation and enforced at submission.
+            $current['minimum_cost']=$current['ccxt_cost_floor'];
+        }
+        MarketRules::assertCompatible($recorded,$current);
+        return $current['quote_index']??null;
     }
     public function book(string $symbol, ?int $maxAgeMs=null): array
     {
@@ -131,6 +166,21 @@ final class LiveFeed
         $this->lastTransport='rest';$this->lastBookWebsocketFailureClass=null;
         return $this->rest->fetch_ohlcv($symbol,$period,null,$limit);
     }
+    /** Public FX for the opening simulation only. Never used to price orders or value live inventory. */
+    public function initialCadConversion(): ?array
+    {
+        if ($this->rest->id !== 'ndax') { return null; }
+        $fx = new \ccxt\kraken(['enableRateLimit'=>true, 'timeout'=>10000, 'number'=>'strval']);
+        $fx->load_markets();
+        $pair = 'USD/CAD';
+        $market = $fx->market($pair);
+        if (($market['symbol'] ?? null) !== $pair || ($market['active'] ?? null) !== true
+            || ($market['spot'] ?? null) !== true) { return null; }
+        $trades = $fx->fetch_trades($pair, null, 1);
+        $trade = end($trades);
+        if (($trade['symbol'] ?? null) !== $pair || !is_int($trade['timestamp'] ?? null)) { return null; }
+        return ['rate'=>self::decimal($trade['price'] ?? null), 'observed_at_ms'=>$trade['timestamp']];
+    }
     public function conversion(string $currency,string $reporting): ?array
     {
         if($currency===$reporting) { return ['rate'=>'1','observed_at_ms'=>(int)floor(microtime(true)*1000)]; }
@@ -155,6 +205,20 @@ final class LiveFeed
     }
     public function close(): void
     {
-        if($this->ws!==null) { try { $this->ws->close(); }catch(\Throwable) {} $this->ws=null; }
+        $ws=$this->ws;
+        $this->ws=null;
+        if ($ws===null) { return; }
+        try {
+            if ($ws instanceof BinancePro) {
+                // React callbacks can outlive the socket. Release both snapshots
+                // even when a pending subscription still references the client.
+                $ws->marketsLoading=null;
+                $ws->close(true);
+            } else {
+                $ws->close();
+            }
+        } catch (\Throwable) {
+            if ($ws instanceof BinancePro) { $ws->clean_rest_data(); }
+        }
     }
 }

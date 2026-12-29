@@ -33,8 +33,11 @@ final class CommercialPaper
     public static function initialQuote(string $quote, object $feed, ?int $now = null): string
     {
         if ($quote === 'USD') { return '1000'; }
-        $now ??= (int)floor(microtime(true) * 1000);
         $fx = $feed->conversion('USD', $quote);
+        if ($fx === null && $quote === 'CAD' && method_exists($feed, 'initialCadConversion')) {
+            $fx = $feed->initialCadConversion();
+        }
+        $now ??= (int)floor(microtime(true) * 1000);
         if (!is_array($fx) || !is_int($fx['observed_at_ms'] ?? null) || $fx['observed_at_ms'] > $now + 5000
             || $now - $fx['observed_at_ms'] > 86400000) { throw new RuntimeException('A current USD conversion is required for the initial paper balance.'); }
         return Decimal::mul('1000', Decimal::value($fx['rate'] ?? null, true));

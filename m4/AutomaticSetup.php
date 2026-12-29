@@ -46,7 +46,7 @@ final class AutomaticSetup
                     $risk ??= ServerApi::validateRisk($server->request('', 'risk-factor'));
                     $phase = 'public_metadata';
                     $feeds[$exchange] ??= $feedFactory($exchange);
-                    $markets = []; $balances = []; $quotes = []; $readyIdentities = [];
+                    $initialQuotes = []; $markets = []; $balances = []; $quotes = []; $readyIdentities = [];
                     foreach ($subscriptions as $subscription) {
                         if ($keepRunning !== null && !$keepRunning()) { throw new RuntimeException('Automatic paper setup stopped.'); }
                         $symbol = $subscription['symbol']; $period = $subscription['period'];
@@ -59,9 +59,19 @@ final class AutomaticSetup
                             throw new RuntimeException('Server market changed during setup; restart to refresh subscriptions.');
                         }
                         [$base, $quote] = explode('/', $symbol);
-                        $initial = $inventory['balances'][$quote] ?? ($commercial === null ? Decimal::value($detail['settings']['paper_initial_quote'] ?? null, true) : CommercialPaper::initialQuote($quote, $feeds[$exchange]));
                         $phase = 'public_metadata';
-                        $market = [...$feeds[$exchange]->rules($symbol), 'period_ms' => $periodMs,
+                        $initial = $inventory['balances'][$quote] ?? ($commercial === null ? Decimal::value($detail['settings']['paper_initial_quote'] ?? null, true) : ($initialQuotes[$quote] ??= CommercialPaper::initialQuote($quote, $feeds[$exchange])));
+                        try {
+                            $rules = $feeds[$exchange]->rules($symbol);
+                        } catch (\Trademinator\Client\M5\MarketRulesUnavailable $error) {
+                            // Only incomplete public limits are pair-local. Never swallow
+                            // permission, transport or metadata refresh failures.
+                            if ($inventory !== null) { throw $error; }
+                            $warnings[] = ['exchange'=>$exchange, 'symbol'=>$symbol, 'period'=>$period,
+                                'phase'=>$phase, 'reason'=>$error->getMessage()];
+                            continue;
+                        }
+                        $market = [...$rules, 'period_ms' => $periodMs,
                             'evaluation_ms' => max(1000, intdiv($periodMs, $config->checksPerCandle)), 'risk_factor' => $risk['risk_factor'],
                             'minimum_profit' => '0', 'volume_participation' => '0.01',
                             'intelligence' => ['subscription' => $subscription['subscription_id'], 'period' => $period,
