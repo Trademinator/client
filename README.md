@@ -6,6 +6,8 @@ password with `php bin/client.php web-setup --config=config.local.json` and find
 its local URL with `php bin/client.php instances`. Web access does not authorize
 orders. Existing paper and exchange settings remain in effect.
 
+See the [Client milestone plan](docs/M-PLAN.md) for M6.3, starting with the capability catalogue and parity tests.
+
 ## Permanent interface requirements
 
 **Telegram ⊂ WebUI ⊂ Text UI.** The daemon owns Client policy and execution.
