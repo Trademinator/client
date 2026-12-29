@@ -1,6 +1,6 @@
 # Trademinator Client milestone plan
 
-**Next task: M6.3A — capability catalogue and parity tests.** No outstanding product decision blocks this task. Planning baseline: `6de789d`. This plan records intended work, not released features.
+**Next task: M6.3B — pairing and operator management.** [M6.3A](M6.3A.md) is implemented and tested. Planning baseline: `6de789d`; A implementation baseline: `eac664f`. Later steps remain planned, not released features.
 
 ## Starting point
 
@@ -18,7 +18,7 @@ Work in independently testable steps. W1–W10 refer to the numbered backlog ent
 
 | Step | Work and dependencies | Evidence required to close |
 |---|---|---|
-| M6.3A · Next | W1. Inventory existing commands, reports, exports and controls. Map the planned Telegram and Text UI equivalents. | Executable parity checks and reviewed gap list. No permissions or execution behaviour changed. |
+| M6.3A · Complete | W1. Inventory existing commands, reports, exports and controls. Map the planned Telegram and Text UI equivalents. | [125-entry catalogue, executable parity checks and reviewed gaps](M6.3A.md). M6 and browser regressions passed; no permissions or execution behaviour changed. |
 | M6.3B | W2, W4. After A, add WebUI pairing approval, revocation, identities, role templates, account restrictions, redacted history and warnings. | Two operators sharing an account have distinct permissions. Denied and revoked users cannot obtain restricted fields or cause side effects. |
 | M6.3C | W5, W6. After A and B, expose scoped multi-instance views, filters, context controls and shared report data and exports in WebUI. | Compare rows, totals, redaction, formats and partial results with the daemon. Distinguish account, market, mode and simulation. |
 | M6.3D | W5, W8. After B and C, connect the Client to the [external interface](#external-dependency) and the Session package. Deliver read-only commands, help, lists, context, outbound polling, report validators and request status. | Fixture requests verify Client scope checks, context recovery, response attribution, authorization and timeout display. No remote writes enabled. |
@@ -28,7 +28,7 @@ Work in independently testable steps. W1–W10 refer to the numbered backlog ent
 | M6.3H | W10. After A, assess shared manual order entry and cancellation. Require existing or separately approved daemon support, WebUI controls and F before any Telegram exposure. | Distinguish evaluation from order entry. Test permitted and denied paths in fixtures, including uncertain fills. Document unsupported operations and keep them disabled. |
 | M6.3I | Verify each delivered capability against the hierarchy and record deferred gaps explicitly. | Run interface, WebUI, authentication, reconciliation and execution regressions with isolated fixtures. Report supported scopes and formats. Do not mark deferred features complete. |
 
-### First implementation patch · M6.3A
+### Completed first implementation patch · M6.3A
 
 1. Use [Registry](../m6/Registry.php) and [Foundation](../m6/Foundation.php) to enumerate commands, arguments, proof levels and handlers. Cross-check [daemon dispatch](../m1/Daemon.php) and local-only operations. Preserve the distinction between today's CLI and the future Text UI.
 2. Inspect [WebUI controls](../m6/web/app.js), [order exports](../m6/web/inspector.js), [charts](../m6/web/charts.js) and [performance](../m6/web/performance.js). Include browser-only features that cannot be inferred from an RPC name.

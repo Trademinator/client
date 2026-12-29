@@ -1,12 +1,12 @@
 # WebUI capabilities required for Telegram
 
-Baseline audit of Client `d1ec23a`. These are open implementation requirements, not claims of shipped functionality. Apply the [interface contract](INTERFACES.md) and [TG decisions](TELEGRAM.md). Deliver each WebUI workflow before or with the matching Telegram workflow. Capture equivalent actions and report fields for the planned Text UI.
+Baseline audit of Client `d1ec23a`. W1 is implemented in [M6.3A](M6.3A.md); W2–W10 remain open implementation requirements. Apply the [interface contract](INTERFACES.md) and [TG decisions](TELEGRAM.md). Deliver each WebUI workflow before or with the matching Telegram workflow. Capture equivalent actions and report fields for the planned Text UI.
 
 See the [Client milestone plan](M-PLAN.md) for implementation order and acceptance checks.
 
 ## 1. Shared access and administration
 
-- [ ] **W1 · Capability catalogue and parity tests** (TG2, TG7, TG19–20, TG40). Extend [Registry](../m6/Registry.php) with actual interface coverage, help, supported formats, scopes and proof requirements. Include browser-side exports. Test denied access and equivalence through real controls. Existing CLI coverage is partial.
+- [x] **W1 · Capability catalogue and parity tests** (TG2, TG7, TG19–20, TG40). [Registry](../m6/Registry.php) exposes the [shared catalogue](../m6/capabilities.json); [M6.3A](M6.3A.md) records 125 entries, source/contract drift checks, failing parity fixtures and real browser export validation. Current CLI, planned Text UI and disabled Telegram mappings remain distinct. Actual per-user and cross-interface equivalence must be tested as later features ship.
 - [ ] **W2 · Pairing and operator management** (TG3–5). Add a WebUI Telegram section with pairing code generation, approval, revocation, user identities, role templates and scoped overrides. Test two users on the same account with different grants. Filter every view, warning, attachment and aggregate before delivery.
 - [ ] **W3 · Individual credentials and confirmations** (TG13–14, TG22–23). Add offline provisioning, expiring orphan records, enrollment against an existing user, reset, revocation, metadata, pending confirmations and cancellation. Reuse [Auth](../m6/Auth.php) and [Totp](../m6/Totp.php) where applicable. Keep the browser administrator credential separate. A Telegram code cannot substitute for an unrelated WebUI proof.
 - [ ] **W4 · Audit and Warnings** (TG5, TG13, TG25, TG31–32). Extend existing Activity and Warnings with redacted command history, denials, user and instance attribution, enrollment changes, failed delivery and unresolved operations. Never expose codes, secrets or enrollment passwords.

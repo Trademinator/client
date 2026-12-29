@@ -444,7 +444,9 @@
         "test:m61f": ["@php tests/m61f.php", "@php tests/m3-exchange-events.php", "@php tests/m6-protocol.php"],
         "test:m61e": ["@php tests/m61e.php", "@php tests/m61a.php"],
         "test:m61b": ["@php tests/m61b.php"],
+        "test:m63a": "@php tests/m63a-capabilities.php",
         "test:m6": [
+            "@test:m63a",
             "@test:valuation-archive",
             "@test:queue-archive",
             "@test:m61b",

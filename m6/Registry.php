@@ -68,6 +68,12 @@ final class Registry
         return $items;
     }
 
+    /** Shared descriptive inventory. Does not register or enable any command. */
+    public static function capabilities(): array
+    {
+        return Capabilities::catalogue();
+    }
+
     public static function validate(string $command, array $args, string $interface): string
     {
         if (!isset(self::COMMANDS[$command]) || !in_array($interface, ['web','cli'], true)

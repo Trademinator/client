@@ -1,0 +1,5 @@
+{
+  "id": "rpc.status",
+  "web_status": "unavailable",
+  "expected_error": "rpc.status: Telegram requires implemented WebUI"
+}

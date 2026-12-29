@@ -4,6 +4,12 @@ import {strict as assert} from 'node:assert';
 import {readFileSync} from 'node:fs';
 import {chromium} from 'playwright-core';
 
+const catalogue=JSON.parse(readFileSync(new URL('../../m6/capabilities.json',import.meta.url),'utf8'));
+const exportCapability=catalogue.capabilities.find(c=>c.id==='browser.orders.export');
+const exportWeb={...exportCapability.coverage,...exportCapability.interfaces.web};
+assert.equal(exportWeb.status,'implemented');
+assert.deepEqual([...exportWeb.formats].sort(),['csv','json','pdf']);
+
 const browser = await chromium.launch({executablePath:process.env.M61G_CHROME || undefined});
 const page = await browser.newPage();
 page.setDefaultTimeout(5000);
@@ -59,6 +65,11 @@ try {
     const csv=await download('CSV');
     assert.ok(csv.includes("\"'=SUM(1)\""));
     const json=await download('JSON');
+    for (const record of JSON.parse(json)) {
+        for (const field of Object.keys(record)) {
+            assert.ok(exportWeb.format_fields.json.includes(field),'Unmapped JSON export field: '+field);
+        }
+    }
     assert.equal(JSON.parse(json)[1].fills[0].matches[0].profit,'112.4375');
     assert.ok(!json.includes('owner-only'));
     const pdf=await download('PDF');
