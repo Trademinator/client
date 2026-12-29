@@ -312,7 +312,15 @@ currency fields are rejected by this spot-only accounting path.
 REST-only operation can satisfy exchange readiness. REST failure, stale state,
 unknown cost, open/uncertain orders or inconsistent accounting prevents readiness.
 Reconnect attempts continue with bounded exponential backoff. Authentication and
-permission failures require corrected credentials and `reload`. Neither failure
+permission failures require correcting the credentials, permissions or IP allowlist.
+In Reviews, open the affected account and choose **Recheck exchange access**.
+The action requires confirmation and fresh administrator authentication. It replaces
+only that account's connection and requests full authoritative reconciliation;
+it never grants readiness or bypasses permission or fresh market-rule checks.
+Repeated authentication failures remain blocked, with a ten-second minimum between
+manual attempts. A busy account must finish its current capture or audit first.
+The CLI `reload` remains available, but recreates all configured account connections.
+Neither failure
 changes an `ACTIVE` subscription into `STOPPED`.
 
 Successful synchronization advances an in-memory overlap cursor; restart and

@@ -194,8 +194,8 @@ final class Foundation
                 }
                 if ($command==='reviews.action') {
                     $action=$args['action']??'';
-                    if (!in_array($action,['refresh','confirm','reject','acknowledge','confirm_cost'],true)
-                        || (!isset($args['tickets']) && ($action==='refresh'?isset($args['ticket']):!preg_match('/^[a-f0-9]{64}$/D',$args['ticket']??'')))
+                    if (!in_array($action,['refresh','recheck_access','confirm','reject','acknowledge','confirm_cost'],true)
+                        || (!isset($args['tickets']) && (in_array($action,['refresh','recheck_access'],true)?isset($args['ticket']):!preg_match('/^[a-f0-9]{64}$/D',$args['ticket']??'')))
                         || (in_array($action,['confirm','reject'],true)?trim($args['reason']??'')==='':isset($args['reason']))) {
                         throw new RuntimeException('invalid_arguments');
                     }

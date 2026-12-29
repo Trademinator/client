@@ -1060,8 +1060,15 @@ const operations = (() => {
             const reload=button(label('do_refresh'),()=>reviewAction(a,'refresh',null,[label('refresh_hint')]),'btn btn-secondary');
             reload.disabled=disabled;
             header.append(tag(data.state,data.state==='READY'?'buy':'amber'),text('span',label('pending_reviews')+' · '+data.pending),reload);
+            if (data.state==='AUTH_BLOCKED') {
+                const recheck=button(label('do_recheck_access'),()=>reviewAction(a,'recheck_access',null,
+                    [label('recheck_access_hint')]),'btn btn-primary');
+                recheck.disabled=busy || data.weekly?.in_progress || data.access_recheck_wait_ms>0;
+                recheck.title=label(data.access_recheck_wait_ms>0?'recheck_access_wait':'recheck_access_hint');
+                header.append(recheck);
+            }
             const nodes=[header,ClientView.technicalDetails(a)];
-            if(disabled) nodes.push(text('p',ClientView.tr(data.state==='AUTH_BLOCKED'?'review_auth':'review_wait',data.state==='AUTH_BLOCKED'?'Exchange access needs attention. Check account credentials before reviewing.':'Reconciliation is running. Changes that require a stable account will become available when it finishes.'),'review-note'));
+            if(disabled) nodes.push(text('p',ClientView.tr(data.state==='AUTH_BLOCKED'?'review_auth':'review_wait',data.state==='AUTH_BLOCKED'?'Correct the API credentials, permissions or IP allowlist, then recheck exchange access.':'Reconciliation is running. Changes that require a stable account will become available when it finishes.'),'review-note'));
             reload.title=disabled?nodes.at(-1).textContent:label('refresh_hint');
             if (changed) nodes.push(text('p',label('selection_changed'),'op-amber'));
             if (selectedReviews.size || data.items.some(item=>item.confirm)) {
@@ -1196,7 +1203,9 @@ const operations = (() => {
             if (Math.max(data.total,data.conversion_count || 0)>(index+1)*20) footer.append(button(label('more_reviews'),()=>loadReview(a,index+1)));
             content.replaceChildren(...nodes,footer);
             if (!poll) desk.scrollTop=0;
-            if (busy) reviewTimer=setTimeout(()=>loadReview(a,index,true),3000);
+            if (busy || data.state==='RECONCILING' || data.access_recheck_wait_ms>0) {
+                reviewTimer=setTimeout(()=>loadReview(a,index,true),3000);
+            }
         } catch(error) {
             if (epoch===reviewEpoch && desk.open) content.replaceChildren(text('p',t(error.message),'error'),
                 button(label('reload_view'),()=>loadReview(a)));

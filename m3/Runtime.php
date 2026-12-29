@@ -102,6 +102,7 @@ final class Runtime
     private array $balanceBaseline = [], $polls=[], $nextPoll=[];
     private BalanceMonitor $monitor;
     private array $generation = [];
+    private array $accessRecheckAt = [];
     private Reconciler $reconciler;
     private ReviewDesk $reviews;
     private array $weekly=[];
@@ -264,10 +265,11 @@ final class Runtime
     }
     private function poll(string $id,int $now):void
     {
+        $generation=$this->generation[$id];
         $this->nextPoll[$id]=$now+60000;
         $this->polls[$id]=$this->clients[$id]->wallet();
-        $this->polls[$id]->then(function(array $balances)use($id):void {
-            if ($this->closed || $this->states[$id]['state']==='AUTH_BLOCKED') { return; }
+        $this->polls[$id]->then(function(array $balances)use($id,$generation):void {
+            if ($this->closed || $generation!==$this->generation[$id] || $this->states[$id]['state']==='AUTH_BLOCKED') { return; }
             $at=(int)floor(microtime(true)*1000);
             if ($this->monitor->sample($id,$at,$balances)) {
                 $s=&$this->states[$id];
@@ -279,14 +281,16 @@ final class Runtime
                 }
                 if (!$s['failures']) { $s['due']=0; }
             }
-        })->then(null,function(Throwable $e)use($id):void {
-            if ($this->closed) { return; }
+        })->then(null,function(Throwable $e)use($id,$generation):void {
+            if ($this->closed || $generation!==$this->generation[$id]) { return; }
             $this->monitor->gap($id);
             if (self::auth($e)) { $this->blockAuth($id,$e,'balance_monitor'); }
             else {
                 $this->emit('warning','exchange_balance_gap',['account_id'=>$id],'Balance observation interrupted. Conversion inference suspended.');
             }
-        })->finally(function()use($id):void { unset($this->polls[$id]); });
+        })->finally(function()use($id,$generation):void {
+            if ($generation===$this->generation[$id]) { unset($this->polls[$id]); }
+        });
     }
 
     /** A duplicate may refresh transport liveness, never financial readiness or REST freshness. */
@@ -960,7 +964,7 @@ final class Runtime
         $diagnostic = array_merge(['account_id' => $id, 'exchange' => $exchange, 'stage' => $stage], $diagnostic);
         $this->states[$id]['auth_error'] = $diagnostic;
         $this->emit('error', 'exchange_auth_blocked', $diagnostic,
-            ($diagnostic['config_field'] ?? $exchange).': '.$diagnostic['detail'].' Reload after correcting the problem.');
+            ($diagnostic['config_field'] ?? $exchange).': '.$diagnostic['detail'].' Recheck exchange access in Reviews after correcting the problem.');
     }
     public function ready(string $marketId, ?int $now = null): array
     {
@@ -1070,6 +1074,63 @@ final class Runtime
         } finally { $lease->close(); }
     }
 
+    private function accessRecheckWait(string $id):int
+    {
+        return max(0,(int)ceil((($this->accessRecheckAt[$id]??0)-hrtime(true))/1000000));
+    }
+
+    /** Replace only a blocked account's reader. Readiness still requires a fresh full capture. */
+    private function recheckAccess(string $id):array
+    {
+        if ($this->states[$id]['state']!=='AUTH_BLOCKED') { throw new RuntimeException('review_unavailable'); }
+        if (isset($this->tasks[$id]) || isset($this->audits[$id]) || isset($this->pendingCsv[$id])
+            || $this->accessRecheckWait($id)>0) { throw new RuntimeException('review_busy'); }
+        try { $lease=FinancialLease::acquire($this->db,[$id]); }
+        catch (FinancialPreparationBusy) { throw new RuntimeException('review_busy'); }
+        try {
+            $this->accessRecheckAt[$id]=hrtime(true)+10_000_000_000;
+            // Retire callbacks before close/cancel can reject pending private reads.
+            ++$this->generation[$id];
+            $this->wsGeneration[$id]=($this->wsGeneration[$id]??0)+1;
+            $poll=$this->polls[$id]??null;
+            unset($this->polls[$id],$this->watchers[$id],$this->wsRetryAt[$id],
+                $this->nextPoll[$id],$this->balanceBaseline[$id]);
+            $this->monitor->gap($id);
+            $this->reviews->resume($id,true);
+            $this->invalidateLocal($id,'access_recheck');
+            try { if (isset($this->clients[$id])) { $this->clients[$id]->close(); } } catch (Throwable) {}
+            try { if (is_object($poll) && method_exists($poll,'cancel')) { $poll->cancel(); } } catch (Throwable) {}
+            unset($this->clients[$id]);
+            $this->states[$id]['ws']=[];
+            $this->states[$id]['quotes']=[];
+            $account=$this->settings['accounts'][array_search($id,array_column($this->settings['accounts'],'account_id'),true)];
+            try {
+                $client=($this->factory)($this->accountExchanges[$id],$this->settings,$account);
+                if ($this->dataDir!==null && $client instanceof CcxtAccount) {
+                    $client->historyDirectory($this->dataDir.'/reconciliation');
+                }
+                $this->clients[$id]=$client;
+            } catch (Throwable $error) {
+                if (self::auth($error)) {
+                    $this->blockAuth($id,$error,'access_recheck');
+                    return ['scheduled'=>false,'state'=>'AUTH_BLOCKED'];
+                }
+                throw new RuntimeException('review_unavailable');
+            }
+            $s=&$this->states[$id];
+            $s['state']='RECONCILING';
+            $s['rest_ok']=false;
+            $s['warning']='access_recheck';
+            $s['due']=0;
+            $s['failures']=0;
+            $s['at_ms']=$s['cursor_ms']=$s['last_event_ms']=null;
+            unset($s['auth_error'],$s['last_error'],$s['snapshot_retries'],$s['snapshot_changes']);
+            $this->emit('info','exchange_access_recheck_requested',['account_id'=>$id],
+                'Exchange access recheck requested. Fresh reconciliation is required before new orders.');
+            return ['scheduled'=>true,'state'=>'RECONCILING'];
+        } finally { $lease->close(); }
+    }
+
     public function reviews(string $command,array $args):array
     {
         $id=$args['account']??'';
@@ -1080,12 +1141,16 @@ final class Runtime
             if (isset($this->weekly[$id])) {
                 $state['weekly_review']=$this->weekly[$id]->status()+['in_progress'=>isset($this->audits[$id])];
             }
-            return $this->reviews->view($id,$state,$args['page']??0)+['csv_status'=>$this->csvStatus[$id]??null];
+            return $this->reviews->view($id,$state,$args['page']??0)+['csv_status'=>$this->csvStatus[$id]??null,
+                'access_recheck_wait_ms'=>$this->accessRecheckWait($id)];
         }
         if ($command==='reviews.preview') {
             return (new Supplement($this->db))->upload($id,$args['csv']??'',array_column($this->settings['accounts'],'history_since_ms','account_id')[$id],false);
         }
         if (!in_array($command,['reviews.action','reviews.import'],true) || ($args['confirm']??null)!==true) { throw new RuntimeException('confirmation_required'); }
+        if ($command==='reviews.action' && ($args['action']??null)==='recheck_access') {
+            return $this->recheckAccess($id);
+        }
         if ($this->states[$id]['state']==='AUTH_BLOCKED') { throw new RuntimeException('review_unavailable'); }
         if (isset($this->pendingCsv[$id])) { throw new RuntimeException('review_busy'); }
         if ($command==='reviews.import') {

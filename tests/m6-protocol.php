@@ -195,6 +195,21 @@ try {
     protocolData($call('selection','reviews.action',$selection),'reviews.action');
     protocolCheck(end($commercialCalls)===['reviews.action',$selection],'One authenticated request covers the exact selected events');
     protocolError($call('selection','reviews.action',$selection),'reauthentication_required','reviews.action');
+    $recheck=['account'=>'fixture','action'=>'recheck_access','confirm'=>true];
+    $before=count($commercialCalls);
+    protocolError($call('anonymous','reviews.action',$recheck),'authentication_required','reviews.action');
+    protocolData($call('recheck','auth.login',['password'=>$password]),'auth.login');
+    protocolError($call('recheck','reviews.action',$recheck),'reauthentication_required','reviews.action');
+    protocolError($call('recheck','reviews.action',['confirm'=>false]+$recheck),'confirmation_required','reviews.action');
+    foreach ([['ticket'=>str_repeat('a',64)],['reason'=>'override'],['tickets'=>[str_repeat('a',64)]]] as $bad) {
+        protocolData($call('recheck','auth.reauthenticate',['password'=>$password]),'auth.reauthenticate');
+        protocolError($call('recheck','reviews.action',$bad+$recheck),'invalid_arguments','reviews.action');
+    }
+    protocolCheck(count($commercialCalls)===$before,'Invalid or unauthorized access retries never reach the daemon');
+    protocolData($call('recheck','auth.reauthenticate',['password'=>$password]),'auth.reauthenticate');
+    protocolData($call('recheck','reviews.action',$recheck),'reviews.action');
+    protocolCheck(end($commercialCalls)===['reviews.action',$recheck],'Recheck preserves the exact account scope');
+    protocolError($call('recheck','reviews.action',$recheck),'reauthentication_required','reviews.action');
     $upload=['account'=>'fixture','csv'=>"timestamp,from_currency\n",'confirm'=>true];
     protocolData($call('csv-review','auth.login',['password'=>$password]),'auth.login');
     protocolError($call('csv-review','reviews.import',$upload),'reauthentication_required','reviews.import');

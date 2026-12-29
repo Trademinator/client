@@ -4,7 +4,8 @@ import {chromium} from 'playwright-core';
 
 const {port,password}=JSON.parse(readFileSync(0,'utf8'));
 const url='http://127.0.0.1:'+port;
-const browser=await chromium.launch({executablePath:process.env.M61G_CHROME || undefined});
+// Pace the large navigation scenario within the production per-session request limit.
+const browser=await chromium.launch({executablePath:process.env.M61G_CHROME || undefined,slowMo:100});
 const errors=[];
 const actions=[];
 const intelligence=[];

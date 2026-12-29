@@ -41,6 +41,7 @@
         ]
     },
     "scripts": {
+        "test:access-recheck": ["@php tests/m3-access-recheck.php", "@php tests/m6-protocol.php", "@php tests/m6-access-recheck.php"],
         "test:account-websocket": "@php tests/m3-websocket-memory.php",
         "test:intelligence-refresh": ["@php tests/intelligence-refresh.php", "@php tests/m2-runtime.php", "@php tests/m2-runtime-events.php", "@php tests/m5-dispatch.php", "@php tests/m6-refresh.php"],
         "test:market-status": ["@php tests/m4-model-refresh.php", "@php tests/m4-inference-status.php", "node tests/webui/market-freshness.mjs"],
@@ -221,6 +222,7 @@
         ],
         "test:m61a": ["@php tests/m61a.php", "@php tests/m61a-storage.php"],
         "test": [
+            "@test:access-recheck",
             "@test:account-websocket",
             "@test:intelligence-refresh",
             "@php tests/supplement.php",
