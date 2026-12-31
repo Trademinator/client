@@ -1281,7 +1281,7 @@ const operations = (() => {
     }
     function issues(accounts, markets) {
         const kind=key=>['unclassified_movement','weekly_reconciliation_required','unidentified','uncertain','pending_ids'].includes(key)?'review':
-            ['waiting_for_sample','waiting_for_intelligence','signal_superseded','reconciling','submitting_main','submitting_backup','server_hold'].includes(key)?'waiting':'blocked';
+            ['waiting_for_sample','waiting_for_intelligence','awaiting_intelligence','signal_superseded','reconciling','submitting_main','submitting_backup','server_hold'].includes(key)?'waiting':'blocked';
         const out = snapshot.warnings.map(key => ['—',label(key),kind(key)]);
         if (snapshot.paper === 'failed') out.push([label('paper'), label('failed')]);
         for (const a of accounts) {

@@ -4,6 +4,7 @@
     "ops.intelligence_refresh_pending": "Intelligence refresh queued",
     "ops.intelligence_refresh_help": "Fetch the latest Server signal. Scheduled checks stay unchanged; this does not evaluate orders or train a model.",
     "ops.no_model": "No published intelligence model",
+    "ops.commercial_permission_required": "Waiting for commercial permission to fetch intelligence",
     "ops.awaiting_intelligence": "Waiting for Server intelligence",
     "ops.signal_superseded": "Signal belongs to a previous model",
     "ops.matches_loading": "Loading confirmed sales from order history…",

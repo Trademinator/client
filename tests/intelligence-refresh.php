@@ -214,9 +214,25 @@ try {
  \Trademinator\Client\M1\Paths::atomicJson($file,$revoked);
  $f->api->respond($detail);$f->tick(1202);
  refreshAssert($f->status($id)['signal']===null && !$f->status($id)['intelligence_refresh_available'], 'Revocation while in flight prevents publishing cached intelligence.');
- \Trademinator\Client\M1\Paths::atomicJson($file,$authority);$f->tick(3500);
+ $before=$f->status($id)['schedule'];$count=count($f->api->sent);
+ $f->tick(2400);$f->tick(3000);
+ refreshAssert(count($f->api->sent)===$count && $f->status($id)['warning']==='commercial_permission_required',
+    'Revoked permission keeps the warning and sends no recovery requests.');
+ \Trademinator\Client\M1\Paths::atomicJson($file,$authority);
+ refreshAssert($f->status($id)['warning']==='awaiting_intelligence', 'Restored permission removes the obsolete warning before the next tick.');
+ $f->tick(3500);
+ refreshAssert($f->api->current()['subscription']==='sub-1' && $f->status($id)['intelligence_refresh_pending']
+    && $f->status($id)['signal']===null, 'A discarded response recovers automatically without reusing the old signal.');
+ refreshAssert($f->runtime->command('intelligence-refresh',['market'=>$id])['coalesced'], 'Manual refresh coalesces with automatic recovery.');
+ $detail['market']['signal']['id']='recovered';
+ $f->api->respond($detail);$f->tick(3501);$f->tick(6000);
+ $status=$f->status($id);
+ refreshAssert($status['signal']['id']==='recovered' && $status['warning']===null && !$status['intelligence_refresh_pending']
+    && count($f->api->sent)===$count+1 && $status['schedule']===$before && !$status['trade_authorized']
+    && (int)$f->db->pdo()->query('SELECT COUNT(*) FROM orders')->fetchColumn()===0,
+    'One successful recovery clears the warning without moving the schedule, authorizing trades or placing orders.');
  $f->runtime->command('intelligence-refresh',['market'=>$id]);
- \Trademinator\Client\M1\Paths::atomicJson($file,$revoked);$count=count($f->api->sent);$f->tick(3501);
+ \Trademinator\Client\M1\Paths::atomicJson($file,$revoked);$count=count($f->api->sent);$f->tick(6001);
  refreshAssert(count($f->api->sent)===$count, 'Permission is checked again at dispatch, not just at click time.');
  foreach (['ownership','expired_payment','stale_snapshot','wrong_symbol','emergency','malformed'] as $case) {
   $blocked=$authority;
@@ -232,6 +248,31 @@ try {
   refreshAssert(!$f->status($id)['intelligence_refresh_available'], 'Unavailable refresh is hidden for '.$case.'.');
   if(is_file($emergency)){\Trademinator\Client\M2\CommercialState::invalidate($emergency);unlink($emergency);}
  }
+
+ // A denied scheduled pull has no startup or manual request left to retry.
+ $f=new RefreshFixture();$f->settings['data_dir']=$root;$f->runtime->reconfigure($f->settings);
+ $account=$f->ledger->createAccount('kraken','Recovery fixture',null,['USD'=>'1000']);
+ $exchange=['class'=>'kraken','name'=>'Kraken'];
+ $f->catalog['markets'][0]['exchange']=$exchange;
+ $authority['markets'][0]['exchange']='kraken';
+ \Trademinator\Client\M1\Paths::atomicJson($file,$authority);
+ $f->ready();$id=$f->activate(account:$account);$f->tick(1200);
+ $detail=$f->detail();$detail['market']['exchange']=$exchange;
+ $f->api->respond($detail);$f->tick(1201);
+ $revoked=$authority;$revoked['markets'][0]['permissions']['intelligence']=false;
+ \Trademinator\Client\M1\Paths::atomicJson($file,$revoked);
+ $count=count($f->api->sent);$f->tick(20000);$f->tick(21000);
+ $status=$f->status($id);
+ refreshAssert($status['signal']===null && $status['warning']==='commercial_permission_required' && count($f->api->sent)===$count,
+    'Denied scheduled check drops old evidence and waits without sending a request.');
+ \Trademinator\Client\M1\Paths::atomicJson($file,$authority);$f->tick(22000);
+ refreshAssert($f->api->current()['subscription']==='sub-1', 'A scheduled denial recovers on another exchange without a manual refresh.');
+ $detail['market']['signal']['is_current_model']=false;
+ $f->api->respond($detail);$f->tick(22001);$f->tick(24000);
+ $status=$f->status($id);
+ refreshAssert($status['warning']==='signal_superseded' && !$status['intelligence_eligible'] && !$status['trade_authorized']
+    && $status['schedule']['next_check_at_ms']===RefreshFixture::BASE+40000 && count($f->api->sent)===$count+1,
+    'Recovery rejects superseded evidence, preserves the next scheduled slot and does not loop.');
 } finally {
  foreach (glob($root.'/commercial/*') as $file) { \Trademinator\Client\M2\CommercialState::invalidate($file); }
  \Trademinator\Client\M1\Backup::removeTree($root);

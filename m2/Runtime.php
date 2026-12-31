@@ -287,13 +287,20 @@ final class Runtime
         catch (Throwable) { $this->dispatchFailure($this->markets->get($marketId)); }
     }
 
+    private function awaitIntelligencePermission(string $id): void
+    {
+        unset($this->cache[$id]);
+        $this->warnings[$id] = 'commercial_permission_required';
+        // Keep one read-only retry. The refresh loop rechecks permission and yields to scheduled work.
+        $this->intelligenceRefreshes[$id] ??= 'recovery';
+    }
+
     private function start(string $kind, array $context, int $nowMs): void
     {
         if ($kind === 'market' && isset($this->settings['data_dir'])) {
             $market = $this->markets->get($context['market_id']);
             if (!$this->intelligencePermitted($market, $nowMs)) {
-                unset($this->cache[$market['id']]);
-                $this->warnings[$market['id']] = 'commercial_permission_required';
+                $this->awaitIntelligencePermission($market['id']);
                 return;
             }
         }
@@ -391,8 +398,7 @@ final class Runtime
                     return;
                 }
                 if (!$this->intelligencePermitted($market, $nowMs)) {
-                    unset($this->cache[$id]);
-                    $this->warnings[$id] = 'commercial_permission_required';
+                    $this->awaitIntelligencePermission($id);
                     return;
                 }
                 $validated = Intelligence::validate($response['data'], $request['subscription_id'], $request['period'], $nowMs, 5000, $market['exchange'], $market['symbol']);
@@ -590,6 +596,10 @@ final class Runtime
                 'schedule' => $this->scheduler->status($id, $nowMs)];
             if ($market['state'] === 'ACTIVE') {
                 if (($warning = $this->contextWarning($nowMs)) !== null) { $entry['warning'] = $warning; }
+                elseif ($entry['warning'] === 'commercial_permission_required' && $entry['intelligence_refresh_available']
+                    && $entry['intelligence_refresh_pending']) {
+                    $entry['warning'] = 'awaiting_intelligence';
+                }
                 elseif (isset($this->cache[$id])) {
                     $cache = $this->cache[$id];
                     try {
