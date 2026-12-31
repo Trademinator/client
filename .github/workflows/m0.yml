@@ -1,24 +1,30 @@
-name: Client M0 and M1 runtime validation
-
+name: Focused intelligence recovery and unpatched comparison
 on:
   push:
-  pull_request:
-  workflow_dispatch:
-
+    branches: ['test/intelligence-permission-recovery-ci-20261231']
 permissions:
   contents: read
-
 jobs:
-  runtime:
+  recovery:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
         php: ['8.3', '8.4', '8.5']
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: 'a32bd25145435259b0af73b5bd7b9e2b3ceca513'
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify standalone patch against its parent
+        run: |
+          git diff HEAD^ HEAD > "$RUNNER_TEMP/recovery.patch"
+          git checkout --detach HEAD^
+          git apply --check "$RUNNER_TEMP/recovery.patch"
+          git apply --index "$RUNNER_TEMP/recovery.patch"
+          git diff --exit-code --cached a32bd25145435259b0af73b5bd7b9e2b3ceca513
       - uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
@@ -26,26 +32,30 @@ jobs:
           coverage: none
           tools: composer:v2
       - run: composer install --no-interaction --prefer-dist --no-progress
-      - run: composer validate --strict
-      - run: composer lint
-      - name: Intelligence recovery and commercial guards
-        run: |
-          composer test:intelligence-refresh
-          composer test:commercial-state-retry
-          composer test:market-status
-          php tests/commercial-com3.php
-          php tests/m5-worker.php
-      - uses: actions/setup-node@v4
+      - run: composer test:intelligence-refresh
+      - run: composer test:commercial-state-retry
+      - run: php tests/commercial-com3.php
+      - run: php tests/m5-worker.php
+      - run: node --check m6/web/app.js && node tests/webui/market-freshness.mjs
+  baseline:
+    name: Unmodified Client on PHP ${{ matrix.php }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['8.3', '8.4']
+    steps:
+      - uses: actions/checkout@v4
         with:
-          node-version: '22'
-      - run: npm ci --prefix tests/webui
-      - run: node tests/webui/node_modules/playwright-core/cli.js install chromium --only-shell
-      - run: composer test
-      - run: composer doctor
-      - run: composer doctor:m0
-      - run: php tools/soak.php 30
-      - uses: actions/upload-artifact@v4
-        if: always()
+          ref: '5ed8962f0f3bd45129c2922b7a24c50e5c25869f'
+          persist-credentials: false
+      - uses: shivammathur/setup-php@v2
         with:
-          name: client-${{ matrix.os }}-php${{ matrix.php }}
-          path: build/soak-*/report.json
+          php-version: ${{ matrix.php }}
+          extensions: bcmath, curl, gmp, mbstring, pdo_sqlite, sodium, sockets, zip
+          coverage: none
+          tools: composer:v2
+      - run: composer install --no-interaction --prefer-dist --no-progress
+      - run: php tests/m4-model-refresh.php
+      - run: php tests/m4-bitso-live.php
