@@ -28,6 +28,18 @@ jobs:
       - run: composer install --no-interaction --prefer-dist --no-progress
       - run: composer validate --strict
       - run: composer lint
+      - name: Intelligence recovery and commercial guards
+        run: |
+          composer test:intelligence-refresh
+          composer test:commercial-state-retry
+          composer test:market-status
+          php tests/commercial-com3.php
+          php tests/m5-worker.php
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --prefix tests/webui
+      - run: node tests/webui/node_modules/playwright-core/cli.js install chromium --only-shell
       - run: composer test
       - run: composer doctor
       - run: composer doctor:m0
