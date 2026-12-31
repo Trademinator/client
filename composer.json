@@ -436,6 +436,7 @@
             "@test:m61g",
             "node tests/webui/charts.mjs",
             "node tests/webui/inspector.mjs",
+            "node tests/webui/order-history.mjs",
             "node tests/webui/clarity.mjs",
             "node tests/webui/performance.mjs",
             "node tests/webui/sales.mjs"

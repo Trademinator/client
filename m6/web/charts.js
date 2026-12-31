@@ -121,7 +121,9 @@ window.Charts = (() => {
             this.note.setAttribute('role','status');
             this.floating=node('div','tm-tray');
             this.floating.hidden=true;
-            this.head.append(this.caption,this.status,
+            this.progress=node('small','');
+            this.progress.setAttribute('role','status');
+            this.head.append(this.caption,this.status,this.progress,
                 button('Settings',()=>{this.options.hidden=!this.options.hidden;}),
                 button('Latest',()=>this.resume()),
                 button('Load older',()=>{if(this.first&&!this.boundary)this.fetch(this.first*1000);}),
@@ -244,6 +246,7 @@ window.Charts = (() => {
             finally {this.getting=false;}
         }
         updateStatus() {
+            if(this.drawError) {this.status.textContent=this.drawError;return;}
             if(!this.freshness||!this.rows.length)return;
             const {bad,latest,previous,src}=this.freshness;
             const age=(Date.now()-latest)/Math.max(1000,this.period/120);
@@ -253,74 +256,47 @@ window.Charts = (() => {
             this.status.textContent=[previous?'Last winning period':'',stale?'Stale':age>2?'Delayed':'',src,
                 new Date(latest).toLocaleTimeString()].filter(Boolean).join(' · ');
         }
+        emptyPage(reason) {
+            this.emptyAttempts=(this.emptyAttempts||0)+1;
+            const restricted=['HTTP 401','HTTP 403','HTTP 429'].includes(reason?.server);
+            this.retryMs=restricted?0:Math.min(120000,15000*2**Math.min(3,this.emptyAttempts-1));
+            const details=reason?['Exchange '+reason.exchange,'Server '+reason.server]:[];
+            this.last=Date.now();
+            this.status.textContent=['Candles unavailable',...details,
+                this.retryMs?'Retry in '+this.retryMs/1000+'s':'Use Latest to retry'].join(' · ');
+        }
         schedule() {
             clearTimeout(this.timer);
             if(this.disposed||!this.ready||document.hidden||!this.visible||this.loading||this.replay)return;
-            const delay=Math.max(1000,(this.period||this.m.period_ms||600000)/120);
+            const delay=this.retryMs||Math.max(1000,(this.period||this.m.period_ms||600000)/120);
             this.timer=setTimeout(()=>this.fetch(),Math.max(0,this.last+delay-Date.now()));
         }
         async fetch(before=0) {
             if(this.disposed||this.loading||document.hidden||!this.visible||this.replay)return;
             this.loading=true;
             const args={account:this.a.id,mode:this.a.mode,symbol:this.m.symbol,before};
-            if(!before)this.last=Date.now();
+            if(!before) {
+                this.last=Date.now();
+                // A smaller first recovery page also accommodates exchange history limits.
+                if(this.emptyAttempts===1 && this.retryMs)args.count=60;
+            }
             try {
-                const result=await rpc('chart.read',args,()=>!this.disposed&&!document.hidden&&!this.replay&&this.visible);
-                if(this.disposed||this.replay)return;
-                if(!result.period_ms || result.waiting) {
-                    this.freshness=null;
-                    this.caption.textContent=this.m.symbol;
-                    this.ownerSeries=[];this.settings();
-                    if(this.chart) {
-                        this.chart.remove(); this.chart=null;this.rows=[];this.period=null;
-                        this.overlay.replaceChildren();this.legend.replaceChildren();
-                    }
-                    this.status.textContent='Waiting for a winning period';
-                    return;
+                const current=()=>!this.disposed&&!document.hidden&&!this.replay&&this.visible;
+                let settled=false;
+                this.progress.textContent=before?'Loading older candles…':'Refreshing candles…';
+                if(!before&&!this.rows.length) {
+                    // Start both jobs immediately. A late preview must never replace a refresh.
+                    rpc('chart.read',{...args,part:'preview'},()=>!settled&&current()).then(data=>{
+                        if(!settled&&current()&&data.preview&&data.candles?.length) {
+                            this.applyPage(data,args,before);
+                        }
+                    }).catch(()=>{ /* Optional cache miss. The authoritative read continues. */ });
                 }
-                if(this.period!==result.period_ms || this.result?.period!==result.period) {
-                    this.period=result.period_ms;this.rows=[];this.ownerSeries=[];this.boundary=false;
-                    this.settings();
-                    this.chart?.remove();this.chart=null;this.overlay.replaceChildren();this.legend.replaceChildren();
-                }
-                this.caption.textContent=[this.m.symbol,result.period||this.period/60000+'m',this.owner?result.algorithm:null].filter(Boolean).join(' · ');
-                if(!before) {
-                    this.estimateKey=null;
-                    this.result=result;
-                    const latest=result.observed_at_ms || Date.now();
-                    this.freshness={bad:result.stale,latest,previous:result.previous||result.last_winner,src:result.source};
-                    this.updateStatus();
-                }
-                const next=this.owner&&result.owner&&Array.isArray(result.indicators)?result.indicators:[];
-                const prior=this.ownerSeries||[];
-                if(this.owner) {
-                    if(!before&&JSON.stringify(next.map(x=>x.name))!==JSON.stringify(prior.map(x=>x.name))) {
-                        this.ownerSeries=next;
-                        this.settings();
-                    } else this.ownerSeries=prior.map(item=>{
-                        const more=next.find(d=>d.name===item.name);
-                        return more?{...item,values:[...new Map([...item.values,...more.values]).entries()]}:item;
-                    });
-                }
-                const map=new Map(this.rows.map(b=>[b.time,b]));
-                const old=map.size;
-                for(const row of result.candles||[]) {
-                    const [ms,open,high,low,close,volume]=row.map(Number);
-                    if([ms,open,high,low,close,volume].every(Number.isFinite) && ms>0 && low>0 && high>=low)
-                        map.set(Math.floor(ms/1000),{time:Math.floor(ms/1000),open,high,low,close,volume});
-                }
-                if(before&&map.size===old&&!result.pending) {
-                    this.boundary=true; this.note.textContent='Start of available candle history';
-                }
-                this.rows=[...map.values()].sort((a,b)=>a.time-b.time);
-                if(!this.rows.length) {
-                    this.status.textContent=result.pending?'Loading candles…':'Candles unavailable';
-                    return;
-                }
-                this.plot();this.updateStatus();
-                if(!before&&!this.history.length&&!this.attempted) {
-                    this.attempted=true;this.readHistory();
-                }
+                let result;
+                try { result=await rpc('chart.read',{...args,part:'candles'},current); }
+                finally { settled=true;this.progress.textContent=''; }
+                if(!current()) {this.last=0;return;}
+                this.applyPage(result,args,before);
             } catch (error) {
                 if(this.disposed||document.hidden||this.replay||!this.visible) {
                     this.last=0;
@@ -332,6 +308,104 @@ window.Charts = (() => {
             } finally {
                 this.loading=false;
                 this.schedule();
+            }
+        }
+        applyPage(result,args,before) {
+            if(!result.period_ms || result.waiting) {
+                this.emptyAttempts=this.retryMs=0;this.drawError=null;
+                this.indicatorJob=null;this.algorithm=null;this.freshness=null;
+                this.caption.textContent=this.m.symbol;
+                this.ownerSeries=[];this.settings();
+                if(this.chart) {
+                    this.chart.remove(); this.chart=null;this.rows=[];this.period=null;
+                    this.overlay.replaceChildren();this.legend.replaceChildren();
+                }
+                this.status.textContent='Waiting for a winning period';
+                return;
+            }
+            if(!before && this.result?.historical_only && this.result.period===result.period && !result.candles?.length && this.rows.length) {
+                this.status.textContent='Stale · historical candles only';
+                return;
+            }
+            // Keep native historical timestamps separate from aligned price data.
+            if(before && this.result && !!result.historical_only!==!!this.result.historical_only) {
+                this.boundary=true;this.note.textContent='Older candles have a different time alignment';return;
+            }
+            if(this.period!==result.period_ms || this.result?.period!==result.period ||
+                (!before && !!this.result?.historical_only!==!!result.historical_only && result.candles?.length)) {
+                this.algorithm=null;this.indicatorJob=null;this.period=result.period_ms;this.rows=[];this.ownerSeries=[];this.boundary=false;
+                this.settings();
+                this.chart?.remove();this.chart=null;this.overlay.replaceChildren();this.legend.replaceChildren();
+            }
+            this.caption.textContent=[this.m.symbol,result.period||this.period/60000+'m',this.owner?(result.algorithm||this.algorithm):null].filter(Boolean).join(' · ');
+            if(!before) {
+                this.estimateKey=null;
+                this.result=result;
+                const latest=result.observed_at_ms || Date.now();
+                this.freshness={bad:result.stale,latest,previous:result.previous||result.last_winner,src:result.source};
+                this.updateStatus();
+            }
+            const map=new Map(this.rows.map(b=>[b.time,b]));
+            const old=map.size;
+            for(const row of result.candles||[]) {
+                const [ms,open,high,low,close,volume]=row.map(Number);
+                if([ms,open,high,low,close,volume].every(Number.isFinite) && ms>0 && low>0 && high>=low)
+                    map.set(Math.floor(ms/1000),{time:Math.floor(ms/1000),open,high,low,close,volume});
+            }
+            if(before&&map.size===old&&!result.pending) {
+                this.boundary=true; this.note.textContent='Start of available candle history';
+            }
+            this.rows=[...map.values()].sort((a,b)=>a.time-b.time);
+            if(!this.rows.length) {
+                if(result.pending)this.status.textContent='Loading candles…';
+                else this.emptyPage(result.empty_reason);
+                return;
+            }
+            if(!before && !result.preview)this.emptyAttempts=this.retryMs=0;
+            this.plot();this.updateStatus();
+            if(this.drawError)return;
+            if(result.preview)this.status.textContent='Cached candles · stale';
+            else if(this.owner)this.loadIndicators(args,result,before);
+            if(!result.preview&&!before&&!this.history.length&&!this.attempted) {
+                this.attempted=true;this.readHistory();
+            }
+        }
+        async loadIndicators(args,page,before) {
+            if(!this.owner||this.disposed)return;
+            if(this.indicatorJob?.before===before) {this.progress.textContent='Loading indicators…';return;}
+            const job=this.indicatorJob={before};
+            const current=()=>this.indicatorJob===job&&!this.disposed&&!this.replay&&this.visible&&!document.hidden;
+            this.progress.textContent='Loading indicators…';
+            try {
+                const result=await rpc('chart.read',{...args,part:'indicators'},current);
+                if(!current()||!result.owner||result.period!==page.period)return;
+                if(this.note.textContent==='Owner indicators unavailable')this.note.textContent='';
+                this.algorithm=result.algorithm||null;
+                this.caption.textContent=[this.m.symbol,page.period,this.algorithm].filter(Boolean).join(' · ');
+                const next=this.owner&&result.owner&&Array.isArray(result.indicators)?result.indicators:[];
+                const prior=this.ownerSeries||[];
+                if(this.owner) {
+                    if(!before&&JSON.stringify(next.map(x=>x.name))!==JSON.stringify(prior.map(x=>x.name))) {
+                        this.ownerSeries=next;
+                        this.settings();
+                    } else this.ownerSeries=prior.map(item=>{
+                        const more=next.find(d=>d.name===item.name);
+                        return more?{...item,values:[...new Map([...item.values,...more.values]).entries()]}:item;
+                    });
+                }
+                this.plot();
+            } catch {
+                if(current()) {
+                    this.note.textContent='Owner indicators unavailable';
+                    this.algorithm=null;this.ownerSeries=[];
+                    this.caption.textContent=[this.m.symbol,page.period].join(' · ');
+                    this.settings();this.plot();
+                }
+            } finally {
+                if(this.indicatorJob===job) {
+                    this.indicatorJob=null;
+                    if(!this.loading)this.progress.textContent='';
+                }
             }
         }
         estimate(quantity,id) {
@@ -363,9 +437,24 @@ window.Charts = (() => {
             this.paintSoon();
         }
         plot(rebuild=false) {
+            const recovering=this.drawError;
+            this.drawError=null;
+            try {
+                this.drawChart(rebuild);
+                if(recovering&&!this.drawError)this.updateStatus();
+            }
+            catch {
+                this.drawError='Chart rendering failed · use Latest to retry';
+                this.status.textContent=this.drawError;
+                try { this.chart?.remove(); } catch {}
+                this.chart=null;
+                this.host.replaceChildren();
+            }
+        }
+        drawChart(rebuild=false) {
             if(this.disposed || !this.rows.length)return;
             const L=window.LightweightCharts;
-            if(!L) {this.status.textContent='Missing chart library';return;}
+            if(!L) {this.drawError=this.status.textContent='Missing chart library';return;}
             const chart=this.chart, data=this.rows, start=data[0].time, end=data.at(-1).time;
             const oldRange=chart?.timeScale().getVisibleLogicalRange();
             const offset=this.first?Math.max(0,data.findIndex(row=>row.time===this.first)):0;
@@ -676,7 +765,7 @@ window.Charts = (() => {
             const i=this.rows.findIndex(b=>b.time*1000+this.period>ms);
             if(this.chart && i>=0 && ms>=this.rows[i].time*1000) {
                 this.plot();
-                this.chart.timeScale().setVisibleLogicalRange({from:i-45,to:i+45});
+                this.chart?.timeScale().setVisibleLogicalRange({from:i-45,to:i+45});
                 this.paintSoon();
             } else this.historical(this.replay);
         }
@@ -699,7 +788,7 @@ window.Charts = (() => {
                 this.rows=data;
                 this.stage.hidden=false;this.legend.hidden=false;
                 this.plot(true);
-                this.chart.timeScale().setVisibleLogicalRange({from:i-45,to:i+45});
+                this.chart?.timeScale().setVisibleLogicalRange({from:i-45,to:i+45});
                 this.paintSoon();
             } catch {
                 if(this.replay===replay)this.note.textContent+=' · Candles unavailable';

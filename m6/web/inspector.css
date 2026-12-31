@@ -80,3 +80,11 @@
     body:has(.oi-drawer) #workspace { padding-inline-end: calc(26rem + var(--gutter)); }
     body:has(.oi-drawer) .tm-chart.tm-full { right: 26rem; }
 }
+
+.oi-unmatched-bubble {
+    display: grid; gap: .4rem; padding: 1rem; margin-block: .75rem;
+    border: 1px solid; border-radius: 1rem; overflow-wrap: anywhere;
+}
+.oi-unmatched-bubble.buy { border-color: #4ce0ab; background: #163d31; }
+.oi-unmatched-bubble.sell { border-color: #f18686; background: #472629; }
+.oi-drawer .sm-view { margin-block: .75rem; }

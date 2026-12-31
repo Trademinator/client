@@ -45,6 +45,7 @@ try {
     });
     await page.addScriptTag({content:source('exchange-icons.js')});
     await page.addScriptTag({content:source('presentation.js')});
+    await page.addScriptTag({content:source('sales.js')});
     await page.addScriptTag({content:source('inspector.js')});
     await page.evaluate(()=>{
         Inspector.restore([account],false);
@@ -55,13 +56,8 @@ try {
         const [file]=await Promise.all([page.waitForEvent('download'),click(type)]);
         return readFileSync(await file.path(),'utf8');
     };
-    await page.locator('.oi-order').waitFor();
-    await click('Next');
-    await page.getByText('#backup-02',{exact:true}).waitFor();
-    await click('Previous');
-    await page.getByText('#=SUM(1)',{exact:true}).waitFor();
-    await click('Search all pages');
-    await page.getByText(/2 matches/).waitFor();
+    await page.locator('.oi-order').first().waitFor();
+    await page.getByText(/2 matching orders/).waitFor();
     const csv=await download('CSV');
     assert.ok(csv.includes("\"'=SUM(1)\""));
     const json=await download('JSON');

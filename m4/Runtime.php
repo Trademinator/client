@@ -44,10 +44,11 @@ final class Runtime
         }
     }
 
-    public function operations():array
+    public function operations(?string $onlyRun=null):array
     {
         $runs=[];
-        foreach ($this->sessions??[] as $session) { array_push($runs,...$session->operations()); }
+        foreach ($this->sessions??[] as $session) { array_push($runs,...$session->operations($onlyRun)); }
+        if ($onlyRun!==null && ($this->status['run_id']??null)!==$onlyRun) { return $runs; }
         $config=$this->config->paperTrading;
         if (!isset($config['markets'])) { return $runs; }
         if ($this->status['state']==='failed') {

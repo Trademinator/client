@@ -141,6 +141,14 @@ try {
     await contains('tr','Partially filled');
     await contains('tr','0.625');
     await contains('tr','backup-002');
+    const historySelector=page.getByRole('combobox',{name:'Exchange and mode'});
+    await historySelector.waitFor();
+    assert.deepEqual(await historySelector.locator('option').allTextContents(),['Bitso · Paper','Binance · Paper','Kraken · Live']);
+    await contains('.oi-history','0 orders found.');
+    const walletOption=await find('#ops-account option').evaluateAll(options=>options.find(o=>o.textContent.includes('Kraken')).value);
+    await find('#ops-account').selectOption(walletOption);
+    assert.equal(await historySelector.locator('option').count(),3,'Upper current-order filter cannot hide saved history scopes');
+    await find('#ops-account').selectOption('');
     await navigate('wallets');
     await contains('#ops-content','123.000001');
     await page.locator('#hide-inactive-wallets').check();

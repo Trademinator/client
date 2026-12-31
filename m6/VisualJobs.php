@@ -56,6 +56,10 @@ final class VisualJobs
         $payload=json_encode(compact('command','owner','args','settings'),JSON_THROW_ON_ERROR|JSON_UNESCAPED_SLASHES|JSON_UNESCAPED_UNICODE);
         if (strlen($payload)>($read?65536:1048576)) { throw new RuntimeException('invalid_arguments'); }
         $key=hash('sha256',$payload);
+        if ($owner && $command==='chart.read' && ($args['part']??null)==='indicators'
+            && (self::$metadata[$key]['until']??0)>$now) {
+            return ['owner'=>true,'period'=>$args['period']]+json_decode(self::$metadata[$key]['json'],true);
+        }
         if ((self::$done[$key]['until']??0)>$now) {
             $result=json_decode(self::$done[$key]['json'],true,64);
             if (is_array($result['data']??null)) {
@@ -85,7 +89,10 @@ final class VisualJobs
                 $args['skip_metadata']=true;
                 $payload=json_encode(compact('command','owner','args','settings'),JSON_THROW_ON_ERROR);
             }
-            self::$waiting[$key]=compact('payload','lease','dir','command','read');
+            $priority=$command!=='chart.read'?2:match ($args['part']??null) {
+                'preview'=>0,'indicators'=>2,default=>1,
+            };
+            self::$waiting[$key]=compact('payload','lease','dir','command','read','priority')+['queued'=>$now];
         }
         return ['pending_read'=>true];
     }
@@ -121,6 +128,9 @@ final class VisualJobs
         foreach (self::$waiting as $key=>$job) {
             if ($job['lease']<=$now) { unset(self::$waiting[$key]); }
         }
+        // Stable FIFO within each tier. Age background reads to avoid starvation.
+        $rank=static fn(array $job):int=>$now-$job['queued']>=5?-1:$job['priority'];
+        uasort(self::$waiting,static fn($a,$b)=>($rank($a)<=>$rank($b)) ?: ($a['queued']<=>$b['queued']));
         $resources=Resources::status();
         $slots=($resources['budget']??0)>=25 && ($resources['available']??0)>=20 ? 2 : 1;
         foreach (self::$waiting as $key=>$job) {

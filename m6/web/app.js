@@ -64,9 +64,27 @@ document.addEventListener('click', event => {
 });
 
 async function rpc(command, args = {}, proceed = ()=>true) {
+    const timed=['operations.snapshot','chart.preferences','chart.read'].includes(command);
+    const start=performance.now();
+    let frames=0,ok=false;
+    try {
+        const result=await pollFrames(command,args,proceed,()=>frames++);
+        ok=true;
+        return result;
+    } finally {
+        if(timed) {
+            // Bounded diagnostic history. No identifiers, prices or response payloads.
+            const log=window.tmChartTimings??=[];
+            log.push({command,part:args.part||'',frames,ok,ms:Math.round(performance.now()-start)});
+            if(log.length>100)log.shift();
+        }
+    }
+}
+async function pollFrames(command,args,proceed,count) {
     const connection=socket, until=Date.now()+60000;
-    let delay=450;
+    let delay=command==='chart.read' && args.part==='preview'?75:450;
     while(true) {
+        count();
         const data=await requestFrame(command,args);
         if(!data?.pending_read) return data;
         await new Promise(resolve=>setTimeout(resolve,delay));
@@ -876,16 +894,19 @@ const operations = (() => {
         card.append(dl);
         return card;
     }
-    let archived=[],readingRuns=false,lastRuns=0;
+    let archived=[],readingRuns=false,lastRuns=0,runsFailed=false,runsLoaded=false;
     function storedAccounts(){
         if((page==='orders'||page==='performance'||location.hash.startsWith('#order=')) && !readingRuns && Date.now()-lastRuns>60000) {
             const session=socket;
-            lastRuns=Date.now();readingRuns=true;
+            lastRuns=Date.now();readingRuns=true;runsFailed=false;
             rpc('orders.scopes').then(({runs})=>{
-                if(session!==socket||!active||!Array.isArray(runs))return;
+                if(session!==socket||!active)return;
+                if(!Array.isArray(runs))throw new Error('Saved histories unavailable');
+                runsLoaded=true;
                 archived=runs.map(a=>({...a,mode:'paper',markets:[],wallet:[],state:'archived'}));
-                if(archived.length)render();
-            }).catch(report).finally(()=>{readingRuns=false;});
+            }).catch(error=>{if(session===socket){runsFailed=true;report(error);}}).finally(()=>{
+                if(session===socket){readingRuns=false;if(active)render();}
+            });
         }
         return archived.filter(a=>!snapshot.accounts.some(x=>x.mode==='paper'&&x.id===a.id&&x.simulation===a.simulation));
     }
@@ -1466,7 +1487,10 @@ const operations = (() => {
         notice.textContent = failed ? label('unavailable') : '';
         sync.classList.toggle('online',!failed && !!snapshot);
         sync.textContent = snapshot ? label(failed?'stale':'updated')+' '+new Date(snapshot.time).toLocaleTimeString() : label('pending');
-        if (!snapshot) return;
+        if (!snapshot) {
+            if(linked()&&!failed)body.append(text('p','Loading market…'));
+            return;
+        }
         const older=storedAccounts();
         Inspector.restore([...snapshot.accounts,...older],owner);
         PerformanceView.timezone(snapshot.timezone);
@@ -1554,7 +1578,14 @@ const operations = (() => {
                 }
             } else if (page==='orders') {
                 body.append(table(['market','mode_column','role','side','limit','filled','remaining','state'],orderRows(markets),incomplete?'incomplete':'no_orders'));
-                Inspector.list(body,[...accounts,...older.filter(a=>(!mode.value||mode.value==='paper')&&!account.value&&matches(a))],owner);
+                if((readingRuns && !runsLoaded) || runsFailed) {
+                    const status=text('p',readingRuns ? 'Working on it… Finding saved order histories.' :
+                        'Saved order histories unavailable. Retry to load complete history.','subtle');
+                    status.role='status';body.append(status);
+                    if(runsFailed) body.append(button('Retry order history',()=>{lastRuns=0;render();}));
+                } else if(!snapshot.accounts.length && !older.length) {
+                    const status=text('p','No order history accounts found.','subtle');status.role='status';body.append(status);
+                } else Inspector.list(body,[...snapshot.accounts,...older],owner);
             } else if (page==='wallets') {
                 renderWallets(accounts,matches);
             } else if (page==='decisions') {
@@ -1638,7 +1669,7 @@ const operations = (() => {
     }
     function reset() {
         hide();
-        archived=[];lastRuns=0;readingRuns=false;walletEpoch++;walletActivity.clear();
+        archived=[];lastRuns=0;readingRuns=false;runsFailed=false;runsLoaded=false;walletEpoch++;walletActivity.clear();
         Inspector.reset();PerformanceView.reset();owner=false;tab='trace';
         desk.close();
         clearReview();

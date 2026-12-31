@@ -23,6 +23,30 @@ try {
         'chart_period'=>'1d','has_winner'=>true];
     $args=ChartStore::resolve($scope,['catalog'=>[$market]],[$a]);
     $check($args['period']==='1d'&&$args['subscription']==='fixture','Candle period comes from the subscribed market');
+    foreach (['bitso'=>'ATOM/USD','kraken'=>'XRP/USDC','binance'=>'BTC/USDT','ndax'=>'BTC/CAD',
+        'cryptocom'=>'CRO/BTC','poloniex'=>'ETH/BTC','future_exchange'=>'NEW/QUOTE'] as $venue=>$symbol) {
+        $sub=['exchange'=>$venue,'symbol'=>$symbol]+$market;
+        $catalog=[['subscription_id'=>'wrong']+$sub,$sub];
+        $scopeDb=new PDO('sqlite::memory:');
+        $scopeDb->exec('CREATE TABLE exchange_accounts(id TEXT,exchange TEXT);CREATE TABLE markets(account_id TEXT,symbol TEXT,subscription_id TEXT)');
+        $scopeDb->prepare('INSERT INTO exchange_accounts VALUES(?,?)')->execute(['demo',$venue]);
+        $insert=$scopeDb->prepare('INSERT INTO markets VALUES(?,?,?)');
+        for ($i=0;$i<60;$i++) { $insert->execute(['demo',"OTHER$i/USD",'wrong']); }
+        $insert->execute(['demo',$symbol,'fixture']);
+        $run=['source_exchange'=>$venue,'markets'=>[['symbol'=>$symbol,'subscription'=>'fixture']]]+$a;
+        foreach (['live','paper'] as $mode) {
+            $query=compact('mode','symbol')+['part'=>'preview']+$scope;
+            $scopeFor=static fn($q)=>$mode==='live'?ChartStore::liveScope($scopeDb,$q):[$run];
+            $resolved=ChartStore::resolve($query,compact('catalog'),$scopeFor($query));
+            $check($resolved['exchange']===$venue && $resolved['subscription']==='fixture'
+                && $resolved['part']==='preview',"$venue $mode binds exact subscription beyond the status limit");
+            try {
+                $wrong=['account'=>'absent']+$query;
+                ChartStore::resolve($wrong,compact('catalog'),$scopeFor($wrong));
+                throw new RuntimeException('accepted wrong account');
+            } catch (RuntimeException $e) { $check($e->getMessage()==='forbidden',"$venue $mode rejects wrong account"); }
+        }
+    }
     $market['is_active']=false;
     try {
         ChartStore::resolve($scope,['catalog'=>[$market]],[$a]);
@@ -55,6 +79,23 @@ try {
     $calls=[];
     $again=ChartStore::read($config,$args,false,$exchange,$server);
     $check(!$calls && $again['source']==='Cache' && $again['candles']===$page['candles'],'Fresh cache hit has no transport');
+    $preview=ChartStore::read($config,['part'=>'preview']+$args,true,$exchange,$server);
+    $check(!$calls && $preview['stale'] && $preview['candles']===$page['candles']
+        && !isset($preview['algorithm']),'Cache preview is provisional and never calls a transport');
+    foreach (['exchange'=>'other','symbol'=>'OTHER/USD','period'=>'1h'] as $field=>$value) {
+        $miss=ChartStore::read($config,['part'=>'preview',$field=>$value]+$args,false,$exchange,$server);
+        $check(!$calls && !$miss['candles'],"Cache isolation by $field");
+    }
+    $prices=ChartStore::read($config,['part'=>'candles']+$args,true,$exchange,$server);
+    $check(!$calls && $prices['candles']===$page['candles'] && !isset($prices['algorithm']),'Prices do not wait for owner data');
+    try {
+        ChartStore::read($config,['part'=>'indicators']+$args,false,$exchange,$server);
+        throw new RuntimeException('accepted non-owner');
+    } catch (RuntimeException $e) { $check(!$calls && $e->getMessage()==='forbidden','Reject non-owner indicators before transport'); }
+    $meta=ChartStore::read($config,['part'=>'indicators']+$args,true,$exchange,$server);
+    $check($calls===[['server',0,4]] && $meta['algorithm']==='sensitive' && !isset($meta['candles']),
+        'Owner overlay uses only the server and returns no prices');
+    $calls=[];
     $owner=ChartStore::read($config,$args,true,$exchange,$server);
     $check($calls===[['server',0,4]] && $owner['algorithm']==='sensitive','Owner reads receive separately authorized metadata');
     $calls=[];
@@ -80,6 +121,27 @@ try {
     ChartStore::read($config,$args,false,$exchange,$server);
     $check($calls===[['exchange',$current-$day,2]],'Last partial observation is never treated as an authoritative closed candle');
     $db=null;
+    // Empty UTC windows on a daily market: preserve native times without
+    // promoting a shifted or sparse series into the aligned candle cache.
+    $daily=['exchange'=>'bitso','symbol'=>'ATOM/USD','part'=>'candles']+$args;
+    $shifted=[$bar($current-2*$day+21600000),$bar($current-$day+21600000)];
+    $native=ChartStore::read($config,$daily,false,static fn()=>$shifted,$fail);
+    $check($native['historical_only'] && $native['stale'] && array_column($native['candles'],0)===array_column($shifted,0),
+        'Daily exchange bars outside UTC slots keep their real timestamps');
+    $check(!ChartStore::read($config,['part'=>'preview']+$daily,false,$fail,$fail)['candles'],
+        'Offset bars never populate aligned cache slots');
+    $older=[$bar($current-17*$day),$bar($current-9*$day)];
+    $sparse=ChartStore::read($config,$daily,false,$fail,static fn()=>['period'=>'1d','exchange'=>'bitso',
+        'symbol'=>'ATOM/USD','candles'=>$older,'algorithm'=>'secret']);
+    $check($sparse['historical_only'] && $sparse['stale'] && count($sparse['candles'])===2 && !isset($sparse['algorithm']),
+        'Sparse server history remains visible and contains no owner data');
+    $mismatch=ChartStore::read($config,$daily,false,$fail,static fn()=>['period'=>'1d','symbol'=>'OTHER/USD','candles'=>$older]);
+    $check(!$mismatch['candles'] && $mismatch['empty_reason']['server']==='scope changed','Never display mismatched fallback');
+    $denied=ChartStore::read($config,$daily,false,static fn()=>[],static fn()=>throw new \Trademinator\Client\M4\ServerRequestFailed(403));
+    $check(!$denied['candles'] && $denied['empty_reason']===['exchange'=>'empty','server'=>'HTTP 403'],
+        'Empty results distinguish server rejection without exposing response bodies');
+    $invalid=ChartStore::read($config,$daily,false,static fn()=>[$bar($current-$day+1),$bar($current+2*$day)],$fail);
+    $check(!$invalid['candles'],'Reject sub-second noise and future timestamps');
     $monthArgs=['period'=>'1M','count'=>3,'before'=>strtotime('2024-04-01 UTC')*1000]+$args;
     $months=ChartStore::read($config,$monthArgs,false,static function($ex,$sym,$period,$from)use($bar) {
         return [$bar($from),$bar(strtotime('2024-02-01 UTC')*1000),$bar(strtotime('2024-03-01 UTC')*1000)];

@@ -205,6 +205,18 @@ final class OrderHistory
 
     public static function page(PDO $db,string $dir,array $args,bool $owner):array
     {
+        // Millisecond strings preserve the existing RPC scalar contract. The upper bound is exclusive.
+        if (isset($args['from']) || isset($args['to'])) {
+            foreach (['from','to'] as $key) {
+                if (isset($args[$key]) && (!is_string($args[$key])
+                    || !preg_match('/^[0-9]{1,16}$/D',$args[$key]) || (int)$args[$key]>8640000000000000)) {
+                    throw new RuntimeException('invalid_arguments');
+                }
+            }
+            $from=(int)($args['from']??0);$to=(int)($args['to']??8640000000000000);
+            if ($from>=$to) { throw new RuntimeException('invalid_arguments'); }
+            $args['_range']=[$from,$to];
+        }
         $page=$args['page']??0;
         if (!is_int($page) || $page<0) { throw new RuntimeException('invalid_arguments'); }
         $orders=[];
@@ -214,6 +226,12 @@ final class OrderHistory
         if ($journal) { $journal->beginTransaction(); }
         $args['_journal']=$journal;$args['_defer_cycles']=true;$args['_cycles']=true;
         try { foreach (self::stream($db,$dir,$args,$owner) as $order) {
+            if (isset($args['_range'])) {
+                [$from,$to]=$args['_range'];
+                $inRange=$order['created_ms']>=$from && $order['created_ms']<$to;
+                foreach ($order['fills'] as $fill) { $inRange=$inRange || ($fill['time_ms']>=$from && $fill['time_ms']<$to); }
+                if (!$inRange) { continue; }
+            }
             $cycle=$order['_cycle_meta']??['events'=>0,'bytes'=>0,'last_ms'=>0];unset($order['_cycle_meta']);
             $bytes=strlen(json_encode($order,JSON_THROW_ON_ERROR))+1;
             if ($cycle['events']) { $bytes+=$cycle['bytes']-($order['events']?0:1); }

@@ -1,6 +1,8 @@
 'use strict';
 // Read-only projection of the daemon's confirmed matches. Never infer matching or cost basis.
 window.SaleMatches = (() => {
+    // Each inspector owns its graph; opening one must not detach the market graph's observer.
+    function create() {
     let scope, selection = null, page = 0, mounted = null, expanded = null;
     const pageSize = 8;
     const node = (tag, value = '', css = '') => {
@@ -224,5 +226,7 @@ window.SaleMatches = (() => {
         mounted = {observer, details};
         build();
     }
-    return {mount, unmount, reset};
+    return {mount, unmount, reset, sum};
+    }
+    return {...create(), create};
 })();

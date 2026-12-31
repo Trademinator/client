@@ -691,6 +691,12 @@ final class Runtime
         return $result;
     }
 
+    /** Display reads require the current catalogue without enumerating local markets. */
+    public function chartCatalog(): array
+    {
+        return $this->catalog;
+    }
+
     public function commercialTargets(): array
     {
         return ['catalog' => array_values($this->catalog), 'local' => $this->markets->all()];

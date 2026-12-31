@@ -44,6 +44,10 @@ try {
     $check($wait($read)===$empty,'Fresh non-owner read succeeds after revocation');
     $chart=$wait(static fn()=>VisualJobs::request($config,'chart.read',['period'=>null],false));
     $check(!empty($chart['waiting']) && !$chart['candles'],'No winner returns a waiting chart without transport');
+    $scope=['part'=>'preview','exchange'=>'test','symbol'=>'A/B','period'=>'1h','has_winner'=>true,'subscription'=>'fixture'];
+    $preview=$wait(static fn()=>VisualJobs::request($config,'chart.read',$scope,false));
+    $check($preview['preview'] && $preview['stale'] && !$preview['candles'] && !file_exists($dir.'/chart-cache.sqlite'),
+        'A cold preview worker never creates a cache or requests external data');
     $record=['time'=>1704000000000,'accounts'=>[['id'=>'demo','mode'=>'live','exchange'=>'kraken',
         'markets'=>[],'wallet'=>[['currency'=>'USD','free'=>'1','used'=>'0','total'=>'1']]]]];
     VisualJobs::request($config,'valuations.record',$record,false);
@@ -53,7 +57,11 @@ try {
     VisualJobs::close();
     Paths::atomicStatusJson($dir.'/background-budget.json',['at'=>time(),'level'=>'suspended','budget'=>0]);
     $read();
+    VisualJobs::request($config,'chart.read',['part'=>'candles','period'=>null],false);
+    VisualJobs::request($config,'chart.read',['part'=>'preview','period'=>null],false);
     VisualJobs::poll();
+    $waiting=(new ReflectionProperty(VisualJobs::class,'waiting'))->getValue();
+    $check(array_column($waiting,'priority')===[0,1,2],'Preview and price jobs precede background work without bypassing pressure');
     usleep(100000);
     VisualJobs::poll();
     $check(!empty($read()['pending_read']),'Host pressure defers background jobs');

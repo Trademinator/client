@@ -121,7 +121,7 @@ final class OperatorReports
                 'overview','wallets'=>['account','mode','symbol','simulation'],
                 'activity'=>[],
                 'reviews'=>['account','mode','simulation','page'],
-                'charts'=>[...Registry::describe()['chart.read']['parameters'],'simulation'],
+                'charts'=>[...array_diff(Registry::describe()['chart.read']['parameters'],['part']),'simulation'],
                 default=>Registry::describe()[$command]['parameters'],
             };
             if (array_diff(array_keys($filters),$allowed)||isset($filters['model'])) { throw new RuntimeException('invalid_arguments'); }

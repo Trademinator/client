@@ -12,6 +12,20 @@ use Trademinator\Client\M4\Server;
 /** Worker-only public data cache. No private exchange credentials and no intelligence evaluations. */
 final class ChartStore
 {
+    /** Use the exact account/market join, independent of dashboard pagination. */
+    public static function liveScope(PDO $db,array $args):array
+    {
+        $q=$db->prepare('SELECT a.id,a.exchange,m.symbol,m.subscription_id FROM markets m
+            JOIN exchange_accounts a ON a.id=m.account_id WHERE m.account_id=? AND m.symbol=?');
+        $q->execute([$args['account'],$args['symbol']]);
+        $accounts=[];
+        foreach ($q->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $accounts[]=['mode'=>'live','id'=>$row['id'],'exchange'=>$row['exchange'],
+                'markets'=>[['symbol'=>$row['symbol'],'subscription'=>$row['subscription_id']]]];
+        }
+        return $accounts;
+    }
+
     public static function resolve(array $args,array $targets,array $accounts):array
     {
         foreach ($accounts as $a) {
@@ -22,7 +36,7 @@ final class ChartStore
                     if (!$sub['is_active'] || $sub['symbol']!==$m['symbol']
                         || $sub['exchange']!==($a['source_exchange']??$a['exchange'])) { continue; }
                     if (isset($m['subscription']) && $m['subscription']!==$sub['subscription_id']) { continue; }
-                    return ['symbol'=>$m['symbol'],'exchange'=>$sub['exchange'],'subscription'=>$sub['subscription_id'],
+                    return array_intersect_key($args,['part'=>true])+['symbol'=>$m['symbol'],'exchange'=>$sub['exchange'],'subscription'=>$sub['subscription_id'],
                         'period'=>$sub['chart_period']??null,'has_winner'=>$sub['has_winner']??false,
                         'before'=>$args['before']??0,'count'=>$args['count']??240];
                 }
@@ -177,6 +191,26 @@ final class ChartStore
         return $client->fetch_ohlcv($symbol,$period,$start,$count);
     }
 
+    /** Bounded worker read. A preview never creates, repairs or promotes cache entries. */
+    private static function preview(string $file,array $key,array $starts,int $before):array
+    {
+        try {
+            if (!$starts || !is_file($file)) { return []; }
+            foreach (['','-wal','-journal','-shm'] as $suffix) {
+                if (is_link($file.$suffix)) { return []; }
+            }
+            $db=new PDO('sqlite:'.$file,null,null,[PDO::SQLITE_ATTR_OPEN_FLAGS=>PDO::SQLITE_OPEN_READONLY,PDO::ATTR_TIMEOUT=>0]);
+            $db->exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; PRAGMA busy_timeout=0');
+            $q=$db->prepare('SELECT ms,open,high,low,close,volume,observed FROM bars
+                WHERE exchange=? AND symbol=? AND period=? AND ms>=? AND ms<? ORDER BY ms LIMIT 300');
+            $q->execute([...$key,$starts[0],$before]);
+            $raw=$q->fetchAll(PDO::FETCH_NUM);
+            $rows=array_intersect_key(self::rows($raw,$starts[0],$before),array_flip($starts));
+            $observed=array_column($raw,6,0);
+            return ['candles'=>array_values($rows),'observed_at_ms'=>$observed[array_key_last($rows)]??null];
+        } catch (Throwable) { return []; }
+    }
+
     public static function read(Config $config,array $args,bool $owner,?callable $fetch=null,?callable $fallback=null):array
     {
         $period=$args['period']??null;
@@ -190,6 +224,25 @@ final class ChartStore
         $start=$starts[0]??0;
         $current=self::window($period,$now+1,1)[0]??0;
         $file=$config->dataDir.'/chart-cache.sqlite';
+        $part=$args['part']??null;
+        $base=['period'=>$period,'period_ms'=>$duration,'last_winner'=>!$args['has_winner']];
+        if ($part==='preview') {
+            return self::preview($file,$key,$starts,$before)+$base+['source'=>'Cache','preview'=>true,
+                'stale'=>true,'incomplete'=>true,'candles'=>[]];
+        }
+        if ($part==='indicators') {
+            if (!$owner) { throw new RuntimeException('forbidden'); }
+            $query=['period'=>$period,'count'=>$count];
+            if (!empty($args['before'])) { $query['before']=$before; }
+            $reply=$fallback?$fallback($args['subscription'],$query):(new Server($config))->request($args['subscription'],'chart',null,$query);
+            if (($reply['period']??null)!==$period || ($reply['symbol']??$symbol)!==$symbol
+                || ($reply['exchange']??$exchange)!==$exchange || ($reply['owner']??false)!==true) {
+                throw new RuntimeException('chart_unavailable');
+            }
+            $meta=array_intersect_key($reply,['algorithm'=>true,'indicators'=>true]);
+            if (strlen(json_encode($meta,JSON_THROW_ON_ERROR))>250000) { throw new RuntimeException('chart_unavailable'); }
+            return $base+['owner'=>true]+$meta;
+        }
         $limit=$config->webUi['chart_cache_mb'];
         $db=self::cache($file,$limit);
         $old=[];$observed=[];$cached=[];$network=[];$extra=[];$metadata=[];
@@ -220,18 +273,22 @@ final class ChartStore
                 unset($fresh[$ms]);
             }
         }
+        $native=[];$history=[];
+        $diagnosis=['exchange'=>'empty','server'=>'empty'];
         $missing=array_diff_key($slots,$fresh);
         if ($missing) {
             $first=array_key_first($missing);
             $size=$slots[array_key_last($missing)]-$slots[$first]+1;
             try {
                 $fetch??=static fn(...$args)=>self::publicRead($config->dataDir,...$args);
-                $rows=self::rows($fetch($exchange,$symbol,$period,$first,$size),$first,$before);
-                $network=array_intersect_key($rows,$slots);
-            } catch (Throwable) {}
+                $raw=$fetch($exchange,$symbol,$period,$first,$size);
+                $native=self::rows($raw,$first,$before);
+                $network=array_intersect_key($native,$slots);
+                if ($raw && !$network) { $diagnosis['exchange']=$native?'offset':'invalid'; }
+            } catch (Throwable) { $diagnosis['exchange']='failed'; }
         }
         $missing=array_diff_key($missing,$network);
-        $wantMetadata=$owner && empty($args['skip_metadata']);
+        $wantMetadata=$part!=='candles' && $owner && empty($args['skip_metadata']);
         if ($missing || $wantMetadata) {
             try {
                 $query=['period'=>$period,'count'=>$count];
@@ -243,13 +300,33 @@ final class ChartStore
                 }
                 $reply=$fallback?$fallback($args['subscription'],$query):(new Server($config))->request($args['subscription'],'chart',null,$query);
                 if (($reply['period']??null)===$period && ($reply['symbol']??$symbol)===$symbol && ($reply['exchange']??$exchange)===$exchange) {
-                    $extra=array_intersect_key(self::rows($reply['candles']??[],$start,$before),$missing);
+                    // The Server returns the last N closed bars. Sparse markets may
+                    // have valid history entirely before our N calendar slots.
+                    $history=self::rows($reply['candles']??[],0,$before);
+                    $extra=array_intersect_key($history,$missing);
+                    if (!empty($reply['candles']) && !$extra) { $diagnosis['server']=$history?'outside window':'invalid'; }
                     if ($wantMetadata && ($reply['owner']??false)===true) {
                         $meta=array_intersect_key($reply,array_flip(['algorithm','indicators']));
                         if (strlen(json_encode($meta,JSON_THROW_ON_ERROR))<=250000) { $metadata=$meta; }
                     }
-                }
-            } catch (Throwable) {}
+                } else { $diagnosis['server']='scope changed'; }
+            } catch (\Trademinator\Client\M4\ServerRequestFailed $error) {
+                $diagnosis['server']=$error->status?'HTTP '.$error->status:'offline';
+            } catch (\Trademinator\Client\M4\RequestDeferred) {
+                $diagnosis['server']='deferred';
+            } catch (Throwable) { $diagnosis['server']='failed'; }
+        }
+        // Display only. Preserve original timestamps, never manufacture missing bars,
+        // never merge a shifted series into the UTC cache or mark it current.
+        if (!$network && !$extra && !$cached) {
+            foreach (['CCXT'=>$native,'Trademinator'=>$history] as $source=>$series) {
+                $series=array_filter($series,static fn($r)=>$r[0]>0 && $r[0]%1000===0);
+                if (!$series) { continue; }
+                return $base+['owner'=>$owner,'observed_at_ms'=>$now,'stale'=>true,'incomplete'=>true,
+                    'source'=>$source.' · historical','historical_only'=>true,
+                    'candles'=>array_values(array_slice($series,-$count))]+$metadata;
+            }
+            $metadata['empty_reason']=$diagnosis;
         }
         $new=$network+$extra;
         $withinLimit=$db && (int)$db->query('PRAGMA page_count')->fetchColumn()*(int)$db->query('PRAGMA page_size')->fetchColumn()<=$limit*1048576;

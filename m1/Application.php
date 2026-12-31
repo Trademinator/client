@@ -241,8 +241,11 @@ final class Application
                             $arguments['timezone']=$daemon->config()->webUi['reporting_timezone']??date_default_timezone_get();
                         }
                         if ($command==='chart.read') {
-                            $view=Operations::snapshot($db->pdo(),$config->dataDir,$daemon->status()['ledger'],$paper->operations(),$live);
-                            $arguments=ChartStore::resolve($arguments,$runtime->commercialTargets(),$view['accounts']);
+                            // Recheck scope on every poll, without constructing wallets, orders or sales.
+                            $accounts=($arguments['mode']??null)==='paper'
+                                ?$paper->operations($arguments['account']??''):ChartStore::liveScope($db->pdo(),$arguments);
+                            $arguments=ChartStore::resolve($arguments,['catalog'=>$runtime->chartCatalog()],$accounts);
+                            if (($arguments['part']??null)==='indicators' && !$owner) { throw new RuntimeException('forbidden'); }
                             if (!$arguments['period']) { return ['waiting'=>true,'candles'=>[]]; }
                         }
                         return VisualJobs::request($daemon->config(),$command,$arguments,$owner);

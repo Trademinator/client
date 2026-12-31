@@ -34,6 +34,11 @@ try {
     historyCheck(!$page['more'] && $fill['fees'][0]['amount']==='0.8'
         && bccomp($fill['unit_cost'],'100.8',24)===0,'Live fill retains the fee-inclusive acquisition price');
     historyCheck(!str_contains(json_encode($page),'hidden-detail'),'Raw exchange metadata never leaves the daemon');
+    $ranged=OrderHistory::page($db,$dir,['from'=>'1620012345000','to'=>'1620012345001']+$args,false);
+    historyCheck(count($ranged['orders'])===1,'Public live history date filter includes fills on the lower boundary');
+    historyCheck(!OrderHistory::page($db,$dir,['from'=>'1620012344999','to'=>'1620012345000']+$args,false)['orders'],
+        'Public live history date filter excludes fills on the upper boundary');
+
     historyCheck(!OrderHistory::page($db,$dir,['account'=>$other]+$args,true)['orders'],'Account scope cannot cross wallets');
     // Inject a closed, synthetic pre-placement snapshot. No exchange transport exists in this fixture.
     mkdir($dir.'/live',0700);
@@ -141,6 +146,21 @@ try {
     historyCheck(OrderHistory::page($db,$dir,['order'=>'order-21']+$args,true)['orders'][0]['decision']['model_id']==='owner-algorithm',
         'Owner can inspect historical order intelligence');
     historyCheck(OrderHistory::page($db,$dir,['simulation'=>'new-id']+$args,true)['orders']===[],'Simulation identity checked');
+    historyCheck(array_column(OrderHistory::page($db,$dir,['from'=>'19050','to'=>'19051']+$args,false)['orders'],'id')===['order-19'],
+        'Public paper range includes fills from earlier orders');
+    historyCheck(!OrderHistory::page($db,$dir,['from'=>'19049','to'=>'19050']+$args,false)['orders'],
+        'Public paper range is exclusive at the end');
+    foreach ([['from'=>'oops'],['from'=>19050],['from'=>'20000','to'=>'10000'],['from'=>'0','to'=>'0'],['to'=>'8640000000000001']] as $bad) {
+        $rejected=false;try {OrderHistory::page($db,$dir,$bad+$args,false);}catch (RuntimeException $e){$rejected=$e->getMessage()==='invalid_arguments';}
+        historyCheck($rejected,'Malformed or reversed public date bounds are rejected');
+    }
+    $paper->prepare('INSERT INTO runs VALUES(?,?,?,?)')->execute(['other-run',json_encode($config),json_encode($state),'other-simulation']);
+    $separate=OrderHistory::page($db,$dir,['account'=>'other-run','simulation'=>'other-simulation','from'=>'19050','to'=>'19051']+$args,false);
+    historyCheck(count($separate['orders'])===1 && $separate['orders'][0]['account']==='other-run'
+        && $separate['orders'][0]['simulation']==='other-simulation','Repeated order IDs retain their own simulation identity');
+    historyCheck(!OrderHistory::page($db,$dir,['account'=>'other-run','simulation'=>'run-id','from'=>'19050','to'=>'19051']+$args,false)['orders'],
+        'Date filters never weaken simulation scope checks');
+
     historyCheck(OrderHistory::queue(['side'=>'buy','price'=>'50','remaining'=>'1'],$state['books']['ETH/USD'])['type']==='unavailable',
         'Truncated depth cannot establish queue position');
     $matchArgs=['symbol'=>'ETH/USD']+$args;
@@ -203,6 +223,9 @@ try {
     $ranged=iterator_to_array(OrderHistory::stream($db,$dir,['_range'=>[40002,40004]]+$args,false),false);
     historyCheck(array_column($ranged,'id')===['later-3','later-2'],
         'indexed date selection includes old orders with fills inside the requested period');
+    historyCheck(array_column(OrderHistory::page($db,$dir,['from'=>'40002','to'=>'40004']+$args,false)['orders'],'id')===['later-3','later-2'],
+        'Public history date filters use indexed archived paper history');
+
     $tail=json_decode(\Trademinator\Client\M4\Archive::unpack(
         $paper->query("SELECT payload FROM archived_state WHERE kind='fills' AND item_key='1'")->fetchColumn(),
         $paper->query("SELECT digest FROM archived_state WHERE kind='fills' AND item_key='1'")->fetchColumn()),true);

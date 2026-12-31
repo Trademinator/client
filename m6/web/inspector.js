@@ -39,8 +39,8 @@ window.Inspector = (() => {
     const scope = (a,m) => ({mode:a.mode, account:a.id, symbol:m?.symbol || '',
         ...(a.mode === 'paper' && a.simulation ? {simulation:a.simulation} : {})});
 
-    async function page(a,m,index,order) {
-        const args = {...scope(a,m), page:index};
+    async function page(a,m,index,order,range = {}) {
+        const args = {...scope(a,m), page:index, ...range};
         if (order != null) args.order = String(order);
         const key = JSON.stringify(args), start = generation;
         if (pendingPages.has(key)) return pendingPages.get(key);
@@ -59,11 +59,11 @@ window.Inspector = (() => {
     }
 
     // The chart loads just its first history page unless the user requests older evidence.
-    async function history(a,m,all = false,proceed = () => true) {
+    async function history(a,m,all = false,proceed = () => true,range = {}) {
         const orders = [], seen = new Set(), start = generation;
         for (let n = 0; ; n++) {
             if (generation !== start || !proceed(orders.length)) throw new Error('History interrupted');
-            const data = await page(a,m,n);
+            const data = await page(a,m,n,undefined,range);
             const before = orders.length;
             for (const o of data.orders) {
                 const key = JSON.stringify([o.symbol,o.id]);
@@ -347,6 +347,7 @@ window.Inspector = (() => {
         const item = drawer;
         drawer = null;
         clearTimeout(item.timer);
+        item.matches?.reset();
         item.panel.remove();
         if (item.replaying) window.Charts?.resume(item.a,item.m);
         if (restoreUrl && location.hash===item.hash) window.history.replaceState(null,'',location.pathname+location.search+item.previous);
@@ -412,6 +413,7 @@ window.Inspector = (() => {
         }
         const switchView = button('Load related orders',async ()=>{
             switchView.disabled=true;
+            switchView.textContent='Working on it… Loading related orders';
             try {
                 if (!combined) {
                     chain=related(await history(item.a,item.m,true,n=>{
@@ -448,6 +450,74 @@ window.Inspector = (() => {
         }
         return box;
     }
+    function compatibility(item,o) {
+        item.matches?.reset();
+        const token=item.matchRequest=(item.matchRequest || 0)+1;
+        if (['cancelled','canceled'].includes(status(o))) return null;
+        const card=section('Buy / sell compatibility',true);
+        card.classList.add('oi-compatibility');
+        const message=hint('Working on it… Reading recorded buy / sell matches.');
+        message.role='status';message.setAttribute('aria-live','polite');
+        card.append(message);
+        if (!item.evidence) return card;
+        const valid=()=>drawer===item && token===item.matchRequest;
+        const stop=button('Stop loading matches',()=>{
+            item.matchRequest++;message.textContent='Match lookup stopped. Reopen the order to retry.';stop.remove();
+            card.setAttribute('aria-busy','false');
+        });
+        function unmatched() {
+            const bubble=node('div','','oi-unmatched-bubble '+o.side);
+            bubble.append(node('strong',label(o.side)+' #'+o.id),hint(amount(o.filled,o.symbol.split('/')[0])+' filled'));
+            card.append(bubble);
+            message.textContent=o.fills_incomplete ? 'Complete execution evidence is unavailable; confirmed matches cannot be shown.'
+                : o.side==='buy' ? 'No confirmed sell matches found for this buy. Its inventory may still be waiting to sell.'
+                : 'No confirmed buy / sell matches recorded yet. Open orders show realized profit after matched fills are recorded.';
+        }
+        async function load() {
+            card.setAttribute('aria-busy','true');
+            try {
+                const graph=window.SaleMatches?.create();
+                if (!graph) throw new Error('Graph unavailable');
+                if (o.fills_incomplete) {unmatched();return;}
+                let candidates=[o];
+                if (o.side==='buy') {
+                    const lots=new Set((o.fills || []).map(f=>f.lot_id).filter(Boolean));
+                    if (!lots.size) { unmatched();return; }
+                    card.append(stop);
+                    candidates=(await history(item.a,item.m,true,count=>{
+                        if (valid()) message.textContent='Working on it… '+count+' orders checked for linked sales.';
+                        return valid();
+                    })).filter(order=>order.side==='sell' && (order.fills || []).some(f=>(f.matches || []).some(m=>lots.has(m.lot_id))));
+                }
+                if (!valid()) return;
+                const sales=[];
+                for (const order of candidates) {
+                    if (order.side!=='sell' || order.fills_incomplete) continue;
+                    const fills=(order.fills || []).filter(f=>f.matches?.length && f.cost!=null && f.profit!=null);
+                    if (!fills.length) continue;
+                    const cost=graph.sum(fills.map(f=>f.cost)), profit=graph.sum(fills.map(f=>f.profit));
+                    sales.push({id:order.id,quantity:graph.sum(fills.map(f=>f.quantity)),cost,profit,
+                        percent:Number(cost)>0 ? String(Number(profit)/Number(cost)*100) : null,
+                        matches:fills.flatMap(f=>f.matches.map(m=>({...m,price:f.price})))});
+                }
+                if (!sales.length) { unmatched();return; }
+                message.textContent='Confirmed allocations: green buy lots connect to red sells. Profit uses recorded costs and fees.';
+                item.matches=graph;
+                const host=node('div');card.append(host);
+                graph.mount(host,{sales},{...item.m,orders:candidates},JSON.stringify([...identity(item.a),item.m.symbol,o.id]),
+                    {label,num:v=>v==null ? empty : String(v),pct:v=>v==null ? empty : Number(v).toFixed(2)+'%'});
+                // A selected SELL displays every linked BUY, including those beyond the graph's first page.
+                if (o.side==='sell') host.querySelector('.sm-node.sell')?.click();
+            } catch {
+                if (valid()) message.textContent='Compatibility matches unavailable. Reopen this order to retry.';
+            } finally {
+                if (valid()) {stop.remove();card.setAttribute('aria-busy','false');}
+            }
+        }
+        load();
+        return card;
+    }
+
     function orderSections(item,o) {
         const {a,m,panel} = item;
         const group=node('div','','oi-sections');
@@ -456,7 +526,6 @@ window.Inspector = (() => {
             ['Type',o.type ?? (o.price != null ? 'Limit' : empty)],['Parent',o.parent],['Placed',at(o.created_ms)],
             ['Updated',at(o.updated_ms)],['Reason',o.reason ? label(o.reason) : empty]];
         if (o.archive) marketDetails.push(['Archive',o.archive]);
-        if (a.simulation) marketDetails.unshift(['Simulation',ClientView.account(a,ClientView.historyName(a))]);
         group.append(section('Order',true,facts(marketDetails)),ClientView.technicalDetails(a));
         if (['open','partially_filled'].includes(status(o))) {
             item.queue=section('Queue and fulfilment',true,queueDetail(a,m,o));
@@ -468,6 +537,8 @@ window.Inspector = (() => {
             group.append(section('Intelligence',false,facts([['Signal',d.action],['Confidence',d.confidence],
                 ['Model',d.model_id],['Candle period',d.period || (o.period_ms ? o.period_ms/60000+' min' : empty)],['Projection',d.forecast?.projection],['Decision',d.reason ?? d.outcome]])));
         }
+        const matches=compatibility(item,o);
+        if (matches) group.append(matches);
         group.append(section('Financial',false,financial(o)));
         const lifecycle=timeline(item,o);
         lifecycle.classList.add('oi-lifecycle');
@@ -496,7 +567,8 @@ window.Inspector = (() => {
         const item = drawer = {a,m,panel,previous,hash,returnTo:trigger};
         if (hash!==location.hash) window.history.pushState(null,'',hash);
         const exit = button('Close',()=>close());
-        const message = hint('Reading stored order evidence…');
+        const message = hint('Working on it… Reading stored order evidence.');
+        message.role='status';message.setAttribute('aria-live','polite');
         const line = node('h2',[m.symbol,label(o.role),label(o.side)].join(' · '));
         const heading = row(node('b','Order inspector'),exit);
         heading.classList.add('oi-heading');
@@ -516,7 +588,13 @@ window.Inspector = (() => {
                     const data = await page(a,m,0,o.id);
                     if (drawer!==item || token!==item.request) return;
                     const record=data.orders.find(x=>String(x.id)===String(o.id));
-                    if (!record) throw new Error('No evidence');
+                    if (!record) {
+                        message.textContent='No stored order records found for this order.';
+                        panel.querySelector('.oi-sections')?.remove();
+                        item.matches?.reset();++item.matchRequest;
+                        return;
+                    }
+                    item.evidence=true;
                     if (item.replaying) { item.timer=setTimeout(()=>update(false),3000); return; }
                     const current=item.m.orders?.find(row=>String(row.id)===String(record.id));
                     const value={...o,...current,...record,symbol:m.symbol};
@@ -532,7 +610,11 @@ window.Inspector = (() => {
                         item.queue.querySelector('dl').replaceWith(queueDetail(a,m,value));
                     }
                 }
-            } catch { if (token===item.request) message.textContent='Stored evidence unavailable. Showing the last available values.'; }
+            } catch { if (drawer===item && token===item.request) {
+                message.textContent='Stored evidence unavailable. Showing the last available values.';
+                const matchStatus=panel.querySelector('.oi-compatibility [role=status]');
+                if (!item.evidence && matchStatus) matchStatus.textContent='Compatibility evidence unavailable. Reopen the order to retry.';
+            } }
             if (item===drawer && token===item.request && item.queue && item.m.orders) item.timer=setTimeout(()=>update(false),Math.max(1000,periodMs(item.m)/120));
         }
         item.refresh=()=>update(true);
@@ -593,13 +675,38 @@ window.Inspector = (() => {
         for (const [value,title] of choices) field.add(new Option(title,value));
         return field;
     }
+    function historyGroups(choices) {
+        const groups=new Map(), seen=new Set();
+        for (const a of choices) {
+            const id=JSON.stringify(identity(a));
+            if (seen.has(id)) continue;
+            seen.add(id);
+            const key=JSON.stringify([a.exchange,a.mode]);
+            if (!groups.has(key)) groups.set(key,{key,exchange:a.exchange,mode:a.mode,scopes:[]});
+            groups.get(key).scopes.push(a);
+        }
+        return [...groups.values()];
+    }
     function panel(choices,market) {
+        let groups=historyGroups(choices);
         const root=node('section','','oi-history panel');
         const head=row(node('h2','Order history'));
-        const account=select('Account and simulation',choices.map((a,i)=>[i,ClientView.historyName(a)]));
-        if (!market) {head.append(account);ClientView.accountSelect(account,()=>choices[account.selectedIndex]);}
+        const account=select('Exchange and mode',[]);
+        let selected;
+        function options(key) {
+            account.replaceChildren();
+            groups.forEach((g,i)=>account.add(new Option(ClientView.name(g)+' · '+ClientView.tr('mode_'+g.mode,g.mode==='live'?'Live':'Paper'),String(i))));
+            account.selectedIndex=Math.max(0,groups.findIndex(g=>g.key===key));
+            selected=groups[account.selectedIndex];
+        }
+        options();
+        if (!market) {head.append(account);ClientView.accountSelect(account,()=>selected);}
         const filters=node('div','','oi-filters');
         const search=input('Search order ID'), symbol=input('Market'), from=input('From','date'), to=input('Through','date');
+        const localDate=d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
+        const today=new Date(), beginning=new Date(today);
+        beginning.setDate(beginning.getDate()-29);
+        from.value=localDate(beginning);to.value=localDate(today);
         const option=(name,values)=>select(name,[['',name],...values.map(v=>[v,messages['ops.state_'+v] || label(v)])]);
         const role=option('All roles',['main','backup','unidentified']);
         const side=option('Both sides',['buy','sell']);
@@ -607,36 +714,44 @@ window.Inspector = (() => {
         const titled=(name,control)=>{ const label=node('label',name); label.append(control); return label; };
         if (!market) filters.append(titled('Market',symbol));
         filters.append(titled('Order ID',search),titled('Role',role),titled('Side',side),titled('State',statusFilter),
-            titled('Placed from',from),titled('Through',to));
+            titled('Activity from',from),titled('Through',to));
         const output = node('div','','oi-results'), message = hint('');
-        message.role='status';
-        let rows=[], selected=choices[0], index=0, more=true, job=0;
-        const prev=button('Previous',()=>load(index-1));
-        const next=button('Next',()=>load(index+1));
-        const reload=button('Refresh',()=>load(0,false,true));
-        const all=button('Search all pages',()=>load(0,true));
-        const stop=button('Stop',()=>{ job++; waiting(false); message.textContent='Search cancelled'; });
+        message.role='status';message.setAttribute('aria-live','polite');
+        let rows=[], index=0, job=0, busy=false, complete=false, timer;
+        const prev=button('Previous',()=>{index--;show();});
+        const next=button('Next',()=>{index++;show();});
+        const reload=button('Refresh',()=>load());
+        const stop=button('Stop',()=>{job++;clearTimeout(timer);waiting(false);message.textContent='Search stopped. Refresh to load order history.';});
+        stop.hidden=true;
+        function dateRange() {
+            const range={};
+            if (from.value) range.from=String(new Date(from.value+'T00:00:00').getTime());
+            if (to.value) {
+                const end=new Date(to.value+'T00:00:00');end.setDate(end.getDate()+1);
+                range.to=String(end.getTime());
+            }
+            if (Object.values(range).some(v=>!Number.isSafeInteger(Number(v)) || Number(v)<0) ||
+                (range.from && range.to && Number(range.from)>=Number(range.to))) throw new Error('Invalid date range');
+            return range;
+        }
         const inputValues = () => {
             const id=search.value.trim().toLowerCase(), pair=symbol.value.trim().toLowerCase();
             const r=role.value,s=side.value,k=statusFilter.value;
-            // Date inputs represent whole viewer-local days, including DST transitions.
-            const start=from.value ? new Date(from.value+'T00:00:00').getTime() : null;
-            const end=to.value ? new Date(to.value+'T23:59:59.999').getTime() : null;
             return o=>(!id || String(o.id).toLowerCase().includes(id)) && (!pair || o.symbol.toLowerCase().includes(pair)) &&
-                (!r || o.role===r) && (!s || o.side===s) && (!k || status(o)===k || (k==='cancelled' && o.status==='canceled')) &&
-                (start===null || o.created_ms && o.created_ms>=start) && (end===null || o.created_ms && o.created_ms<=end);
+                (!r || o.role===r) && (!s || o.side===s) && (!k || status(o)===k || (k==='cancelled' && o.status==='canceled'));
         };
-        let collected=false;
-        const matches = () => rows.filter(inputValues());
         function show() {
             output.replaceChildren();
-            const found=matches();
-            const current=collected ? found.slice(index*20,index*20+20) : found;
+            const found=rows.filter(inputValues());
+            index=Math.min(Math.max(0,index),Math.max(0,Math.ceil(found.length/20)-1));
+            const current=found.slice(index*20,index*20+20);
             for (const o of current) {
+                const a=selected.scopes.find(a=>a.id===o.account && a.mode===o.mode &&
+                    (a.simulation??null)===(o.simulation??null));
                 const [base,quote]=o.symbol.split('/');
                 const b=button('',()=>{
-                    const m=selected.markets?.find(x=>x.symbol===o.symbol) || {symbol:o.symbol};
-                    open(selected,m,o);
+                    const m=a.markets?.find(x=>x.symbol===o.symbol) || {symbol:o.symbol};
+                    open(a,m,o);
                 },'oi-order');
                 const name=node('span');
                 name.append(node('b',o.symbol),hint('#'+o.id));
@@ -647,63 +762,86 @@ window.Inspector = (() => {
                     details,node('span',state(o)),hint(at(o.created_ms)));
                 output.append(b);
             }
-            if (!current.length) output.append(hint('No matching orders on this page.'));
-            message.textContent=collected ? found.length+' matches · Page '+(index+1) :
-                'Page '+(index+1)+' · '+found.length+' matches'+(more || index ? ' · Search all pages for older records' : '');
-            prev.disabled=index===0;
-            next.disabled=collected ? found.length <= (index+1)*20 : !more;
+            if (complete) {
+                if (!current.length) output.append(hint('No orders found for this exchange, mode, date range and filters.'));
+                message.textContent=found.length ? found.length+' matching orders · Page '+(index+1)+' of '+Math.ceil(found.length/20)
+                    : '0 orders found.';
+            }
+            prev.disabled=busy || index===0;
+            next.disabled=busy || found.length <= (index+1)*20;
         }
         function waiting(value) {
-            for (const b of [all,reload,next,prev]) b.disabled=value;
-            stop.hidden=!value;
-            if (!value) show();
+            busy=value;root.setAttribute('aria-busy',String(value));
+            reload.disabled=value;stop.hidden=!value;
+            exports.querySelectorAll('button').forEach(b=>b.disabled=value || !complete);
+            show();
         }
-        async function load(n,every=false,force=false) {
-            const id=++job, start=generation;
+        async function load() {
+            clearTimeout(timer);
+            const id=++job, start=generation, group=selected;
             const valid=()=>job===id && generation===start && root.isConnected;
-            if (collected && !every && !force) { index=n;show();return; }
-            waiting(true);
-            message.textContent='Reading history…';
+            rows=[];index=0;complete=false;waiting(true);
+            message.textContent='Working on it… Finding orders in the selected date range.';
             try {
-                const result=every ? {orders:await history(selected,market,true,count=>{
-                    message.textContent=count+' orders checked';
-                    return valid();
-                }),more:false} : await page(selected,market,n);
+                let range;
+                try { range=dateRange(); }
+                catch { if(valid()){waiting(false);message.textContent='Choose a valid date range: From must be on or before Through.';} return; }
+                const collected=[], seen=new Set();
+                // Preserve daemon scope checks: query each account/simulation independently.
+                // Date selection runs against stored history indexes before pagination.
+                for (const a of group.scopes) {
+                    const records=await history(a,market,true,count=>{
+                        if (valid()) message.textContent='Working on it… '+(collected.length+count)+' orders checked.';
+                        return valid();
+                    },range);
+                    if (!valid()) return;
+                    for (const o of records) {
+                        const key=JSON.stringify([o.mode,o.exchange,o.account,o.simulation,o.symbol,String(o.id)]);
+                        if (!seen.has(key)) collected.push(o);
+                        seen.add(key);
+                    }
+                }
                 if (!valid()) return;
-                rows=result.orders;
-                more=!!result.more;
-                index=n;
-                collected=every;
-                waiting(false);
+                rows=collected.sort((a,b)=>b.created_ms-a.created_ms ||
+                    JSON.stringify([a.account,a.simulation,a.symbol,String(a.id)]).localeCompare(JSON.stringify([b.account,b.simulation,b.symbol,String(b.id)])));
+                complete=true;waiting(false);
             } catch {
                 if (!valid()) return;
-                waiting(false);
-                message.textContent='History unavailable. Refresh to retry.';
+                rows=[];waiting(false);
+                message.textContent='Order history unavailable. Refresh to retry; no partial results are shown.';
             }
         }
-        account.onchange=()=>{
-            selected=choices[account.selectedIndex];
-            rows=[];index=0;more=true;collected=false;
-            show();load(0,false,true);
+        account.onchange=()=>{selected=groups[account.selectedIndex];load();};
+        filters.oninput=event=>{
+            index=0;
+            if ([from,to].includes(event.target)) {
+                ++job;clearTimeout(timer);rows=[];complete=false;waiting(true);
+                message.textContent='Working on it… Updating the date range.';
+                timer=setTimeout(()=>load(),300);
+            } else show();
         };
-        filters.oninput=()=>{ if (collected) index=0; if (stop.hidden) show(); };
-        const exports=exportsBar(async proceed=>{
-            const read=inputValues(), id=job;
-            const fetched=collected ? rows : await history(selected,market,true,n=>id===job && proceed(n));
-            if (id!==job) throw new Error('Filters changed');
-            return fetched.filter(read);
+        const exports=exportsBar(async()=>{
+            if (!complete || busy) throw new Error('History not ready');
+            return rows.filter(inputValues());
         });
         head.append(reload);
         for (const input of [account,...filters.querySelectorAll('input,select')]) input.dataset.focus='order-history-'+input.getAttribute('aria-label');
-        root.append(head,filters,row(all,stop,message),output,row(prev,next),
-            hint(ClientView.tr('history_help','Choose a wallet and a dated simulation above. Dates use local time; exports also include UTC.')),exports);
-        return {root,load};
+        root.append(head,filters,row(stop,message),output,row(prev,next),
+            hint('Dates include orders placed or filled during the selected local days. Matching saved histories are selected automatically. Clear both dates for all history.'),exports);
+        return {root,load,update(next){
+            const key=selected.key;groups=historyGroups(next);options(key);
+            if (!market) ClientView.accountSelect(account,()=>selected);
+            load();
+        }};
     }
     // Snapshot refreshes replace the surrounding DOM. Reattach controls and restore focus.
     function attach(container,choices,market) {
         if (!choices.length) return;
         const key=JSON.stringify([choices.map(identity),market?.symbol,owner]);
         let target=market ? marketPanel : listPanel;
+        if (target && !market && target.key!==key) {
+            target.key=key;container.append(target.root);target.update(choices);return;
+        }
         if (!target || target.key!==key) {
             target={key,...panel(choices,market)};
             if (market) marketPanel=target;

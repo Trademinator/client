@@ -1057,7 +1057,7 @@
         }
       },
       "command": "chart.read",
-      "parameters": ["mode", "account", "symbol", "before", "count"],
+      "parameters": ["mode", "account", "symbol", "before", "count", "part"],
       "permission": "administrator",
       "result": "status",
       "protocol_interfaces": ["web"],
@@ -1445,7 +1445,7 @@
         }
       },
       "command": "orders.history",
-      "parameters": ["mode", "account", "simulation", "symbol", "page", "order"],
+      "parameters": ["mode", "account", "simulation", "symbol", "page", "order", "from", "to"],
       "permission": "administrator",
       "result": "status",
       "protocol_interfaces": ["web"],
@@ -2488,7 +2488,7 @@
     {
       "id": "browser.orders.search",
       "kind": "browser",
-      "help": "Search orders across pages, filter role/status and follow linked buys and sells",
+      "help": "Search orders by exchange/mode and date across saved histories; filter role/status and follow confirmed buy/sell allocations",
       "service": "orders.history",
       "proof": "read",
       "disclosure": "Daemon authorization and Visibility filtering remain authoritative; metadata grants no access.",
@@ -2497,7 +2497,7 @@
       "evidence": [
         {
           "path": "m6/web/inspector.js",
-          "needle": "Search all pages"
+          "needle": "function historyGroups"
         },
         {
           "path": "tests/webui/inspector.mjs",
@@ -2507,7 +2507,7 @@
       "interfaces": {
         "web": {
           "status": "implemented",
-          "equivalent": "WebUI Search orders across pages, filter role/status and follow linked buys and sells"
+          "equivalent": "WebUI Search orders by exchange/mode and date across saved histories; filter role/status and follow confirmed buy/sell allocations"
         },
         "telegram": {
           "status": "unavailable",
@@ -2525,8 +2525,8 @@
       },
       "coverage": {
         "actions": ["orders.search"],
-        "scopes": ["instance:one", "account:one", "simulation:one", "market:selection", "mode:paper", "mode:live"],
-        "batches": ["all-pages", "related-chain"],
+        "scopes": ["instance:one", "account:selection", "simulation:selection", "exchange:one", "date:range", "market:selection", "mode:paper", "mode:live"],
+        "batches": ["all-pages", "matching-histories", "related-chain"],
         "fields": ["orders", "fills", "matches", "filters"],
         "formats": ["screen"],
         "guards": ["read"],
