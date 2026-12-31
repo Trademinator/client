@@ -1,6 +1,7 @@
 'use strict';
 // Read-only projection of the daemon's confirmed matches. Never infer matching or cost basis.
 window.SaleMatches = (() => {
+    const trimDecimal = value => ClientView.decimal(value);
     // Each inspector owns its graph; opening one must not detach the market graph's observer.
     function create() {
     let scope, selection = null, page = 0, mounted = null, expanded = null;
@@ -33,7 +34,9 @@ window.SaleMatches = (() => {
         mounted = null;
     }
     function reset() { unmount(); scope = undefined; selection = null; page = 0; expanded = null; }
-    function mount(parent, report, market, identity, {label, num, pct}) {
+    function mount(parent, report, market, identity, {label, num: formatNumber, pct: formatPercent}) {
+        const num = value => trimDecimal(formatNumber(value));
+        const pct = value => trimDecimal(formatPercent(value));
         unmount();
         if (scope !== identity) { scope = identity; selection = null; page = 0; expanded = null; }
         const [base, quote] = market.symbol.split('/');
@@ -106,9 +109,10 @@ window.SaleMatches = (() => {
             b.onclick = () => select(b.dataset.key);
             graph.append(b);
             buttons.push(b);
+            observer.observe(b);
         }
         function build() {
-            for (const b of buttons) b.remove();
+            for (const b of buttons) { observer.unobserve(b); b.remove(); }
             buttons = [];
             const chosen = selection ? JSON.parse(selection) : null;
             const sellSelected = chosen?.[0] === 'sell';
@@ -181,18 +185,27 @@ window.SaleMatches = (() => {
         function draw() {
             const width = graph.clientWidth;
             if (!width || !buttons.length) return;
-            const size = Math.min(144, Math.max(94, (width - 64) / 2));
+            // Let every bubble grow to its wrapped content, then route links using
+            // its measured centre. Long IDs and decimal amounts must remain visible.
+            const gap = Math.min(64, width * .2), rowGap = 26;
+            const size = Math.min(240, Math.max(1, (width - gap) / 2));
+            for (const b of buttons) b.style.width = size + 'px';
             const left = buttons.filter(b => b.classList.contains('buy'));
             const right = buttons.filter(b => b.classList.contains('sell'));
-            const rows = Math.max(left.length, right.length, 1);
-            const height = rows * (size + 26);
+            const heights = new Map(buttons.map(b => [b, Math.ceil(b.getBoundingClientRect().height)]));
+            const columnHeight = list => list.reduce((total, b) => total + heights.get(b), 0) + Math.max(0, list.length - 1) * rowGap;
+            const height = Math.max(columnHeight(left), columnHeight(right));
             graph.style.height = height + 'px';
             const points = new Map();
-            for (const [column, list] of [left, right].entries()) list.forEach((b, i) => {
-                const x = column ? width - size : 0, y = (i + .5) * height / list.length - size / 2;
-                Object.assign(b.style, {width: size + 'px', height: size + 'px', left: x + 'px', top: y + 'px'});
-                points.set(b.dataset.key, {x: x + (column ? 0 : size), y: y + size / 2});
-            });
+            for (const [column, list] of [left, right].entries()) {
+                let y = (height - columnHeight(list)) / 2;
+                for (const b of list) {
+                    const x = column ? width - size : 0, h = heights.get(b);
+                    Object.assign(b.style, {left: x + 'px', top: y + 'px'});
+                    points.set(b.dataset.key, {x: x + (column ? 0 : size), y: y + h / 2});
+                    y += h + rowGap;
+                }
+            }
             svg.replaceChildren();
             const labelY = [];
             for (const l of links) {
@@ -228,5 +241,5 @@ window.SaleMatches = (() => {
     }
     return {mount, unmount, reset, sum};
     }
-    return {...create(), create};
+    return {...create(), create, trimDecimal};
 })();

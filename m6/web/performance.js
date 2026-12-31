@@ -17,8 +17,8 @@ window.PerformanceView=(()=>{
         input.replaceChildren(...rows.map(([k,v])=>new Option(v,k)));
         if(rows.some(([key])=>key===current)) input.value=current;
     };
-    const fmt=n=>n==null || !Number.isFinite(Number(n))?'—':Number(n).toLocaleString(undefined,{maximumSignificantDigits:10});
-    const percent=n=>n==null?'—':Number(n).toLocaleString(undefined,{maximumFractionDigits:3})+'%';
+    const fmt=ClientView.decimal;
+    const percent=n=>ClientView.percent(n,3);
     const date=d=>[d.getUTCFullYear(),String(d.getUTCMonth()+1).padStart(2,'0'),String(d.getUTCDate()).padStart(2,'0')].join('-');
     const day=86400000;
     const utc=value=>new Date(value+'T00:00:00Z');

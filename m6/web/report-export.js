@@ -54,7 +54,7 @@ window.ReportExport=(()=>{
             ctx.beginPath();ctx.moveTo(x,y(r[2]));ctx.lineTo(x,y(r[3]));ctx.stroke();
             ctx.fillRect(x-Math.max(1,step*.3),Math.min(y(r[1]),y(r[4])),Math.max(2,step*.6),Math.max(1,Math.abs(y(r[1])-y(r[4]))));
         });
-        ctx.fillStyle='#fff';ctx.fillText(String(lo)+' — '+String(hi),24,620);
+        ctx.fillStyle='#fff';ctx.fillText(ClientView.decimal(lo)+' — '+ClientView.decimal(hi),24,620);
         ctx.fillText(new Date(Number(rows[0][0])).toISOString()+' — '+new Date(Number(rows.at(-1)[0])).toISOString(),24,650);
         return canvas;
     }
@@ -65,7 +65,7 @@ window.ReportExport=(()=>{
         const table=document.createElement('table');table.className='table';const body=document.createElement('tbody');
         for(const [path,value] of flatten(report)){
             const tr=document.createElement('tr'),th=document.createElement('th'),td=document.createElement('td');
-            th.textContent=path;td.textContent=value;tr.append(th,td);body.append(tr);
+            th.textContent=path;td.textContent=ClientView.displayField(path,value);tr.append(th,td);body.append(tr);
         }
         table.append(body);host.append(table);
     }
@@ -75,15 +75,16 @@ window.ReportExport=(()=>{
         const rows=flatten(report);
         if(format==='json')return download(name+'.json','application/json',JSON.stringify(report,null,2));
         if(format==='csv')return download(name+'.csv','text/csv','field,value\r\n'+rows.map(row=>row.map(csv).join(',')).join('\r\n'));
-        if(format==='text')return download(name+'.txt','text/plain',rows.map(([k,v])=>k+': '+v).join('\n'));
+        const displayRows=rows.map(([k,v])=>[k,ClientView.displayField(k,v)]);
+        if(format==='text')return download(name+'.txt','text/plain',displayRows.map(([k,v])=>k+': '+v).join('\n'));
         if(format==='png'){
             const canvas=chart(report);canvas.toBlob(blob=>{const a=document.createElement('a'),url=URL.createObjectURL(blob);a.href=url;a.download=name+'.png';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);},'image/png');return;
         }
-        const lines=rows.flatMap(([k,v])=>(k+': '+v).match(/.{1,96}/gu)||['']);
+        const lines=displayRows.flatMap(([k,v])=>(k+': '+v).match(/.{1,96}/gu)||['']);
         const bytes=pdf(lines);
         if(bytes)return download(name+'.pdf','application/pdf',bytes);
         const area=document.createElement('section');area.className='operator-print';
-        const pre=document.createElement('pre');pre.textContent=rows.map(([k,v])=>k+': '+v).join('\n');area.append(pre);document.body.append(area);
+        const pre=document.createElement('pre');pre.textContent=displayRows.map(([k,v])=>k+': '+v).join('\n');area.append(pre);document.body.append(area);
         document.body.classList.add('operator-printing');
         try{window.print();}finally{area.remove();document.body.classList.remove('operator-printing');}
     }

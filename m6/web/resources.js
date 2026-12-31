@@ -69,7 +69,7 @@ window.ResourceView = (() => {
             if (state.recover!=null) summary.textContent += ' '+translated('cpu_recovering','Checking for sustained recovery.');
             panel.append(heading,summary);
         }
-        const percent = n => Number.isFinite(n) ? n.toFixed(1)+'%' : '—';
+        const percent = n => ClientView.percent(n,1);
         const details = document.createElement('small');
         details.textContent = [
             translated('system_cpu','System CPU')+' '+percent(state.cpu),

@@ -28,7 +28,7 @@ window.Inspector = (() => {
         const d = new Date(Number(ms));
         return local ? d.toLocaleString() : d.toISOString();
     };
-    const amount = (value, unit = '') => value == null ? empty : (value + ' ' + unit).trim();
+    const amount = (value, unit = '') => value == null ? empty : (ClientView.decimal(value) + ' ' + unit).trim();
     const label = value => messages['ops.' + value] || String(value ?? empty).replaceAll('_', ' ');
     const status = o => o.status === 'open' && Number(o.filled) > 0 ? 'partially_filled' : o.status;
     const state = o => messages['ops.state_' + status(o)] || label(status(o));
@@ -133,9 +133,9 @@ window.Inspector = (() => {
         const tag = a.mode === 'paper' ? 'Simulated' : q.type === 'exact' ? 'Exact' :
             q.type === 'estimated' ? 'Estimated' : 'Unavailable';
         const progress = q.original_ahead > 0 && q.ahead != null ?
-            (100*(1-Number(q.ahead)/Number(q.original_ahead))).toFixed(1)+'%' : empty;
+            ClientView.percent(100*(1-Number(q.ahead)/Number(q.original_ahead)),1) : empty;
         return facts([
-            ['Queue position',tag],['Better price levels',q.better_levels],['Better-priced volume',amount(q.better_volume,base)],
+            ['Queue position',tag],['Better price levels',ClientView.decimal(q.better_levels)],['Better-priced volume',amount(q.better_volume,base)],
             ['Same price ahead',amount(q.same_volume,base)],['Total ahead',amount(q.ahead,base)],['Volume reduction',progress],
             ['Elapsed',o.created_ms ? duration(Date.now()-o.created_ms) : empty],
             ['Original estimate',at(q.original_eta ?? o.eta)],
@@ -196,7 +196,7 @@ window.Inspector = (() => {
             for (const lot of f.matches) lines.push(['BUY #'+lot.lot_id,amount(lot.quantity,base),
                 'Cost '+amount(lot.cost,quote),'Profit '+amount(lot.profit,quote)].join(' · '));
         }
-        for (const e of o.events) lines.push([e.utc,e.local,label(e.type),e.origin,e.quantity,e.price].filter(Boolean).join(' · '));
+        for (const e of o.events) lines.push([e.utc,e.local,label(e.type),e.origin,e.quantity==null?null:ClientView.decimal(e.quantity),e.price==null?null:ClientView.decimal(e.price)].filter(Boolean).join(' · '));
         return lines;
     }
 
@@ -342,6 +342,20 @@ window.Inspector = (() => {
     }
 
     const bookmark = (a,m,o) => '#order='+encodeURIComponent(JSON.stringify([...identity(a),m.symbol,String(o.id)]));
+    const pageSuffix = '&view=page';
+    const orderHash = hash => hash.endsWith(pageSuffix) ? hash.slice(0,-pageSuffix.length) : hash;
+    function presentation(item, fullPage) {
+        if (fullPage && item.replaying) item.present?.();
+        item.fullPage=fullPage;
+        item.hash=item.baseHash+(fullPage ? pageSuffix : '');
+        item.panel.classList.toggle('oi-page',fullPage);
+        item.panel.setAttribute('aria-label',fullPage ? 'Order details' : 'Order inspector');
+        item.viewButton.textContent=fullPage ? 'Back to side panel' : 'View full page';
+        item.heading.textContent=fullPage ? 'Order details' : 'Order inspector';
+        const workspace=document.getElementById('workspace');
+        if (workspace) workspace.inert=fullPage;
+        if (fullPage) item.panel.querySelectorAll('.oi-sections > details').forEach(card=>card.open=true);
+    }
     function close(restoreUrl=true) {
         if (!drawer) return;
         const item = drawer;
@@ -349,6 +363,8 @@ window.Inspector = (() => {
         clearTimeout(item.timer);
         item.matches?.reset();
         item.panel.remove();
+        const workspace=document.getElementById('workspace');
+        if (workspace) workspace.inert=false;
         if (item.replaying) window.Charts?.resume(item.a,item.m);
         if (restoreUrl && location.hash===item.hash) window.history.replaceState(null,'',location.pathname+location.search+item.previous);
         if (item.returnTo?.isConnected) item.returnTo.focus({preventScroll:true});
@@ -359,7 +375,8 @@ window.Inspector = (() => {
         let chain = [o], selected = -1, combined = false, ordered = [];
         const previous = button('Previous event',()=>focus(selected-1));
         const next = button('Next event',()=>focus(selected+1));
-        const present = button('Return to present',()=>focus(-1));
+        item.present=()=>focus(-1);
+        const present = button('Return to present',item.present);
         controls.append(previous,next,present);
         function focus(i) {
             if (drawer!==item) return;
@@ -369,6 +386,11 @@ window.Inspector = (() => {
             present.disabled=i<0;
             const wasReplaying=item.replaying;
             item.replaying=i>=0;
+            // Replay uses the market chart alongside the original side panel.
+            if (item.replaying && item.fullPage) {
+                presentation(item,false);
+                window.history.replaceState(null,'',item.hash);
+            }
             item.panel.classList.toggle('oi-historical',item.replaying);
             events.querySelector('[aria-current]')?.removeAttribute('aria-current');
             if (!item.replaying) {
@@ -386,9 +408,9 @@ window.Inspector = (() => {
                 if (drawer===item) window.history.replaceState(null,'',item.hash);
             }
             const chart = known && e.time_ms && window.Charts?.focus(item.a,known,e.time_ms,order);
-            const recorded = [at(e.time_ms),label(e.type),'#'+order.id,e.price,e.quantity,e.origin,
-                e.action,e.confidence!=null && (100*e.confidence).toFixed(2)+'%',
-                e.available != null && 'Available '+e.available,e.reserved != null && 'Reserved '+e.reserved].filter(Boolean);
+            const recorded = [at(e.time_ms),label(e.type),'#'+order.id,e.price==null?null:ClientView.decimal(e.price),e.quantity==null?null:ClientView.decimal(e.quantity),e.origin,
+                e.action,e.confidence!=null && ClientView.percent(100*e.confidence),
+                e.available != null && 'Available '+ClientView.decimal(e.available),e.reserved != null && 'Reserved '+ClientView.decimal(e.reserved)].filter(Boolean);
             if (!chart) recorded.push('Chart unavailable');
             stamp.textContent=recorded.join(' · ');
         }
@@ -401,8 +423,8 @@ window.Inspector = (() => {
             if (!ordered.length) events.append(hint('No lifecycle evidence recorded.'));
             ordered.forEach(({event:e,order},i)=>{
                 const action=button('',()=>focus(i),'oi-event');
-                action.append(hint(at(e.time_ms)),node('b',[label(e.type),e.quantity,e.price].filter(Boolean).join(' · ')),
-                    hint([combined ? '#'+order.id : null,e.origin,e.action,e.confidence!=null ? (100*e.confidence).toFixed(2)+'%' : null,e.reason].filter(Boolean).join(' · ')));
+                action.append(hint(at(e.time_ms)),node('b',[label(e.type),e.quantity==null?null:ClientView.decimal(e.quantity),e.price==null?null:ClientView.decimal(e.price)].filter(Boolean).join(' · ')),
+                    hint([combined ? '#'+order.id : null,e.origin,e.action,e.confidence!=null ? ClientView.percent(100*e.confidence) : null,e.reason].filter(Boolean).join(' · ')));
                 events.append(action);
             });
             if (combined) {
@@ -467,7 +489,7 @@ window.Inspector = (() => {
         });
         function unmatched() {
             const bubble=node('div','','oi-unmatched-bubble '+o.side);
-            bubble.append(node('strong',label(o.side)+' #'+o.id),hint(amount(o.filled,o.symbol.split('/')[0])+' filled'));
+            bubble.append(node('strong',label(o.side)+' #'+o.id),hint(amount(window.SaleMatches.trimDecimal(o.filled),o.symbol.split('/')[0])+' filled'));
             card.append(bubble);
             message.textContent=o.fills_incomplete ? 'Complete execution evidence is unavailable; confirmed matches cannot be shown.'
                 : o.side==='buy' ? 'No confirmed sell matches found for this buy. Its inventory may still be waiting to sell.'
@@ -505,7 +527,7 @@ window.Inspector = (() => {
                 item.matches=graph;
                 const host=node('div');card.append(host);
                 graph.mount(host,{sales},{...item.m,orders:candidates},JSON.stringify([...identity(item.a),item.m.symbol,o.id]),
-                    {label,num:v=>v==null ? empty : String(v),pct:v=>v==null ? empty : Number(v).toFixed(2)+'%'});
+                    {label,num:ClientView.decimal,pct:ClientView.percent});
                 // A selected SELL displays every linked BUY, including those beyond the graph's first page.
                 if (o.side==='sell') host.querySelector('.sm-node.sell')?.click();
             } catch {
@@ -534,8 +556,8 @@ window.Inspector = (() => {
         group.append(section('Execution',false,execution(o)));
         if (owner) {
             const d=o.decision || {};
-            group.append(section('Intelligence',false,facts([['Signal',d.action],['Confidence',d.confidence],
-                ['Model',d.model_id],['Candle period',d.period || (o.period_ms ? o.period_ms/60000+' min' : empty)],['Projection',d.forecast?.projection],['Decision',d.reason ?? d.outcome]])));
+            group.append(section('Intelligence',false,facts([['Signal',d.action],['Confidence',ClientView.decimal(d.confidence)],
+                ['Model',d.model_id],['Candle period',d.period || (o.period_ms ? o.period_ms/60000+' min' : empty)],['Projection',ClientView.decimal(d.forecast?.projection)],['Decision',d.reason ?? d.outcome]])));
         }
         const matches=compatibility(item,o);
         if (matches) group.append(matches);
@@ -546,6 +568,7 @@ window.Inspector = (() => {
         if (o.account && o.mode && o.exchange) group.append(exportsBar(()=>[o]));
         panel.querySelector('.oi-sections')?.remove();
         panel.append(group);
+        if (item.fullPage) group.querySelectorAll(':scope > details').forEach(card=>card.open=true);
     }
     const periodMs = m => {
         const parts = /^(\d+)([mhdw])$/.exec(m.period);
@@ -557,6 +580,7 @@ window.Inspector = (() => {
     }
     function open(a,m,o) {
         if (!active || !m?.symbol || o?.id == null) return;
+        const fullPage=location.hash.endsWith(pageSuffix);
         const previous = drawer?.previous ?? (location.hash.startsWith('#order=') ? '' : location.hash);
         const trigger=drawer?.returnTo || document.activeElement;
         close(false);
@@ -564,18 +588,28 @@ window.Inspector = (() => {
         panel.id='oi-inspector';
         panel.setAttribute('aria-label','Order inspector');
         const hash = bookmark(a,m,o);
-        const item = drawer = {a,m,panel,previous,hash,returnTo:trigger};
-        if (hash!==location.hash) window.history.pushState(null,'',hash);
+        const item = drawer = {a,m,panel,previous,hash,baseHash:hash,returnTo:trigger};
         const exit = button('Close',()=>close());
         const message = hint('Working on it… Reading stored order evidence.');
         message.role='status';message.setAttribute('aria-live','polite');
         const line = node('h2',[m.symbol,label(o.role),label(o.side)].join(' · '));
-        const heading = row(node('b','Order inspector'),exit);
+        const viewButton=button('View full page',()=>{
+            if (drawer!==item) return;
+            presentation(item,!item.fullPage);
+            window.history.pushState(null,'',item.hash);
+            panel.scrollTop=0;
+            viewButton.focus({preventScroll:true});
+        },'btn btn-sm btn-primary');
+        item.viewButton=viewButton;
+        item.heading=node('b','Order inspector');
+        const heading = row(item.heading,row(viewButton,exit));
         heading.classList.add('oi-heading');
         const top=node('div','','oi-title');
         top.append(hint(ClientView.account(a)),line,message);
         panel.append(heading,top);
         document.body.append(panel);
+        presentation(item,fullPage);
+        if (item.hash!==location.hash) window.history.pushState(null,'',item.hash);
         exit.focus({preventScroll:true});
         window.Charts?.select?.(a,m,o);
         orderSections(item,{...o,symbol:m.symbol});
@@ -630,7 +664,8 @@ window.Inspector = (() => {
             if (drawer && !drawer.replaying) close(false);
             return;
         }
-        if (drawer?.hash===location.hash) {
+        if (drawer?.baseHash===orderHash(location.hash)) {
+            if (drawer.hash!==location.hash) presentation(drawer,location.hash.endsWith(pageSuffix));
             const account=accounts.find(a=>identity(a).every((k,i)=>k===identity(drawer.a)[i]));
             const market=account?.markets?.find(m=>m.symbol===drawer.m.symbol);
             if (market) {
@@ -643,7 +678,7 @@ window.Inspector = (() => {
         }
         if (drawer) close(false);
         let key;
-        try { key=JSON.parse(decodeURIComponent(location.hash.slice(7))); } catch { return; }
+        try { key=JSON.parse(decodeURIComponent(orderHash(location.hash).slice(7))); } catch { return; }
         if (!Array.isArray(key) || key.length!==6 || key.some(k=>typeof k!=='string' || k.length>128)) return;
         const a=accounts.find(x=>identity(x).every((k,i)=>k===key[i]));
         if (!a) return;

@@ -14,7 +14,7 @@ window.Charts = (() => {
         volume:true,main:true,backup:true,fills:true,closed:false,profit:false,log:false,
         news:true,projection:false,bars:90,ema:20,slow:50,rsi:14,sma:0,bands:0,atr:0,macd:false,hidden:[]
     };
-    const fmt = v=>v==null || !Number.isFinite(+v)?'—':Number(v).toLocaleString(undefined,{maximumSignificantDigits:10});
+    const fmt = ClientView.decimal;
     const keyFor=(a,m)=>JSON.stringify([a.mode,a.exchange,a.id,a.simulation,m.symbol]);
     // The key indexes visual preferences only. Authorization is enforced by the daemon.
     function prefKey(a,m,owner) {
@@ -479,6 +479,7 @@ window.Charts = (() => {
                     grid:{vertLines:{color:'#232e3e'},horzLines:{color:'#273141'}},
                     rightPriceScale:{borderVisible:false,mode:this.p.log?1:0},
                     timeScale:{borderVisible:false,timeVisible:this.period<86400000,secondsVisible:false,minBarSpacing:0.3},
+                    localization:{priceFormatter:fmt,percentageFormatter:ClientView.percent},
                     crosshair:{mode:L.CrosshairMode.Normal}
                 });
                 this.price=this.chart.addSeries(L.CandlestickSeries,{
@@ -552,7 +553,7 @@ window.Charts = (() => {
             if(this.volume) {
                 const avg=this.avg[i-1];
                 const fraction=Math.min(1,Math.max(0,(Date.now()-ms)/this.period));
-                const relative=avg>0&&fraction>0?' · '+(100*b.volume/avg/fraction).toFixed(1)+'% of expected':'';
+                const relative=avg>0&&fraction>0?' · '+ClientView.percent(100*b.volume/avg/fraction,1)+' of expected':'';
                 values.push(node('span','','Volume '+fmt(b.volume)+' · 20-bar avg '+fmt(avg)+relative));
                 const floor=this.owner&&!this.replay?this.m.decision?.forecast?.volume_floor:null;
                 if(floor!=null&&partial)values.push(node('span','','Floor '+fmt(floor)));
@@ -705,7 +706,7 @@ window.Charts = (() => {
             }
             for(const group of crossings.values()) {
                 const {o,left,at}=group[0];
-                const show=({o,fill})=>o.role+' '+o.side+' · '+fill.quantity+' @ '+fill.price+' · '+new Date(fill.time_ms).toLocaleString();
+                const show=({o,fill})=>o.role+' '+o.side+' · '+fmt(fill.quantity)+' @ '+fmt(fill.price)+' · '+new Date(fill.time_ms).toLocaleString();
                 const mark=button((o.side==='buy'?'▲':'▼')+(group.length>1?group.length:''),()=>{
                     if(group.length===1) this.open(o);
                     else this.note.replaceChildren(...group.map(item=>button(show(item),()=>this.open(item.o))));
@@ -725,7 +726,7 @@ window.Charts = (() => {
                 const distance=this.m.current>0?(o.price/this.m.current-1)*100:null;
                 const pct=+o.quantity>0?Math.min(100,+o.filled/o.quantity*100):null;
                 const label=[role+' '+side,fmt(o.price),...(this.replay?[]:[fmt(o.remaining)+' '+this.m.symbol.split('/')[0]+' left',
-                    distance==null?'':distance.toFixed(2)+'%',pct==null?'':fmt(Math.round(pct*100)/100)+'% filled'])].filter(Boolean).join(' · ');
+                    distance==null?'':ClientView.percent(distance),pct==null?'':fmt(Math.round(pct*100)/100)+'% filled'])].filter(Boolean).join(' · ');
                 const inspect=()=>this.open(o);
                 labelled(y(o.price),label,side==='BUY'?buy:sell,inspect,o.role!=='main');
                 tray.push(button(label,inspect));

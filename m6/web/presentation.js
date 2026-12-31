@@ -2,6 +2,44 @@
 
 // Display names and preferences only. Scope IDs sent to the daemon never change.
 window.ClientView = (() => {
+    // Display only. Exact decimal strings never pass through Number().
+    function decimal(value) {
+        if (value == null || value === '' || (typeof value === 'number' && !Number.isFinite(value))) return '—';
+        const text=String(value);
+        const match=/^([+-]?)(\d+)(?:\.(\d*))?(?:[eE]([+-]?\d+))?(%)?$/.exec(text);
+        if (!match) return text;
+        let [,sign,whole,fraction='',exponent='0',unit='']=match;
+        const shift=Number(exponent);
+        if (!Number.isSafeInteger(shift) || Math.abs(shift)>1000) return text;
+        if (shift) {
+            const digits=whole+fraction, point=whole.length+shift;
+            if (point<=0) {whole='0';fraction='0'.repeat(-point)+digits;}
+            else if (point>=digits.length) {whole=digits+'0'.repeat(point-digits.length);fraction='';}
+            else {whole=digits.slice(0,point);fraction=digits.slice(point);}
+        }
+        fraction=fraction.replace(/0+$/, '');
+        if (!/[1-9]/.test(whole+fraction)) return '0'+unit;
+        return sign+whole+(fraction ? '.'+fraction : '')+unit;
+    }
+    // Keep the existing rounding of calculated percentages; remove display padding.
+    function percent(value, digits=2) {
+        if (value == null || value === '' || !Number.isFinite(Number(value))) return '—';
+        return decimal(Number(value).toFixed(digits))+'%';
+    }
+    const numericFields=new Set(('amount quantity filled remaining price average_price current midpoint '+
+        'balance free used total reserved available cost profit percent confidence projection speed_per_second '+
+        'unit_cost remaining_inventory expected_profit rate value units converted delta estimated_hours '+
+        'fees fee net gross equity cumulative open high low close volume budget cap distance '+
+        'better_levels better_volume same_volume ahead original_ahead atr '+
+        'roundingExpenses tradingFeeCharges tradingRebates transferFeeBasis expenses contributions traded '+
+        'fxEffect weighted fillRate turnover gain peak realized unrealized loss initial final deposits withdrawals '+
+        'invested returned income proceeds capital pnl wins losses winRate return twr xirr drawdown volatility '+
+        'sharpe sortino feeShare feeShareBasis profitFactor averageGain averageLoss mean median best worst '+
+        'holdDays seconds etaError mark liquidation breakEven marketGain netGain basis flow out in').split(' '));
+    function displayField(path,value) {
+        const field=path.split('.').at(-1);
+        return numericFields.has(field) || /(?:^|\.)candles\.\d+\.[1-5]$/.test(path) ? decimal(value) : value;
+    }
     const tr = (key, fallback) => typeof messages !== 'undefined' && messages['ui.' + key] || fallback;
     const venues = {binance:'Binance',binanceus:'Binance.US',bitso:'Bitso',cryptocom:'Crypto.com',kraken:'Kraken',ndax:'NDAX',coinbase:'Coinbase',coinbaseexchange:'Coinbase',bitfinex:'Bitfinex',kucoin:'KuCoin',poloniex:'Poloniex'};
     const venue = value => venues[value] || String(value || '').replace(/(^|[ _-])\w/g, s => s.toUpperCase());
@@ -71,5 +109,5 @@ window.ClientView = (() => {
         const label=document.createElement('strong');label.textContent=code;
         cell.append(image,label);return cell;
     }
-    return {tr,venue,scope,name,account,accountSelect,exchangeIcon,historyName,technicalDetails,inactive,currency};
+    return {decimal,percent,displayField,tr,venue,scope,name,account,accountSelect,exchangeIcon,historyName,technicalDetails,inactive,currency};
 })();

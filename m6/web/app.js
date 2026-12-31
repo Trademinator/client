@@ -469,7 +469,7 @@ el('verify').onsubmit = async event => {
             }
             if (action.command === 'backup.configure') {
                 const result = await rpc(action.command, action.args);
-                el('cpu-status').textContent = 'Saved ' + result.percent + '%';
+                el('cpu-status').textContent = 'Saved ' + ClientView.decimal(result.percent) + '%';
                 el('reauth').close();
                 return;
             }
@@ -489,8 +489,8 @@ async function refreshCredits() {
     const data = await rpc('credits');
     await refreshNews();
     if (!active) return;
-    el('credit-summary').textContent = t('credit_balance') + ': ' + (data.balance ?? t('unknown'))
-        + ' · ' + t('estimated_hours') + ': ' + (data.estimated_hours ?? '—');
+    el('credit-summary').textContent = t('credit_balance') + ': ' + (data.balance == null ? t('unknown') : ClientView.decimal(data.balance))
+        + ' · ' + t('estimated_hours') + ': ' + ClientView.decimal(data.estimated_hours);
     const coverage = data.coverage;
     if (coverage?.renewing) {
         const date = at => at === null ? t('beyond_forecast') : new Date(at * 1000).toLocaleString();
@@ -512,7 +512,7 @@ async function refreshCredits() {
         el('credit-warning').textContent += ' ' + t('live_disclosures_required');
     }
     CreditPriority.update(data);
-    el('credit-activity').replaceChildren(...data.recent_activity.map(item => text('li', item.created_at + ' · ' + item.delta + ' · ' + item.reason)));
+    el('credit-activity').replaceChildren(...data.recent_activity.map(item => text('li', item.created_at + ' · ' + ClientView.decimal(item.delta) + ' · ' + item.reason)));
 }
 async function refreshNews() {
     let panel = el('news-checks');
@@ -624,8 +624,8 @@ function marketDetail(record) {
     if (!data?.current) return;
     const box = document.createElement('section');
     box.id = 'order-detail';
-    const fmt = v => Number(v).toLocaleString(undefined, {maximumFractionDigits: 12});
-    const pct = v => v == null ? '—' : Number(v).toFixed(2) + '%';
+    const fmt = ClientView.decimal;
+    const pct = ClientView.percent;
     const countdown = text('small', '');
     const tick = () => {
         const seconds = Math.ceil((data.next - Date.now()) / 1000);
@@ -798,8 +798,8 @@ const operations = (() => {
     let salesDetail = null, salesPending = null;
     const label = key => messages['ops.' + key] || String(key || '—').replaceAll('_', ' ');
     const stateName = key => messages['ops.state_' + key] || label(key);
-    const num = value => value == null || value === '' ? '—' : String(value).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
-    const pct = value => value == null ? '—' : Number(value).toFixed(2) + '%';
+    const num = ClientView.decimal;
+    const pct = ClientView.percent;
     const date = ms => ms ? new Date(ms).toLocaleString() : '—';
     const now = () => Date.now() + offset;
     const box = (css = '') => text('div', '', css);
@@ -1420,7 +1420,7 @@ const operations = (() => {
             ['method',label(f.method)],['projection',num(f.projection)],['speed',num(f.speed_per_second)],
             ['cap',num(f.cap)],['periods',review.periods?.map(ms=>ms/60000+' min').join(', ') || '—']]));
         if(owner && review.inferences?.length){
-            group.append(facts('attempts',review.inferences.map(x=>[String(x.price),[x.action,
+            group.append(facts('attempts',review.inferences.map(x=>[num(x.price),[x.action,
                 x.confidence==null?'—':pct(x.confidence*100),date(x.projected_at_ms)].join(' · ')])));
         }
         if (a.mode==='live') group.append(facts('accounting',[['account_status',stateName(a.state)],

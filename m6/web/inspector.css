@@ -77,8 +77,8 @@
     body.oi-printing .oi-print h2, body.oi-printing .oi-print h3 { color: black; font-size: 13pt; }
 }
 @media (min-width: 1280px) {
-    body:has(.oi-drawer) #workspace { padding-inline-end: calc(26rem + var(--gutter)); }
-    body:has(.oi-drawer) .tm-chart.tm-full { right: 26rem; }
+    body:has(.oi-drawer:not(.oi-page)) #workspace { padding-inline-end: calc(26rem + var(--gutter)); }
+    body:has(.oi-drawer:not(.oi-page)) .tm-chart.tm-full { right: 26rem; }
 }
 
 .oi-unmatched-bubble {
@@ -88,3 +88,24 @@
 .oi-unmatched-bubble.buy { border-color: #4ce0ab; background: #163d31; }
 .oi-unmatched-bubble.sell { border-color: #f18686; background: #472629; }
 .oi-drawer .sm-view { margin-block: .75rem; }
+
+/* Both presentations share the same evidence, controls and permission checks. */
+.oi-drawer.oi-page {
+    inset: var(--bar) 0 0; width: 100%; max-height: none;
+    padding-inline: clamp(1rem,4vw,4rem); box-shadow: none;
+}
+.oi-page > * { width: 100%; max-width: 100rem; margin-inline: auto; }
+.oi-page .oi-sections {
+    grid-template-columns: repeat(2,minmax(0,1fr)); align-items: start; gap: 1.25rem;
+}
+.oi-page .oi-sections > details { padding: 1rem; border: var(--oi-line); border-radius: .6rem; }
+.oi-page .oi-sections > .oi-overview,
+.oi-page .oi-sections > .oi-compatibility,
+.oi-page .oi-sections > .oi-lifecycle,
+.oi-page .oi-sections > .oi-row { grid-column: 1/-1; }
+.oi-page .oi-overview { max-width: 36rem; }
+.oi-page dl { font-size: .95rem; }
+@media (max-width: 860px) {
+    .oi-drawer.oi-page { inset: 0; }
+    .oi-page .oi-sections { grid-template-columns: minmax(0,1fr); }
+}
