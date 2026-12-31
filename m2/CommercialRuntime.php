@@ -258,6 +258,7 @@ final class CommercialRuntime
         if ($coverage && ($balance!==$coverage['balance'] || abs(time()-strtotime($this->snapshot['checked_at']))>120)) { $coverage=null; }
         $estimate=isset($this->snapshot['coverage']) && !$coverage ? null : CommercialState::estimate($balance,$this->snapshot);
         return ['coverage'=>$coverage,'emergency'=>Emergency::read($this->config->dataDir), 'instance_id' => $this->instance, 'balance' => $balance, 'estimated_hours' => $estimate,
+            'profile_url' => rtrim($this->config->serverUrl, '/').'/settings/profile#disclosures',
             'live_disclosures_current' => $this->snapshot['live_disclosures_current'] ?? false,
             'estimate_is_approximate' => true, 'checked_at' => $this->snapshot['checked_at'] ?? null, 'warning' => $this->error, 'pending' => $this->pending !== null || $this->queue !== [],
             'fallback_required' => $this->snapshot['fallback_required'] ?? false,

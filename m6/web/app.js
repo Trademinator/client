@@ -223,6 +223,8 @@ function connect() {
 
 function lock() {
     active = false;
+    el('disclosure-warning').hidden = true;
+    el('disclosure-profile').removeAttribute('href');
     OperatorUI.reset();
     operations.reset();
     el("order-detail")?.remove();
@@ -264,9 +266,11 @@ function enter() {
     operations.open('dashboard');
     if (hello.operator_management) OperatorUI.start({rpc,instance:hello.instance,active:()=>active,mutate:operatorMutation});
     updateStatus().catch(report);
+    refreshDisclosureWarning().catch(report);
     statusTimer = setInterval(() => {
         updateStatus().catch(report);
         if (!el('instance').hidden && !document.activeElement?.closest('#priority-form')) refreshCredits().catch(report);
+        else refreshDisclosureWarning().catch(report);
     }, 10000);
     subscribe().catch(report);
 }
@@ -485,8 +489,26 @@ el('verify').onsubmit = async event => {
     finally { button.disabled = false; }
 };
 
+async function refreshDisclosureWarning() {
+    const data = await rpc('credits');
+    if (active) updateDisclosureWarning(data);
+}
+
+function updateDisclosureWarning(data) {
+    const warning = el('disclosure-warning');
+    const link = el('disclosure-profile');
+    warning.hidden = !data.checked_at || data.live_disclosures_current === true;
+    link.removeAttribute('href');
+    try {
+        const url = new URL(data.profile_url);
+        if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) link.href = url.href;
+    } catch (_) { /* Keep the warning visible if no valid profile URL is available. */ }
+}
+
 async function refreshCredits() {
     const data = await rpc('credits');
+    if (!active) return;
+    updateDisclosureWarning(data);
     await refreshNews();
     if (!active) return;
     el('credit-summary').textContent = t('credit_balance') + ': ' + (data.balance == null ? t('unknown') : ClientView.decimal(data.balance))

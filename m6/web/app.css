@@ -444,3 +444,10 @@ pre { padding: 1.1rem; max-height: 64vh; margin: 0; white-space: pre-wrap; overf
   body.operator-printing > .operator-print { display:block!important; color:black; background:white; }
   .operator-print pre { white-space:pre-wrap; overflow-wrap:anywhere; }
 }
+
+.disclosure-warning { margin-bottom: 1.5rem; padding: 1.5rem; border: 2px solid #f87171; border-radius: .75rem; background: #991b1b; color: #fff; }
+.disclosure-warning h2 { font-size: 1.5rem; font-weight: 700; color: #fff; }
+.disclosure-warning p { font-size: 1.125rem; color: #fff; }
+.disclosure-warning a { display: inline-block; padding: .75rem 1rem; background: #dc2626; color: #fff; border: 1px solid #fff; border-radius: .5rem; font-weight: 700; text-decoration: none; }
+
+.disclosure-warning a:hover { background: #b91c1c; color: #fff; }
