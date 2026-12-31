@@ -56,6 +56,7 @@ final class Database
         $this->connection->exec("CREATE INDEX IF NOT EXISTS orders_uncertain_submission ON orders(account_id)
             WHERE json_extract(metadata_json,'$.m3.submission')='uncertain';
             CREATE INDEX IF NOT EXISTS orders_quote_inventory ON orders(account_id,json_extract(metadata_json,'$.m3.quote_inventory_market_id'),occurred_at,id) WHERE side='SELL';
+            CREATE INDEX IF NOT EXISTS orders_account_time ON orders(account_id,occurred_at DESC,id DESC);
             CREATE INDEX IF NOT EXISTS operations_account_time ON operations(account_id,occurred_at,id);
             CREATE INDEX IF NOT EXISTS transfer_candidate_window ON operations(kind,currency,occurred_at,id)");
         if ($filename !== '' && $filename !== ':memory:') {

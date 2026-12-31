@@ -217,6 +217,7 @@ final class OrderHistory
             if ($from>=$to) { throw new RuntimeException('invalid_arguments'); }
             $args['_range']=[$from,$to];
         }
+        if (($args['view']??'')==='list') { return self::listing($db,$dir,$args,$owner); }
         $page=$args['page']??0;
         if (!is_int($page) || $page<0) { throw new RuntimeException('invalid_arguments'); }
         $orders=[];
@@ -257,6 +258,52 @@ final class OrderHistory
         } finally { if ($journal) { $journal->rollBack(); } }
     }
 
+    /** A bounded list projection. Detail/exports keep the existing evidence path. */
+    private static function listing(PDO $db,string $dir,array $args,bool $owner):array
+    {
+        $count=$args['count']??20;
+        if (!is_int($count) || $count<1 || $count>20) { throw new RuntimeException('invalid_arguments'); }
+        $cursor=null;
+        if (($args['cursor']??'')!=='') {
+            try { $cursor=json_decode(base64_decode($args['cursor'],true)?:'',true,8,JSON_THROW_ON_ERROR); }
+            catch (\Throwable) { throw new RuntimeException('invalid_arguments'); }
+            if (!is_array($cursor) || !array_is_list($cursor) || count($cursor)!==2
+                || (!is_string($cursor[0]) && !is_int($cursor[0])) || !is_string($cursor[1])
+                || (($args['mode']??'')==='paper' ? !is_int($cursor[0]) || $cursor[0]<0 : !is_string($cursor[0]))
+                || strlen((string)$cursor[0])>40 || strlen($cursor[1])>512) { throw new RuntimeException('invalid_arguments'); }
+        }
+        $args['_cursor']=$cursor;$args['_listing']=true;$args['_cycles']=false;
+        $orders=[];$next=null;$size=0;
+        foreach (self::stream($db,$dir,$args,$owner) as $order) {
+            $bytes=strlen(json_encode($order,JSON_THROW_ON_ERROR))+1;
+            if ($bytes>400000) { throw new RuntimeException('history_order_too_large'); }
+            if (count($orders)===$count || $size+$bytes>400000) { return ['orders'=>$orders,'more'=>true,'next'=>$next]; }
+            $size+=$bytes;
+            $next=base64_encode(json_encode($order['_cursor'],JSON_THROW_ON_ERROR));
+            unset($order['_cursor']);$orders[]=$order;
+        }
+        return ['orders'=>$orders,'more'=>false,'next'=>null];
+    }
+
+    private static function listCompare(array $a,array $b):int
+    {
+        return strcmp($a[0],$b[0])?:strcmp($a[1],$b[1]);
+    }
+
+    private static function listMatches(array $order,array $args):bool
+    {
+        if (($args['order']??'')!=='' && (string)$order['id']!==$args['order']) { return false; }
+        $state=$order['status']==='open' && D::cmp($order['filled'],'0')>0?'partially_filled':$order['status'];
+        if ($state==='canceled') { $state='cancelled'; }
+        foreach (['role','side','state'] as $key) {
+            if (($args[$key]??'')!=='' && $args[$key]!==($key==='state'?$state:$order[$key])) { return false; }
+        }
+        foreach (['search'=>'id','market'=>'symbol'] as $key=>$field) {
+            if (($args[$key]??'')!=='' && stripos((string)$order[$field],$args[$key])===false) { return false; }
+        }
+        return true;
+    }
+
     public static function stream(PDO $db,string $dir,array $args,bool $owner):iterable
     {
         $account=$args['account']??'';
@@ -295,6 +342,26 @@ final class OrderHistory
         if ($ownTransaction) { $journal->beginTransaction(); }
         try {
         $seen=[];
+        if ($args['_listing']??false) {
+            // Merge the newest head of each authoritative source. Old open orders in
+            // the active ledger must not precede newer orders in an archive.
+            $sources=[self::live($db,$journal,$args,$exchange,null,$seen)];$newer=[$db];
+            foreach (self::archives($dir,$account) as $archive=>$reader) {
+                $sourceArgs=$args;$sourceArgs['_newer']=$newer;
+                $sources[]=self::live($reader,$journal,$sourceArgs,$exchange,(string)$archive,$seen);
+                $newer[]=$reader;
+            }
+            while ($sources) {
+                $best=null;
+                foreach ($sources as $i=>$source) {
+                    if (!$source->valid()) { unset($sources[$i]);continue; }
+                    if ($best===null || self::listCompare($source->current()['_cursor'],$sources[$best]->current()['_cursor'])>0) { $best=$i; }
+                }
+                if ($best===null) { break; }
+                yield $sources[$best]->current();$sources[$best]->next();
+            }
+            return;
+        }
         yield from self::live($db,$journal,$args,$exchange,null,$seen);
         if (($args['order']??'')!=='' && $seen) { return; }
         if ($args['_recent']??false) { return; }
@@ -499,6 +566,26 @@ final class OrderHistory
         $history=new \Trademinator\Client\M4\HistoryReader($db,$args['account'],$state);
         $simulation=$row['simulation_uuid'];
         unset($row);
+        if ($args['_listing']??false) {
+            foreach ($history->newestOrders(($args['symbol']??'')?:null,$args['_range']??null,$args['_cursor']??null) as $entry) {
+                [$key,$raw]=$entry;
+                $order=self::pick($raw,'id symbol side role price quantity remaining filled status')
+                    +['account'=>$args['account'],'mode'=>'paper','simulation'=>$simulation,'exchange'=>$config['execution_exchange'],
+                        'created_ms'=>$raw['created_at_ms'],'_cursor'=>$key];
+                if (!self::listMatches($order,$args)) { continue; }
+                if (isset($args['_range'])) {
+                    [$from,$to]=$args['_range'];$inRange=$raw['created_at_ms']>=$from && $raw['created_at_ms']<$to;
+                    if (!$inRange) {
+                        foreach ($history->items('fills',(string)$raw['id']) as $fill) {
+                            if ($fill['time_ms']>=$from && $fill['time_ms']<$to) { $inRange=true;break; }
+                        }
+                    }
+                    if (!$inRange) { continue; }
+                }
+                yield $order;
+            }
+            return;
+        }
         $origin=null;
         try {
             $queue=self::reader($dir.'/paper/queue-estimates.sqlite');
@@ -666,6 +753,15 @@ final class OrderHistory
                 array_push($params,Numbers::iso(max(0,$from-1)),Numbers::iso($to+1),$from,$to);
             }
         }
+        if (($args['_listing']??false) && ($args['_cursor']??null)!==null) {
+            $sql.=' AND (o.occurred_at,o.id)<(?,?)';array_push($params,...$args['_cursor']);
+        }
+        if ($args['_listing']??false) {
+            foreach (['search'=>'o.exchange_order_id','market'=>'m.symbol'] as $filter=>$column) {
+                if (($args[$filter]??'')!=='') { $sql.=' AND instr(lower('.$column.'),lower(?))>0';$params[]=$args[$filter]; }
+            }
+            if (($args['side']??'')!=='') { $sql.=' AND o.side=?';$params[]=strtoupper($args['side']); }
+        }
         $sort='o.occurred_at DESC,o.id DESC';
         if ($args['_recent']??false) {
             $sql.=" AND o.side='SELL'";
@@ -715,6 +811,19 @@ final class OrderHistory
                 'price'=>$row['price'],'average_price'=>$row['average_price'],'archive'=>$archive,
                 'created_ms'=>Numbers::ms($row['occurred_at']),'updated_ms'=>Numbers::ms($row['updated_at']),
                 'events'=>$cycles,'fills'=>[]];
+            if ($args['_listing']??false) {
+                if (!self::listMatches($order,$args)) { continue; }
+                if (isset($args['_range'])) {
+                    [$from,$to]=$args['_range'];$inRange=$order['created_ms']>=$from && $order['created_ms']<$to;
+                    foreach ($meta['fills']??[] as $fill) {
+                        $time=$fill['timestamp']??0;$inRange=$inRange || ($time>=$from && $time<$to);
+                    }
+                    if (!$inRange) { continue; }
+                }
+                $order['_cursor']=[$row['occurred_at'],(string)$row['id']];
+                unset($order['events'],$order['fills']);
+                yield $order;continue;
+            }
             if ($args['_positions']) {
                 try { $order+=self::position($args['_positions'],$account,$symbol,$id,$args['_owner']); }
                 catch (QueueArchiveException $error) { throw $error; }

@@ -41,6 +41,7 @@
         ]
     },
     "scripts": {
+        "test:lazy-orders": ["@php tests/m6-lazy-orders.php", "node tests/webui/order-history-lazy.mjs"],
         "test:access-recheck": ["@php tests/m3-access-recheck.php", "@php tests/m6-protocol.php", "@php tests/m6-access-recheck.php"],
         "test:account-websocket": "@php tests/m3-websocket-memory.php",
         "test:intelligence-refresh": ["@php tests/intelligence-refresh.php", "@php tests/m2-runtime.php", "@php tests/m2-runtime-events.php", "@php tests/m5-dispatch.php", "@php tests/m6-refresh.php"],

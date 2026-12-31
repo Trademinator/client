@@ -36,6 +36,8 @@ try {
     historyCheck(!str_contains(json_encode($page),'hidden-detail'),'Raw exchange metadata never leaves the daemon');
     $ranged=OrderHistory::page($db,$dir,['from'=>'1620012345000','to'=>'1620012345001']+$args,false);
     historyCheck(count($ranged['orders'])===1,'Public live history date filter includes fills on the lower boundary');
+    historyCheck(count(OrderHistory::page($db,$dir,['view'=>'list','from'=>'1620012345000','to'=>'1620012345001']+$args,false)['orders'])===1,
+        'Lazy live list includes fills in range without loading full evidence');
     historyCheck(!OrderHistory::page($db,$dir,['from'=>'1620012344999','to'=>'1620012345000']+$args,false)['orders'],
         'Public live history date filter excludes fills on the upper boundary');
 
@@ -78,14 +80,23 @@ try {
     historyCheck(count($page['orders'])===1 && $page['orders'][0]['id']==='first'
         && isset($page['orders'][0]['archive']),'Hard-point order history survives ledger rebase');
     historyCheck($ledger->accountSnapshot($account)===$after,'Archive access cannot restore historical balances');
+    historyCheck(OrderHistory::page($db,$dir,['view'=>'list']+$args,false)['orders'][0]['id']==='first',
+        'Lazy list includes verified hard-point history');
     $archiveReader=iterator_to_array(OrderHistory::archives($dir,$account));
     $archived=$archiveReader[array_key_first($archiveReader)]->query("SELECT * FROM orders WHERE exchange_order_id='first'")->fetch(PDO::FETCH_ASSOC);
     $oldAt=\Trademinator\Client\M3\Numbers::ms($archived['occurred_at']);
+    $ledger->recordOrder(['account_id'=>$account,'market_id'=>$market,'exchange_order_id'=>'older-active','side'=>'BUY',
+        'quantity'=>'1','price'=>'100','filled_quantity'=>'0','status'=>'cancelled','occurred_at'=>\Trademinator\Client\M3\Numbers::iso($oldAt-1000)]);
+    historyCheck(array_column(OrderHistory::page($db,$dir,['view'=>'list']+$args,false)['orders'],'id')===['first','older-active'],
+        'Lazy list merges current and archived orders in global newest-first order');
+    $db->prepare("DELETE FROM orders WHERE account_id=? AND exchange_order_id='older-active'")->execute([$account]);
     $ledger->recordOrder(['account_id'=>$account,'market_id'=>$market,'exchange_order_id'=>'first','side'=>'BUY',
         'quantity'=>'1','price'=>'100','filled_quantity'=>'0','status'=>'cancelled',
         'occurred_at'=>\Trademinator\Client\M3\Numbers::iso($oldAt+172800000)]);
     historyCheck(iterator_to_array(OrderHistory::stream($db,$dir,['_range'=>[$oldAt,$oldAt+1]]+$args,false),false)===[],
         'range filtering never resurrects an archive version superseded outside the selected dates');
+    historyCheck(OrderHistory::page($db,$dir,['view'=>'list','from'=>(string)$oldAt,'to'=>(string)($oldAt+1)]+$args,false)['orders']===[],
+        'Lazy date filtering never resurrects superseded archive orders');
     $db->prepare('DELETE FROM orders WHERE account_id=?')->execute([$account]);unset($archiveReader);
     $session=new \Trademinator\Client\M6\ArchiveSession();
     $readers=iterator_to_array(OrderHistory::archives($dir,$account,$session));
@@ -234,6 +245,8 @@ try {
     $ranged=iterator_to_array(OrderHistory::stream($db,$dir,['_range'=>[40002,40004]]+$args,false),false);
     historyCheck(array_column($ranged,'id')===['later-3','later-2','later-0'],
         'archived orders retain date visibility for fills in the active tail');
+    historyCheck(array_column(OrderHistory::page($db,$dir,['view'=>'list','from'=>'40002','to'=>'40004']+$args,false)['orders'],'id')===['later-3','later-2','later-0'],
+        'Lazy indexed paper list includes archive and active-tail fills');
     unset($state['fills'][7]);$paper->prepare('UPDATE runs SET state=? WHERE id=?')->execute([json_encode($state),'run']);
     $unrelated=$paper->query("SELECT * FROM archived_state WHERE kind='fills' AND item_key='1'")->fetch(PDO::FETCH_ASSOC);
     $paper->exec("UPDATE archived_state SET payload='damaged' WHERE kind='fills' AND item_key='1'");

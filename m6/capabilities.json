@@ -1445,7 +1445,7 @@
         }
       },
       "command": "orders.history",
-      "parameters": ["mode", "account", "simulation", "symbol", "page", "order", "from", "to"],
+      "parameters": ["mode", "account", "simulation", "symbol", "page", "order", "from", "to", "view", "cursor", "count", "search", "market", "role", "side", "state"],
       "permission": "administrator",
       "result": "status",
       "protocol_interfaces": ["web"],
@@ -1454,11 +1454,11 @@
         "actions": ["orders.history"],
         "scopes": ["instance:one", "account:one", "simulation:one", "market:one", "page:one", "order:one", "mode:paper", "mode:live"],
         "batches": [],
-        "fields": ["orders", "more", "page"],
+        "fields": ["orders", "more", "page", "next"],
         "formats": ["screen"],
         "guards": ["read"],
         "format_fields": {
-          "screen": ["orders", "more", "page"]
+          "screen": ["orders", "more", "page", "next"]
         }
       }
     },

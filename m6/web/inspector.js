@@ -752,11 +752,11 @@ window.Inspector = (() => {
             titled('Activity from',from),titled('Through',to));
         const output = node('div','','oi-results'), message = hint('');
         message.role='status';message.setAttribute('aria-live','polite');
-        let rows=[], index=0, job=0, busy=false, complete=false, timer;
-        const prev=button('Previous',()=>{index--;show();});
-        const next=button('Next',()=>{index++;show();});
+        let rows=[], pages=[], streams=[], range={}, index=0, job=0, busy=false, complete=false, more=false, pendingStreams=null, timer;
+        const prev=button('Previous',()=>visit(index-1));
+        const next=button('Next',()=>visit(index+1));
         const reload=button('Refresh',()=>load());
-        const stop=button('Stop',()=>{job++;clearTimeout(timer);waiting(false);message.textContent='Search stopped. Refresh to load order history.';});
+        const stop=button('Stop',()=>{job++;clearTimeout(timer);if(pendingStreams)streams=pendingStreams;pendingStreams=null;complete=false;more=false;waiting(false);message.textContent='Loading stopped · '+rows.length+' rows shown. Refresh to retry.';});
         stop.hidden=true;
         function dateRange() {
             const range={};
@@ -777,9 +777,7 @@ window.Inspector = (() => {
         };
         function show() {
             output.replaceChildren();
-            const found=rows.filter(inputValues());
-            index=Math.min(Math.max(0,index),Math.max(0,Math.ceil(found.length/20)-1));
-            const current=found.slice(index*20,index*20+20);
+            const current=rows;
             for (const o of current) {
                 const a=selected.scopes.find(a=>a.id===o.account && a.mode===o.mode &&
                     (a.simulation??null)===(o.simulation??null));
@@ -799,11 +797,11 @@ window.Inspector = (() => {
             }
             if (complete) {
                 if (!current.length) output.append(hint('No orders found for this exchange, mode, date range and filters.'));
-                message.textContent=found.length ? found.length+' matching orders · Page '+(index+1)+' of '+Math.ceil(found.length/20)
+                message.textContent=rows.length ? 'Page '+(index+1)+' · '+rows.length+' orders shown'+(more?' · More available':' · End of results')
                     : '0 orders found.';
             }
             prev.disabled=busy || index===0;
-            next.disabled=busy || found.length <= (index+1)*20;
+            next.disabled=busy || !complete || !more;
         }
         function waiting(value) {
             busy=value;root.setAttribute('aria-busy',String(value));
@@ -811,53 +809,76 @@ window.Inspector = (() => {
             exports.querySelectorAll('button').forEach(b=>b.disabled=value || !complete);
             show();
         }
-        async function load() {
-            clearTimeout(timer);
-            const id=++job, start=generation, group=selected;
+        async function visit(target) {
+            if (busy || target<0) return;
+            if (pages[target]) {
+                index=target;({rows,more}=pages[target]);complete=true;show();return;
+            }
+            const id=++job, start=generation;
             const valid=()=>job===id && generation===start && root.isConnected;
-            rows=[];index=0;complete=false;waiting(true);
-            message.textContent='Working on it… Finding orders in the selected date range.';
+            const checkpoint=streams.map(s=>({...s,buffer:[...s.buffer]}));pendingStreams=checkpoint;
+            index=target;rows=[];complete=false;waiting(true);
+            message.textContent='Working on it… Loading the newest available orders.';
             try {
-                let range;
-                try { range=dateRange(); }
-                catch { if(valid()){waiting(false);message.textContent='Choose a valid date range: From must be on or before Through.';} return; }
-                const collected=[], seen=new Set();
-                // Preserve daemon scope checks: query each account/simulation independently.
-                // Date selection runs against stored history indexes before pagination.
-                for (const a of group.scopes) {
-                    const records=await history(a,market,true,count=>{
-                        if (valid()) message.textContent='Working on it… '+(collected.length+count)+' orders checked.';
-                        return valid();
-                    },range);
-                    if (!valid()) return;
-                    for (const o of records) {
-                        const key=JSON.stringify([o.mode,o.exchange,o.account,o.simulation,o.symbol,String(o.id)]);
-                        if (!seen.has(key)) collected.push(o);
-                        seen.add(key);
+                while (rows.length<20) {
+                    // A head from each simulation is necessary to merge chronologically.
+                    // Keep only small bounded buffers; never drain all histories for a count.
+                    const needed=streams.filter(s=>!s.buffer.length && s.more);
+                    // Match the daemon's small visual-worker budget, even with many runs.
+                    for (let offset=0;offset<needed.length;offset+=2) {
+                        if (!valid()) return;
+                        await Promise.all(needed.slice(offset,offset+2).map(async s=>{
+                            const data=await page(s.account,market,0,undefined,{...range,view:'list',count:Math.min(5,20-rows.length),...(s.cursor?{cursor:s.cursor}:{})});
+                            if (!valid()) return;
+                            if (data.more && (!data.orders.length || !data.next || data.next===s.cursor)) throw new Error('Incomplete history');
+                            s.buffer=data.orders;s.more=!!data.more;s.cursor=data.next;
+                        }));
                     }
+                    if (!valid()) return;
+                    const available=streams.filter(s=>s.buffer.length);
+                    if (!available.length) break;
+                    available.sort((a,b)=>b.buffer[0].created_ms-a.buffer[0].created_ms ||
+                        JSON.stringify(identity(a.account)).localeCompare(JSON.stringify(identity(b.account))));
+                    rows.push(available[0].buffer.shift());show();
+                    message.textContent='Working on it… '+rows.length+' of up to 20 rows loaded on this page.';
+                    // Let the browser paint rows even when responses resolve immediately.
+                    if (rows.length%5===0) await new Promise(resolve=>setTimeout(resolve,0));
                 }
                 if (!valid()) return;
-                rows=collected.sort((a,b)=>b.created_ms-a.created_ms ||
-                    JSON.stringify([a.account,a.simulation,a.symbol,String(a.id)]).localeCompare(JSON.stringify([b.account,b.simulation,b.symbol,String(b.id)])));
-                complete=true;waiting(false);
+                more=streams.some(s=>s.buffer.length || s.more);
+                pages[index]={rows:[...rows],more};pendingStreams=null;complete=true;waiting(false);
             } catch {
                 if (!valid()) return;
-                rows=[];waiting(false);
-                message.textContent='Order history unavailable. Refresh to retry; no partial results are shown.';
+                streams=checkpoint;pendingStreams=null;more=false;waiting(false);
+                message.textContent='Order history loading failed · '+rows.length+' rows shown. This page is incomplete. Refresh to retry.';
             }
         }
+        function load() {
+            clearTimeout(timer);++job;
+            rows=[];pages=[];index=0;complete=false;more=false;pendingStreams=null;busy=false;
+            try { range={...dateRange(),search:search.value.trim(),market:symbol.value.trim(),role:role.value,side:side.value,state:statusFilter.value}; }
+            catch { waiting(false);message.textContent='Choose a valid date range: From must be on or before Through.';return; }
+            streams=selected.scopes.map(account=>({account,buffer:[],more:true,cursor:null}));
+            return visit(0);
+        }
         account.onchange=()=>{selected=groups[account.selectedIndex];load();};
-        filters.oninput=event=>{
-            index=0;
-            if ([from,to].includes(event.target)) {
-                ++job;clearTimeout(timer);rows=[];complete=false;waiting(true);
-                message.textContent='Working on it… Updating the date range.';
-                timer=setTimeout(()=>load(),300);
-            } else show();
+        filters.oninput=()=>{
+            ++job;clearTimeout(timer);rows=[];pages=[];complete=false;more=false;waiting(true);
+            message.textContent='Working on it… Updating the filters.';
+            timer=setTimeout(()=>load(),300);
         };
-        const exports=exportsBar(async()=>{
+        const exports=exportsBar(async proceed=>{
+            // Export explicitly requests the whole filtered history, independently of
+            // page navigation. Preserve all evidence fields in existing exports.
             if (!complete || busy) throw new Error('History not ready');
-            return rows.filter(inputValues());
+            const id=job, start=generation, scopes=[...selected.scopes], dates=dateRange(), matches=inputValues();
+            const collected=[];
+            for (const a of scopes) {
+                const records=await history(a,market,true,count=>id===job && generation===start && proceed(collected.length+count),dates);
+                if (id!==job || generation!==start) throw new Error('History changed');
+                collected.push(...records.filter(matches));
+            }
+            return collected.sort((a,b)=>b.created_ms-a.created_ms);
         });
         head.append(reload);
         for (const input of [account,...filters.querySelectorAll('input,select')]) input.dataset.focus='order-history-'+input.getAttribute('aria-label');

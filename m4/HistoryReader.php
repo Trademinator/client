@@ -22,6 +22,7 @@ final class HistoryReader
             PRIMARY KEY(run_id,kind,position)) WITHOUT ROWID;
             CREATE INDEX IF NOT EXISTS paper_history_symbol ON paper_history_meta(run_id,kind,symbol,position);
             CREATE INDEX IF NOT EXISTS paper_history_time ON paper_history_meta(run_id,kind,time_ms,position);
+            CREATE INDEX IF NOT EXISTS paper_history_newest ON paper_history_meta(run_id,kind,time_ms DESC,item_id DESC);
             CREATE INDEX IF NOT EXISTS paper_history_item ON paper_history_meta(run_id,kind,item_id);
             CREATE TABLE IF NOT EXISTS paper_history_sales(run_id TEXT,order_id TEXT,symbol TEXT,last_ms INTEGER,PRIMARY KEY(run_id,order_id)) WITHOUT ROWID;
             CREATE INDEX IF NOT EXISTS paper_history_recent_sales ON paper_history_sales(run_id,symbol,last_ms DESC,order_id DESC);
@@ -78,6 +79,64 @@ final class HistoryReader
         $last=$rows?end($rows):$cursor;
         $db->prepare('INSERT OR REPLACE INTO paper_history_state VALUES(?,?,?,?)')->execute([$run,$last['kind']??'',(int)($last['position']??-1),$rows?0:1]);
     }
+    /** Keyset list reads: only unpack archived orders reached by this page. */
+    public function newestOrders(?string $symbol,?array $range,?array $before):iterable
+    {
+        $key=static fn(array $o):array=>[(int)$o['created_at_ms'],(string)$o['id']];
+        $compare=static fn(array $a,array $b):int=>($a[0]<=>$b[0])?:strcmp($a[1],$b[1]);
+        $active=[];
+        if (!$this->indexed) {
+            // Legacy archives lack time metadata until normal maintenance backfills it.
+            // Sort on temporary disk, preserving the worker memory bound for old runs.
+            $sort=new PDO('sqlite:',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+            $sort->exec('PRAGMA temp_store=FILE; CREATE TABLE pending(at INTEGER,id TEXT,payload TEXT,PRIMARY KEY(at,id)) WITHOUT ROWID');
+            $insert=$sort->prepare('INSERT INTO pending VALUES(?,?,?)');
+            foreach ($this->items('orders',null,$symbol) as $o) {
+                if ($before===null || $compare($key($o),$before)<0) { $insert->execute([...$key($o),json_encode($o,JSON_THROW_ON_ERROR)]); }
+            }
+            $query=$sort->query('SELECT payload FROM pending ORDER BY at DESC,id DESC');
+            while (($json=$query->fetchColumn())!==false) { $o=json_decode($json,true,512,JSON_THROW_ON_ERROR);yield [$key($o),$o]; }
+            return;
+        }
+        foreach ($this->state['orders'] as $o) {
+            if (($symbol===null || $o['symbol']===$symbol) && ($before===null || $compare($key($o),$before)<0)) { $active[]=$o; }
+        }
+        usort($active,static fn($a,$b)=>$compare($key($b),$key($a)));$offset=0;
+        if (isset($this->state['_history'])) {
+            $sql="SELECT a.*,m.time_ms,m.item_id FROM paper_history_meta m LEFT JOIN archived_state a
+                ON a.run_id=m.run_id AND a.kind=m.kind AND a.position=m.position
+                WHERE m.run_id=? AND m.kind='orders'";$params=[$this->run];
+            if ($symbol!==null) { $sql.=' AND m.symbol=?';$params[]=$symbol; }
+            if ($before!==null) { $sql.=' AND (m.time_ms,m.item_id)<(CAST(? AS INTEGER),?)';array_push($params,...$before); }
+            if ($range!==null) {
+                $sql.=" AND (m.time_ms>=? AND m.time_ms<? OR m.item_id IN (
+                    SELECT r.ref FROM paper_history_meta f JOIN paper_history_refs r
+                    ON r.run_id=f.run_id AND r.kind=f.kind AND r.position=f.position
+                    WHERE f.run_id=? AND f.kind='fills' AND f.time_ms>=? AND f.time_ms<?)";
+                array_push($params,$range[0],$range[1],$this->run,$range[0],$range[1]);
+                $tail=[];foreach ($this->state['fills'] as $f) { if ($f['time_ms']>=$range[0] && $f['time_ms']<$range[1]) { $tail[$f['order_id']]=true; } }
+                if ($tail) { $sql.=' OR m.item_id IN ('.implode(',',array_fill(0,count($tail),'?')).')';array_push($params,...array_keys($tail)); }
+                $sql.=')';
+            }
+            $q=$this->db->prepare($sql.' ORDER BY m.time_ms DESC,m.item_id DESC');$q->execute($params);
+            try {
+                while ($r=$q->fetch(PDO::FETCH_ASSOC)) {
+                    if ($r['payload']===null) { throw new \RuntimeException('Missing indexed paper history.'); }
+                    if (isset($this->state['orders'][$r['item_key']])) { throw new \RuntimeException('Overlapping paper history.'); }
+                    $orderKey=[(int)$r['time_ms'],(string)$r['item_id']];
+                    while (isset($active[$offset]) && $compare($key($active[$offset]),$orderKey)>0) {
+                        $o=$active[$offset++];yield [$key($o),$o];
+                    }
+                    if (isset($active[$offset]) && $key($active[$offset])===$orderKey) { throw new \RuntimeException('Overlapping paper history.'); }
+                    $o=json_decode(Archive::unpack($r['payload'],$r['digest']),true,512,JSON_THROW_ON_ERROR);
+                    if ($key($o)!==$orderKey || ($symbol!==null && $o['symbol']!==$symbol)) { throw new \RuntimeException('Invalid indexed paper history.'); }
+                    yield [$orderKey,$o];
+                }
+            } finally { $q->closeCursor(); }
+        }
+        while (isset($active[$offset])) { $o=$active[$offset++];yield [$key($o),$o]; }
+    }
+
     public function items(string $kind,?string $ref=null,?string $symbol=null,?string $id=null,bool $descending=false,?array $range=null):iterable
     {
         $matches=static function(array $item)use($kind,$ref,$symbol,$id):bool {

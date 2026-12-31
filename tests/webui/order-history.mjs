@@ -43,6 +43,16 @@ try {
             let rows=records[a.id].filter(o=>(!args.order || o.id===args.order) && (!args.symbol || o.symbol===args.symbol));
             if(args.from || args.to) rows=rows.filter(o=>[o.created_ms,...o.fills.map(f=>f.time_ms)].some(t=>t>=Number(args.from??0) && t<Number(args.to??8640000000000000)));
             rows.sort((a,b)=>b.created_ms-a.created_ms || a.id.localeCompare(b.id));
+            if(args.view==='list') {
+                rows=rows.filter(o=>(!args.search || o.id.toLowerCase().includes(args.search.toLowerCase())) &&
+                    (!args.market || o.symbol.toLowerCase().includes(args.market.toLowerCase())) &&
+                    (!args.role || o.role===args.role) && (!args.side || o.side===args.side) &&
+                    (!args.state || o.status===args.state));
+                const offset=Number(args.cursor??0),count=args.count??20;
+                if(window.holdLater && offset>=5) await new Promise(resolve=>window.releaseLater=resolve);
+                if(window.failLater && offset>=5) throw Error('Synthetic failed page');
+                return {orders:rows.slice(offset,offset+count).map(({events,fills,...o})=>o),more:rows.length>offset+count,next:String(offset+count)};
+            }
             return {orders:rows.slice(args.page*7,args.page*7+7),more:rows.length>(args.page+1)*7};
         };
     },strings);
@@ -55,25 +65,31 @@ try {
     assert.equal(await selector.locator('option').count(),3,'One option per exchange and mode, regardless of simulation count');
     assert.deepEqual(await selector.locator('option').allTextContents(),['Kraken · Paper','Kraken · Live','Bitso · Paper']);
     await dates('2026-03-08','2026-03-08');
-    await page.getByText(/52 matching orders/).waitFor();
+    await page.getByText(/Page 1 · 20 orders shown · More available/).waitFor();
+    const loaded=await page.evaluate(()=>requests.filter(r=>r.args.view==='list' && r.args.from).slice(-10));
+    assert.ok(loaded.every(r=>Number(r.args.cursor??0)<20),'Initial page never drains a simulation');
     assert.equal(await panel.locator('.oi-order').count(),20);
-    await panel.getByRole('button',{name:'Next',exact:true}).click();
+    await panel.getByRole('button',{name:'Next',exact:true}).click();await ready();
     assert.equal(await panel.locator('.oi-order').count(),20);
-    await panel.getByRole('button',{name:'Next',exact:true}).click();
+    await panel.getByRole('button',{name:'Next',exact:true}).click();await ready();
     assert.equal(await panel.locator('.oi-order').count(),12);
+    const calls=await page.evaluate(()=>requests.length);
+    await panel.getByRole('button',{name:'Previous',exact:true}).click();await ready();
+    assert.equal(await panel.locator('.oi-order').count(),20);
+    assert.equal(await page.evaluate(()=>requests.length),calls,'Previous reuses its cached page');
     const result=await page.evaluate(()=>requests.filter(r=>r.args.from && r.args.to && Number(r.args.to)-Number(r.args.from)===23*3600000));
     assert.ok(result.some(r=>r.args.account==='old') && result.some(r=>r.args.account==='new'),'DST local day includes all simulations through scoped date queries');
-    await page.getByLabel('Search order ID').fill('old-only');
+    await page.getByLabel('Search order ID').fill('old-only');await ready();
     assert.equal(await panel.locator('.oi-order').count(),1);
     await panel.locator('.oi-order').click();
     await page.getByText(/Stored order evidence/).waitFor();
     assert.ok(await page.evaluate(()=>requests.some(r=>r.args.order==='old-only' && r.args.account==='old' && r.args.simulation==='old-sim')));
     await page.getByRole('button',{name:'Close',exact:true}).click();
-    await page.getByLabel('Search order ID').fill('end-exclusive');
+    await page.getByLabel('Search order ID').fill('end-exclusive');await ready();
     await page.getByText('0 orders found.',{exact:true}).waitFor();
-    await page.getByLabel('Search order ID').fill('old-with-fill');
+    await page.getByLabel('Search order ID').fill('old-with-fill');await ready();
     assert.equal(await panel.locator('.oi-order').count(),1,'Old orders filled in range remain visible');
-    await page.getByLabel('Search order ID').fill('sell');
+    await page.getByLabel('Search order ID').fill('sell');await ready();
     await panel.locator('.oi-order').click();
     await page.locator('.oi-compatibility .sm-node.sell').waitFor();
     assert.equal(await page.locator('.oi-compatibility .sm-node.buy').count(),12,'Sell automatically shows all linked lots beyond graph pagination');
@@ -82,17 +98,17 @@ try {
     await page.setViewportSize({width:390,height:844});
     await page.waitForFunction(()=>{const el=document.querySelector('#oi-inspector');return el.scrollWidth<=el.clientWidth+1;}).catch(async e=>{console.log(await page.locator('#oi-inspector').evaluate(el=>({width:el.clientWidth,scroll:el.scrollWidth,wide:[...el.querySelectorAll('*')].filter(n=>n.getBoundingClientRect().right>el.getBoundingClientRect().right).map(n=>[n.className,n.getBoundingClientRect().width,n.scrollWidth]).slice(0,20)})));throw e;});
     await page.getByRole('button',{name:'Close',exact:true}).click();
-    await page.getByLabel('Search order ID').fill('buy');
+    await page.getByLabel('Search order ID').fill('buy');await ready();
     await panel.locator('.oi-order').click();
     await page.locator('.oi-compatibility .sm-node.sell').waitFor();
     assert.ok(await page.evaluate(()=>requests.some(r=>r.args.account==='new' && !r.args.order && !r.args.from)),'Buy follows recorded lot matches beyond list date range');
     await page.getByRole('button',{name:'Close',exact:true}).click();
-    await page.getByLabel('Search order ID').fill('cancelled');
+    await page.getByLabel('Search order ID').fill('cancelled');await ready();
     await panel.locator('.oi-order').click();
     await page.getByText(/Stored order evidence/).waitFor();
     assert.equal(await page.locator('.oi-compatibility').count(),0);
     await page.getByRole('button',{name:'Close',exact:true}).click();
-    await page.getByLabel('Search order ID').fill('');
+    await page.getByLabel('Search order ID').fill('');await ready();
     await dates('2026-03-10','2026-03-09');
     await page.getByText(/Choose a valid date range/).waitFor();
     await dates('2026-03-10','2026-03-10');
@@ -105,7 +121,7 @@ try {
     await selector.selectOption('2');await ready();
     await page.evaluate(()=>{window.hold=false;window.release();});
     await page.waitForTimeout(400);
-    assert.ok((await panel.textContent()).includes('24 matching orders'),'Late result from prior exchange cannot replace current selection');
+    assert.ok((await panel.textContent()).includes('Page 1 · 20 orders shown'),'Late result from prior exchange cannot replace current selection');
     await page.evaluate(()=>{
         const extra={id:'additional',mode:'paper',exchange:'kraken',simulation:'extra'};
         records.additional=[];accounts.push(extra);Inspector.list(document.querySelector('main'),accounts);
@@ -113,6 +129,21 @@ try {
     await ready();
     assert.equal(await selector.inputValue(),'2','Scope refresh preserves selected exchange and dates');
     assert.equal(await page.getByLabel('From',{exact:true}).inputValue(),'2026-03-08');
+    // Rows must be visible while a later batch is still pending.
+    await page.evaluate(()=>{window.holdLater=true;});
+    await panel.getByRole('button',{name:'Refresh',exact:true}).click();
+    await page.waitForFunction(()=>typeof window.releaseLater==='function');
+    assert.equal(await panel.locator('.oi-order').count(),5);
+    assert.equal(await panel.getAttribute('aria-busy'),'true');
+    await page.evaluate(()=>{window.holdLater=false;window.releaseLater();});await ready();
+    assert.equal(await panel.locator('.oi-order').count(),20);
+    await page.evaluate(()=>{window.failLater=true;});
+    await panel.getByRole('button',{name:'Refresh',exact:true}).click();await ready();
+    assert.equal(await panel.locator('.oi-order').count(),5);
+    await page.getByText(/This page is incomplete/).waitFor();
+    assert.ok(await panel.getByRole('button',{name:'Next',exact:true}).isDisabled());
+    await page.evaluate(()=>{window.failLater=false;});
+    await panel.getByRole('button',{name:'Refresh',exact:true}).click();await ready();
     assert.deepEqual(errors,[]);
     console.log('PASS Grouped simulations, scoped date queries, DST, pagination, identity, compatibility graphs, mobile, empty/error states and stale responses');
 } finally {await browser.close();}
