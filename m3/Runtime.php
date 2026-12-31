@@ -89,6 +89,7 @@ final class Runtime
         }
         return true;
     }
+    private array $walletRefresh = [];
     private array $pendingCsv = [], $csvStatus = [];
     private array $accountExchanges = [];
     private array $states = [];
@@ -1129,6 +1130,43 @@ final class Runtime
                 'Exchange access recheck requested. Fresh reconciliation is required before new orders.');
             return ['scheduled'=>true,'state'=>'RECONCILING'];
         } finally { $lease->close(); }
+    }
+
+    /** Live wallets only refresh through normal reconciliation; no data is reset or rebuilt. */
+    public function walletCommand(string $command,array $args):array
+    {
+        \Trademinator\Client\M4\WalletCommands::validate($command,$args);
+        $id=$args['account'];$request=$args['request'];$now=(int)floor(microtime(true)*1000);
+        if ($this->closed || !isset($this->states[$id]) || $args['mode']!=='live') { throw new RuntimeException('wallet_unavailable'); }
+        if ($command==='wallets.options') {
+            return ['complete'=>true,'sources'=>[['id'=>$id,'label'=>'Current exchange account','exchange'=>$this->accountExchanges[$id]]]];
+        }
+        $key=$id.':'.$request;
+        if (isset($this->walletRefresh[$key])) {
+            $job=&$this->walletRefresh[$key];
+            if (isset($job['result'])) { return $job['result']; }
+            $state=$this->states[$id];
+            if (($state['rest_ok']??false) && ($state['at_ms']??0)>=$job['at_ms']) {
+                return $job['result']=['complete'=>true,'at_ms'=>$state['at_ms']];
+            }
+            if ($state['state']==='AUTH_BLOCKED') {
+                return $job['result']=['complete'=>true,'error'=>'Exchange access is blocked. Recheck exchange access from Reviews before refreshing.'];
+            }
+            if ($now-$job['at_ms']>300000) {
+                return $job['result']=['complete'=>true,'error'=>'Exchange refresh timed out. Check synchronization in Reviews. Live data was not reset.'];
+            }
+            // An older in-flight capture may have completed after the request. Ask for a newer one.
+            if (!isset($this->tasks[$id]) && ($state['at_ms']??0)<$job['at_ms']) { $this->states[$id]['due']=0; }
+            return ['pending'=>true];
+        }
+        if ($command==='wallets.job') { throw new RuntimeException('wallet_unavailable'); }
+        if ($command!=='wallets.reset') { throw new RuntimeException('invalid_arguments'); }
+        if ($this->states[$id]['state']==='AUTH_BLOCKED') { $this->recheckAccess($id); }
+        else { $this->command('exchange-refresh',['account'=>$id]); }
+        // Refresh is read-only and safely repeatable after a daemon restart.
+        $this->walletRefresh[$key]=['at_ms'=>$now];
+        if (count($this->walletRefresh)>32) { array_shift($this->walletRefresh); }
+        return ['pending'=>true];
     }
 
     public function reviews(string $command,array $args):array

@@ -1,0 +1,51 @@
+// Shipped WebUI integration with synthetic RPCs; no daemon or exchange connection.
+import {Window} from 'happy-dom';
+import {readFileSync} from 'node:fs';
+import assert from 'node:assert/strict';
+const source=f=>readFileSync(new URL('../../m6/web/'+f,import.meta.url),'utf8');
+const w=new Window({url:'http://localhost/'});
+w.document.write(source('index.html').replace(/<script\b[^>]*>[\s\S]*?<\/script>/g,'').replace(/<link\b[^>]*>/g,''));
+w.Option=function(text,value){const o=w.document.createElement('option');o.textContent=text;o.value=value;return o};
+w.ResizeObserver=class{observe(){}disconnect(){}};
+w.WebSocket=class{static OPEN=1;constructor(){this.readyState=1}send(){}close(){}};
+w.Charts={mount(){},hide(){},reset(){}};w.Inspector={restore(){},reset(){}};w.PerformanceView={timezone(){},reset(){}};
+for(const f of ['exchange-icons.js','presentation.js','currency-icons.js','credits.js','resources.js','sales.js'])w.eval(source(f));
+w.fixture=[{mode:'paper',id:'paper',simulation:'11111111-1111-4111-8111-111111111111',exchange:'kraken',state:'failed',at:Date.now(),wallet:[{currency:'USD',total:'1000',free:'1000',used:'0'}],markets:[]},
+ {mode:'live',id:'22222222-2222-4222-8222-222222222222',exchange:'kraken',state:'READY',wallet:[],markets:[]}];
+w.opts={complete:true,simulation:w.fixture[0].simulation,currencies:['BTC','USD','ZERO'],sources:[{id:'source',label:'My account',exchange:'kraken'}]};
+w.calls=[];w.jobFailure=false;
+w.mock=async(command,args)=>{w.calls.push({command,args});
+ if(command==='operations.snapshot')return {owner:false,time:Date.now(),timezone:'UTC',warnings:[],accounts:w.fixture,execution:{},paper:'running'};
+ if(command==='wallets.options')return args.mode==='live'?{complete:true,sources:[{id:args.account,label:'Current account'}]}:w.opts;
+ if(command==='wallets.job')return w.jobFailure?{complete:true,error:'Snapshot unavailable. Existing data was preserved.'}:{complete:true};
+ if(['wallets.deposit','wallets.reset'].includes(command))return {pending:true};
+ if(command==='auth.reauthenticate')return {};
+ throw Error(command);
+};
+w.eval(source('app.js')+`\nhello={instance:{id:'test'},totp:false};active=true;rpc=window.mock;el('workspace').hidden=false;operations.open('wallets');window.refreshWallets=()=>operations.changed();`);
+const doc=w.document,buttons=(name,root=doc)=>[...root.querySelectorAll('button')].filter(b=>b.textContent===name);
+const wait=async fn=>{for(let i=0;i<300;i++){if(fn())return;await new Promise(r=>setTimeout(r,10));}throw Error('UI wait timeout');};
+const submit=form=>form.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));
+const confirm=()=>{doc.getElementById('admin-password').value='synthetic';doc.getElementById('review-consent').checked=true;submit(doc.getElementById('verify'));};
+try {
+ await wait(()=>buttons('Add money').length===1);
+ assert.equal(buttons('Sync & reset').length,2);console.log('PASS Sync & reset is present for live and failed paper accounts; Add money is paper-only');
+ buttons('Add money')[0].click();await wait(()=>doc.querySelector('.paper-wallet-dialog select')?.options.length===3);
+ let dialog=doc.querySelector('.paper-wallet-dialog');dialog.querySelector('select').value='ZERO';dialog.querySelector('input').value='0.100000000000000000000001';assert.ok(dialog.querySelector('input').checkValidity());submit(dialog.querySelector('form'));
+ assert.match(doc.getElementById('review-summary').textContent,/0.100000000000000000000001 ZERO/);
+ confirm();await wait(()=>doc.body.textContent.includes('Money added to the paper wallet.'));
+ const deposit=w.calls.find(c=>c.command==='wallets.deposit');assert.equal(deposit.args.amount,'0.100000000000000000000001');assert.equal(deposit.args.mode,'paper');assert.match(deposit.args.request,/^[a-f0-9]{32}$/);
+ console.log('PASS Available zero-balance currency and exact decimal survive confirmation and asynchronous completion');
+ buttons('Sync & reset')[0].click();await wait(()=>doc.querySelector('.paper-wallet-dialog select')?.options.length===1);
+ dialog=doc.querySelector('.paper-wallet-dialog');submit(dialog.querySelector('form'));doc.getElementById('cancel').click();await new Promise(r=>setTimeout(r,20));
+ assert.equal(w.calls.filter(c=>c.command==='wallets.reset').length,0);console.log('PASS Cancelled confirmation never sends a reset');
+ buttons('Sync & reset')[0].click();await wait(()=>doc.querySelector('.paper-wallet-dialog select')?.options.length===1);
+ submit(doc.querySelector('.paper-wallet-dialog form'));w.jobFailure=true;confirm();await wait(()=>doc.body.textContent.includes('Snapshot unavailable. Existing data was preserved.'));
+ assert.ok(!buttons('Sync & reset')[0].disabled);console.log('PASS Reset failure is explicit and restores usable controls');
+ w.jobFailure=false;buttons('Sync & reset')[1].click();await wait(()=>doc.querySelector('.paper-wallet-dialog select')?.options.length===1);
+ assert.match(doc.querySelector('.paper-wallet-dialog').textContent,/Live data is not reset or rebuilt/);submit(doc.querySelector('.paper-wallet-dialog form'));
+ assert.match(doc.getElementById('review-summary').textContent,/Live data is not reset or rebuilt/);confirm();
+ await wait(()=>doc.body.textContent.includes('Wallets and active orders refreshed from the exchange.'));
+ const live=w.calls.find(c=>c.command==='wallets.reset'&&c.args.mode==='live');assert.equal(live.args.account,w.fixture[1].id);assert.equal(live.args.simulation,'');
+ console.log('PASS Live action confirms refresh only, retains account identity, and reports fresh synchronization');
+} finally {await w.happyDOM.abort();}

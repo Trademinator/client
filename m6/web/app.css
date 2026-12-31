@@ -451,3 +451,9 @@ pre { padding: 1.1rem; max-height: 64vh; margin: 0; white-space: pre-wrap; overf
 .disclosure-warning a { display: inline-block; padding: .75rem 1rem; background: #dc2626; color: #fff; border: 1px solid #fff; border-radius: .5rem; font-weight: 700; text-decoration: none; }
 
 .disclosure-warning a:hover { background: #b91c1c; color: #fff; }
+
+.paper-wallet-dialog { max-width: 34rem; width: calc(100% - 2rem); }
+.paper-wallet-form { display: grid; gap: 1rem; }
+.paper-wallet-form label { display: grid; gap: .4rem; }
+.paper-wallet-form [hidden] { display: none; }
+.paper-wallet-form select, .paper-wallet-form input { width: 100%; box-sizing: border-box; }

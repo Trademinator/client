@@ -457,6 +457,10 @@ el('verify').onsubmit = async event => {
                 const result=await rpc(action.command,action.args);
                 el('reauth').close();action.done(result);return;
             }
+            if (action.command==='wallets.deposit' || action.command==='wallets.reset') {
+                const result=await rpc(action.command,action.args);
+                el('reauth').close();action.done(result);return;
+            }
             if (action.command==='reviews.action' || action.command==='reviews.import') {
                 await rpc(action.command,action.args);
                 if (active && el('reauth').open && pendingCommercial===action) {
@@ -1352,16 +1356,95 @@ const operations = (() => {
             .finally(()=>{entry.pending=false;if(active && epoch===walletEpoch && session===socket && page==='wallets')render();});
         return entry;
     }
+    const walletJobs=new Map();
+    const walletRequest=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+    const walletScope=(a)=>({mode:a.mode,account:a.id,simulation:a.simulation||'',request:walletRequest()});
+    async function walletResult(args,result,current=()=>active) {
+        const connection=socket,until=Date.now()+310000;
+        while(result.pending) {
+            await new Promise(resolve=>setTimeout(resolve,750));
+            if(!current() || socket!==connection)throw new Error('Connection changed. Reload Wallets to check the result before retrying.');
+            if(Date.now()>until)throw new Error('Wallet operation is still pending. Reload Wallets before retrying.');
+            result=await rpc('wallets.job',{mode:args.mode,account:args.account,simulation:args.simulation,request:args.request});
+        }
+        if(result.error)throw new Error(result.error);
+        return result;
+    }
+    async function watchWallet(a,args,result) {
+        const entry={busy:true,message:'Working on it…'};walletJobs.set(a.id,entry);render();
+        try {
+            await walletResult(args,result);
+            entry.message=args.mode==='live'?'Wallets and active orders refreshed from the exchange.':args.source?'Paper account synchronized and reset.':'Money added to the paper wallet.';
+            walletActivity.delete(ClientView.scope(a));operations.changed();
+        } catch(error) { entry.message=error.message; }
+        finally { entry.busy=false;if(active && page==='wallets')render(); }
+    }
+    async function walletDialog(a,reset) {
+        const dialog=document.createElement('dialog'),form=document.createElement('form');
+        let simulation=a.simulation||'';
+        dialog.className='paper-wallet-dialog';form.className='paper-wallet-form';
+        const live=a.mode==='live';
+        const heading=text('h2',reset?(live?'Sync from exchange — Live':'Sync & reset — Paper'):'Add money — Paper');
+        const hint=text('p',live?'Refresh wallets and active orders from the exchange through normal synchronization. Live data is not reset or rebuilt.':reset
+            ?'Delete all operations in this paper simulation and replace its wallets and active orders with a fresh exchange snapshot.'
+            :'Simulate a deposit. Its timestamp and estimated historical rate are recorded for the compatibility algorithm.');
+        const status=text('p','Loading available currencies and connected accounts…','subtle');status.setAttribute('role','status');
+        const choices=document.createElement('select'),choiceLabel=text('label',reset?'Exchange account':'Currency');
+        choices.required=true;choiceLabel.append(choices);
+        const amount=document.createElement('input'),amountLabel=text('label','Amount');
+        amount.type='text';amount.inputMode='decimal';amount.pattern='[0-9]{1,35}(\\.[0-9]{1,24})?';amount.required=!reset;amount.autocomplete='off';
+        amountLabel.append(amount);amountLabel.hidden=reset;
+        const controls=box('actions'),cancel=text('button','Cancel'),submit=text('button',reset?'Sync & reset':'Add money');
+        cancel.type='button';submit.type='submit';submit.disabled=true;controls.append(cancel,submit);
+        form.append(heading,text('p',ClientView.account(a)),hint,status,choiceLabel,amountLabel,controls);dialog.append(form);document.body.append(dialog);
+        cancel.onclick=()=>dialog.close();dialog.onclose=()=>dialog.remove();dialog.showModal();
+        form.onsubmit=event=>{
+            event.preventDefault();
+            if(!reset && !/[1-9]/.test(amount.value)){status.textContent='Enter an amount greater than zero.';return;}
+            const args={...walletScope(a),simulation,confirm:true,...(reset?{source:choices.value}:{currency:choices.value,amount:amount.value})};
+            if(!choices.value)return;
+            dialog.close();targetSession=null;
+            pendingCommercial={command:reset?'wallets.reset':'wallets.deposit',args,done:result=>watchWallet(a,args,result)};
+            el('review-proof').hidden=false;
+            el('review-summary').textContent=ClientView.account(a)+'\n'+(live
+                ?'Refresh wallets and active orders from the exchange. Live data is not reset or rebuilt, and real exchange orders are not placed or cancelled.'
+                :reset
+                ?'Delete all operations in this paper simulation and sync wallets and active orders from the selected exchange account.'
+                :'Add '+ClientView.decimal(args.amount)+' '+args.currency+' to this paper wallet.');
+            el('reason-label').hidden=true;el('review-reason').required=false;el('review-consent').required=true;
+            el('review-otp').hidden=!hello.totp;el('admin-code').required=reset && !!hello.totp;
+            displayError('reauth-error');el('reauth').showModal();
+        };
+        try {
+            const args=walletScope(a),result=await walletResult(args,await rpc('wallets.options',args),()=>active && dialog.open);
+            if(!dialog.open)return;
+            simulation=result.simulation||simulation;
+            const rows=reset?result.sources.map(row=>[row.id,row.label||row.exchange]):result.currencies.map(currency=>[currency,currency]);
+            for(const [value,title] of rows){const option=document.createElement('option');option.value=value;option.textContent=title;choices.append(option);}
+            status.textContent=rows.length?(live?'This refresh uses normal exchange synchronization and preserves local history.':reset?'The existing simulation is kept if synchronization fails.':'Deposit time is recorded when you confirm.'):
+                (reset?'Connect an exchange account before using sync & reset.':'No available currencies were returned.');
+            if(rows.length)choices.selectedIndex=0;
+            submit.disabled=!rows.length;
+            if(!reset)amount.focus();
+        } catch(error) { if(dialog.open)status.textContent=error.message; }
+    }
     function renderWallets(accounts,matches) {
         if(!accounts.length)body.append(text('p',label('empty'),'op-empty panel'));
         const hide=el('hide-inactive-wallets').checked;
         for(const a of accounts) {
             const title=box('op-top'),activity=hide?recentActivity(a):null;
             title.append(tag(a.mode),text('strong',ClientView.account(a)),text('small',stateName(a.state)+' · '+date(a.at),'subtle'));
+            if(a.state!=='archived') {
+                for(const [label,reset] of [...(a.mode==='paper'?[['Add money',false]]:[]),['Sync & reset',true]]) {
+                    const button=text('button',label);button.type='button';button.disabled=!!walletJobs.get(a.id)?.busy;
+                    button.onclick=()=>walletDialog(a,reset);title.append(button);
+                }
+            }
             const all=a.wallet.filter(w=>matches(a,w.currency) || a.markets.some(m=>matches(a,m.symbol)));
             const visible=all.filter(w=>!hide || !ClientView.inactive(w,activity?.data,a,now()));
             body.append(title,table(['currency','free','used','total'],visible.map(w=>[
                 ClientView.currency(w.currency),num(w.free),num(w.used),num(w.total)]),a.wallet.length?'empty':'wallet_missing'));
+            const job=walletJobs.get(a.id);if(job){const message=text('p',job.message,'subtle');message.setAttribute('role','status');body.append(message);}
             if(hide) body.append(text('p',activity.pending?ClientView.tr('wallet_checking','Checking recent order activity… All wallets remain visible until the check finishes.'):
                 activity.error || !activity.data?.complete?ClientView.tr('wallet_unknown','Recent order activity is unavailable. All wallets remain visible.'):
                 ClientView.tr('wallet_hidden','Inactive wallets hidden')+': '+(all.length-visible.length),'subtle'));
@@ -1691,7 +1774,8 @@ const operations = (() => {
     }
     function reset() {
         hide();
-        archived=[];lastRuns=0;readingRuns=false;runsFailed=false;runsLoaded=false;walletEpoch++;walletActivity.clear();
+        archived=[];lastRuns=0;readingRuns=false;runsFailed=false;runsLoaded=false;walletEpoch++;walletActivity.clear();walletJobs.clear();
+        document.querySelectorAll('.paper-wallet-dialog').forEach(dialog=>dialog.close());
         Inspector.reset();PerformanceView.reset();owner=false;tab='trace';
         desk.close();
         clearReview();

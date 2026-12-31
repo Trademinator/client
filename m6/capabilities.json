@@ -7449,6 +7449,366 @@
           "equivalent": "No existing CLI workflow"
         }
       }
+    },
+    {
+      "id": "rpc.wallets.options",
+      "kind": "rpc",
+      "help": "Wallet options",
+      "service": "M4/Runtime::walletCommand -> M4/WalletCommands / M3/Runtime::walletCommand",
+      "proof": "read",
+      "disclosure": "Visible-field groups describe the current result, not a schema or disclosure allowlist. Use the referenced handler and Visibility rules; never return raw provider data.",
+      "remote_allowed": false,
+      "backlog": [],
+      "evidence": [
+        {
+          "path": "m6/Registry.php",
+          "needle": "'wallets.options'"
+        },
+        {
+          "path": "m6/Foundation.php",
+          "needle": "'wallets.options'"
+        },
+        {
+          "path": "m6/web/app.js",
+          "needle": "wallets.options"
+        }
+      ],
+      "interfaces": {
+        "web": {
+          "status": "implemented",
+          "equivalent": "WebUI app.js"
+        },
+        "telegram": {
+          "status": "unavailable",
+          "equivalent": "Not selected for Telegram; administrator/browser lifecycle is not per-user authorization"
+        },
+        "text": {
+          "status": "planned",
+          "equivalent": "Same wallet services, account scope and proof requirements.",
+          "milestone": "Text UI"
+        },
+        "cli": {
+          "status": "unavailable",
+          "equivalent": "Not allowed by Registry LOCAL"
+        }
+      },
+      "command": "wallets.options",
+      "parameters": [
+        "mode",
+        "account",
+        "simulation",
+        "request"
+      ],
+      "permission": "administrator",
+      "result": "status",
+      "protocol_interfaces": [
+        "web"
+      ],
+      "help_key": "command.wallets_options",
+      "coverage": {
+        "actions": [
+          "wallets.options"
+        ],
+        "scopes": [
+          "instance:one",
+          "account:one",
+          "simulation:one",
+          "mode:paper",
+          "mode:live"
+        ],
+        "batches": [],
+        "fields": [
+          "currencies",
+          "sources",
+          "complete"
+        ],
+        "formats": [
+          "screen"
+        ],
+        "guards": [
+          "read"
+        ],
+        "format_fields": {
+          "screen": [
+            "currencies",
+            "sources",
+            "complete"
+          ]
+        }
+      }
+    },
+    {
+      "id": "rpc.wallets.job",
+      "kind": "rpc",
+      "help": "Wallet job",
+      "service": "M4/Runtime::walletCommand -> M4/WalletCommands / M3/Runtime::walletCommand",
+      "proof": "read",
+      "disclosure": "Visible-field groups describe the current result, not a schema or disclosure allowlist. Use the referenced handler and Visibility rules; never return raw provider data.",
+      "remote_allowed": false,
+      "backlog": [],
+      "evidence": [
+        {
+          "path": "m6/Registry.php",
+          "needle": "'wallets.job'"
+        },
+        {
+          "path": "m6/Foundation.php",
+          "needle": "'wallets.job'"
+        },
+        {
+          "path": "m6/web/app.js",
+          "needle": "wallets.job"
+        }
+      ],
+      "interfaces": {
+        "web": {
+          "status": "implemented",
+          "equivalent": "WebUI app.js"
+        },
+        "telegram": {
+          "status": "unavailable",
+          "equivalent": "Not selected for Telegram; administrator/browser lifecycle is not per-user authorization"
+        },
+        "text": {
+          "status": "planned",
+          "equivalent": "Same wallet services, account scope and proof requirements.",
+          "milestone": "Text UI"
+        },
+        "cli": {
+          "status": "unavailable",
+          "equivalent": "Not allowed by Registry LOCAL"
+        }
+      },
+      "command": "wallets.job",
+      "parameters": [
+        "mode",
+        "account",
+        "simulation",
+        "request"
+      ],
+      "permission": "administrator",
+      "result": "status",
+      "protocol_interfaces": [
+        "web"
+      ],
+      "help_key": "command.wallets_job",
+      "coverage": {
+        "actions": [
+          "wallets.job"
+        ],
+        "scopes": [
+          "instance:one",
+          "account:one",
+          "simulation:one",
+          "mode:paper",
+          "mode:live"
+        ],
+        "batches": [],
+        "fields": [
+          "pending",
+          "complete",
+          "error"
+        ],
+        "formats": [
+          "screen"
+        ],
+        "guards": [
+          "read"
+        ],
+        "format_fields": {
+          "screen": [
+            "pending",
+            "complete",
+            "error"
+          ]
+        }
+      }
+    },
+    {
+      "id": "rpc.wallets.deposit",
+      "kind": "rpc",
+      "help": "Paper wallet deposit",
+      "service": "M4/Runtime::walletCommand -> M4/WalletCommands",
+      "proof": "reauth",
+      "disclosure": "Visible-field groups describe the current result, not a schema or disclosure allowlist. Use the referenced handler and Visibility rules; never return raw provider data.",
+      "remote_allowed": false,
+      "backlog": [],
+      "evidence": [
+        {
+          "path": "m6/Registry.php",
+          "needle": "'wallets.deposit'"
+        },
+        {
+          "path": "m6/Foundation.php",
+          "needle": "'wallets.deposit'"
+        },
+        {
+          "path": "m6/web/app.js",
+          "needle": "wallets.deposit"
+        }
+      ],
+      "interfaces": {
+        "web": {
+          "status": "implemented",
+          "equivalent": "WebUI app.js"
+        },
+        "telegram": {
+          "status": "unavailable",
+          "equivalent": "Not selected for Telegram; administrator/browser lifecycle is not per-user authorization"
+        },
+        "text": {
+          "status": "planned",
+          "equivalent": "Same paper wallet service and scope with the same proof requirements.",
+          "milestone": "Text UI"
+        },
+        "cli": {
+          "status": "unavailable",
+          "equivalent": "Not allowed by Registry LOCAL"
+        }
+      },
+      "command": "wallets.deposit",
+      "parameters": [
+        "mode",
+        "account",
+        "simulation",
+        "request",
+        "currency",
+        "amount",
+        "confirm"
+      ],
+      "permission": "administrator",
+      "result": "ack",
+      "protocol_interfaces": [
+        "web"
+      ],
+      "help_key": "command.wallets_deposit",
+      "coverage": {
+        "actions": [
+          "wallets.deposit"
+        ],
+        "scopes": [
+          "instance:one",
+          "account:one",
+          "simulation:one",
+          "mode:paper"
+        ],
+        "batches": [],
+        "fields": [
+          "pending",
+          "complete",
+          "simulation",
+          "at_ms",
+          "error"
+        ],
+        "formats": [
+          "screen"
+        ],
+        "guards": [
+          "reauth"
+        ],
+        "format_fields": {
+          "screen": [
+            "pending",
+            "complete",
+            "simulation",
+            "at_ms",
+            "error"
+          ]
+        }
+      }
+    },
+    {
+      "id": "rpc.wallets.reset",
+      "kind": "rpc",
+      "help": "Reset paper wallets or refresh live exchange wallets",
+      "service": "M4/Runtime::walletCommand -> M4/WalletCommands / M3/Runtime::walletCommand",
+      "proof": "critical",
+      "disclosure": "Visible-field groups describe the current result, not a schema or disclosure allowlist. Use the referenced handler and Visibility rules; never return raw provider data.",
+      "remote_allowed": false,
+      "backlog": [],
+      "evidence": [
+        {
+          "path": "m6/Registry.php",
+          "needle": "'wallets.reset'"
+        },
+        {
+          "path": "m6/Foundation.php",
+          "needle": "'wallets.reset'"
+        },
+        {
+          "path": "m6/web/app.js",
+          "needle": "wallets.reset"
+        }
+      ],
+      "interfaces": {
+        "web": {
+          "status": "implemented",
+          "equivalent": "WebUI app.js"
+        },
+        "telegram": {
+          "status": "unavailable",
+          "equivalent": "Not selected for Telegram; administrator/browser lifecycle is not per-user authorization"
+        },
+        "text": {
+          "status": "planned",
+          "equivalent": "Same wallet services, account scope and proof requirements.",
+          "milestone": "Text UI"
+        },
+        "cli": {
+          "status": "unavailable",
+          "equivalent": "Not allowed by Registry LOCAL"
+        }
+      },
+      "command": "wallets.reset",
+      "parameters": [
+        "mode",
+        "account",
+        "simulation",
+        "request",
+        "source",
+        "confirm"
+      ],
+      "permission": "administrator",
+      "result": "ack",
+      "protocol_interfaces": [
+        "web"
+      ],
+      "help_key": "command.wallets_reset",
+      "coverage": {
+        "actions": [
+          "wallets.reset"
+        ],
+        "scopes": [
+          "instance:one",
+          "account:one",
+          "simulation:one",
+          "mode:paper",
+          "mode:live"
+        ],
+        "batches": [],
+        "fields": [
+          "pending",
+          "complete",
+          "simulation",
+          "at_ms",
+          "error"
+        ],
+        "formats": [
+          "screen"
+        ],
+        "guards": [
+          "critical"
+        ],
+        "format_fields": {
+          "screen": [
+            "pending",
+            "complete",
+            "simulation",
+            "at_ms",
+            "error"
+          ]
+        }
+      }
     }
   ]
 }

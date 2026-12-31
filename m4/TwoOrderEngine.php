@@ -253,14 +253,15 @@ final class TwoOrderEngine extends Engine
         } else {
             $lots=[];$scope=$this->config['account'];
             foreach(array_reverse($this->state['lots'],true) as $i=>$lot) {
-                if($lot['symbol']!==$s) { continue; }
+                $unitCost=WalletEvents::cost($lot,$s);
+                if($unitCost===null) { continue; }
                 $available=$lot['remaining'];
                 foreach($this->state['orders'] as $o) {
                     if(self::open($o)) { $available=D::sub($available,$o['allocations'][$i]??'0'); }
                 }
                 if (D::cmp($available,'0')<=0) { continue; }
                 $alloc[$i]=$available;
-                $cost=D::mul($available,$lot['unit_cost']);
+                $cost=D::mul($available,$unitCost);
                 $lots[]=['lot_id'=>$lot['id'],'scope_id'=>$scope,'base_currency'=>$base,'quote_currency'=>$quote,
                     'acquired_at'=>\Trademinator\Client\M3\Numbers::iso($i+1),
                     'lifo_key'=>sprintf('%020d',$i),'basis_id'=>$lot['id'],'acquisition_quantity'=>$available,

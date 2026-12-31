@@ -44,6 +44,33 @@ final class Runtime
         }
     }
 
+    public function walletCommand(string $command,array $args,?callable $refresh=null):array
+    {
+        WalletCommands::validate($command,$args);
+        foreach ($this->sessions??[] as $session) {
+            if (($session->config->paperTrading['run_id']??null)===$args['account']) { return $session->walletCommand($command,$args,$refresh); }
+        }
+        if (($this->config->paperTrading['run_id']??null)!==$args['account']) { throw new RuntimeException('wallet_unavailable'); }
+        if ($command==='wallets.job' && ($receipt=WalletCommands::receipt($this->config->dataDir,$args))!==null) {
+            return array_diff_key($receipt,['_scope'=>true,'_intent'=>true]);
+        }
+        if ((!is_resource($this->process) || !proc_get_status($this->process)['running']) && $command==='wallets.options') {
+            foreach (array_keys($this->config->paperTrading['markets']) as $symbol) {
+                if (\Trademinator\Client\M2\Emergency::blocked($this->config->dataDir,['exchange'=>$this->config->paperTrading['execution_exchange'],'symbol'=>$symbol])) {
+                    throw new RuntimeException('wallet_unavailable');
+                }
+            }
+            $this->cleanup();$this->status['state']='pending';$this->start();
+        }
+        if (!$this->directory || !is_resource($this->process) || !proc_get_status($this->process)['running']) { throw new RuntimeException('wallet_unavailable'); }
+        if ($command==='wallets.reset') {
+            $sources=array_filter(WalletCommands::sources($this->config,$this->config->paperTrading['execution_exchange']),
+                fn($account)=>$account['id']===$args['source']);
+            if (!$sources || $refresh===null) { throw new RuntimeException('wallet_unavailable'); }
+        }
+        return WalletCommands::enqueue($this->directory,$command,$args,$refresh,$this->config->dataDir);
+    }
+
     public function operations(?string $onlyRun=null):array
     {
         $runs=[];

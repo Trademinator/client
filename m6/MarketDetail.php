@@ -18,7 +18,7 @@ final class MarketDetail
         $sales=[];$basis='0';$profit='0';
         $remaining=array_column($lots,'remaining','id');
         foreach ($fills as $f) {
-            if ($f['symbol']!==$symbol || $f['side']!=='sell' || !$f['allocations']) { continue; }
+            if ($f['symbol']!==$symbol || $f['side']!=='sell' || !isset($f['realized_profit']) || !$f['allocations']) { continue; }
             $id=$f['order_id'];
             $sales[$id]??=['id'=>$id,'quantity'=>'0','cost'=>'0','profit'=>'0','matches'=>[]];
             $sale=&$sales[$id];

@@ -68,7 +68,10 @@ final class Worker
                 $publish();
             };
             $sample=null;$simulation=null;
-            $requests = static function (array $next,array $checks) use ($directory,$config,$store,&$status,&$sample,&$simulation): array {
+            $requests = static function (array $next,array $checks,object $feed) use ($directory,$config,$store,$keepRunning,&$status,&$sample,&$simulation): array {
+                $wallet=WalletCommands::process($directory,$config,$store,$feed,$keepRunning);
+                if ($wallet==='wallet_reset') { $sample=$simulation=null;return [$wallet]; }
+                if ($wallet==='wallet_wait') { return [$wallet]; }
                 try {
                     $origins=[];
                     foreach ($checks as $check) { $origins+=$check->takeQueueOrigins(); }

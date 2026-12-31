@@ -12,8 +12,9 @@ final class Report
         foreach($s['fills'] as $f) {
             $fc=$f['fee']['currency'];$fees[$fc]=D::add($fees[$fc]??'0',$f['fee']['amount']);
             $role=$f['role'];$roles[$role]['fills']=($roles[$role]['fills']??0)+1;
+            if(($f['side']??null)==='sell') { $sells++; }
             if($f['realized_profit']!==null) {
-                $sells++;$currency=$f['profit_currency'];$original[$currency]=D::add($original[$currency]??'0',$f['realized_profit']);
+                $currency=$f['profit_currency'];$original[$currency]=D::add($original[$currency]??'0',$f['realized_profit']);
                 if($f['reporting_profit']!==null) {
                     $coverage++;$profit=D::add($profit,$f['reporting_profit']);$earnings[]=(float)$f['reporting_profit'];
                     $roles[$role]['realized_profit']=D::add($roles[$role]['realized_profit']??'0',$f['reporting_profit']);
@@ -35,6 +36,9 @@ final class Report
             if($quote===$c['reporting_currency']) { $initial=D::add($initial,D::mul($lot['quantity'],$lot['unit_cost'])); }else { $basisComplete=false; }
         }
         foreach($c['balances'] as $currency=>$amount) { if($currency!==$c['reporting_currency'] && D::cmp($amount,$represented[$currency]??'0')!==0) { $basisComplete=false; } }
+        // Wallet contributions and a replacement opening snapshot invalidate the original config's capital denominator.
+        // The portfolio report accounts for external flows separately. Never report a fabricated return here.
+        if (!empty($s['wallet_events'])) { $basisComplete=false; }
         $complete=$basisComplete && $coverage===$sells;
         $continuous = $s['gaps']===[] && !isset($s['assumptions']['checkpoint_sampling']);
         return ['comparable_to_live'=>($s['version']??Engine::VERSION)===TwoOrderEngine::VERSION && !isset($s['upgraded_from']),

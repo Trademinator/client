@@ -250,6 +250,14 @@ final class Application
                         }
                         return VisualJobs::request($daemon->config(),$command,$arguments,$owner);
                     }
+                    if (in_array($command,['wallets.options','wallets.deposit','wallets.reset','wallets.job'],true)) {
+                        if (($arguments['mode']??null)==='live') {
+                            if (!$exchange) { throw new RuntimeException('wallet_unavailable'); }
+                            return $exchange->walletCommand($command,$arguments);
+                        }
+                        if (!$paper) { throw new RuntimeException('wallet_unavailable'); }
+                        return $paper->walletCommand($command,$arguments,$exchange?fn($source)=>$exchange->command('exchange-refresh',['account'=>$source]):null);
+                    }
                     if ($command==='operations.snapshot') {
                         return \Trademinator\Client\M6\Operations::snapshot($db->pdo(),$config->dataDir,
                             $daemon->status()['ledger'],$paper?->operations()??[],$live);

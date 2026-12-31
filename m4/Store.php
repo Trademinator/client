@@ -63,6 +63,8 @@ final class Store
         if (!in_array('resolved_config', array_column($this->db->query('PRAGMA table_info(runs)')->fetchAll(), 'name'), true)) {
             $this->db->exec('ALTER TABLE runs ADD COLUMN resolved_config TEXT');
         }
+        $this->db->exec('CREATE TABLE IF NOT EXISTS wallet_receipts(run_id TEXT,request_id TEXT,digest TEXT,result TEXT,PRIMARY KEY(run_id,request_id)) WITHOUT ROWID');
+        $this->db->exec('CREATE TABLE IF NOT EXISTS paper_wallet_flows(run_id TEXT,event_id TEXT,time_ms INTEGER,currency TEXT,amount TEXT,rates TEXT,PRIMARY KEY(run_id,event_id)) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS paper_wallet_flow_time ON paper_wallet_flows(run_id,time_ms)');
         Archive::install($this->db);
         ReplayIndex::install($this->db);ReplayIndex::maintain($this->db);
         // The run state and event cursor are committed together. Bound the WAL independently.
@@ -286,6 +288,7 @@ final class Store
                     $engine=new TwoOrderEngine($engine->config,$state);
                 }
                 $engine->apply($event);
+                $this->walletFlow($id,$event);
                 $insert->execute([$id, $engine->state['sequence'], $event['id'], $hash, $payload]);
             }
             if ($engine === null) { return ['duplicate' => true]; }
@@ -295,6 +298,48 @@ final class Store
             $q = $this->db->prepare('UPDATE runs SET state=? WHERE id=?');
             $q->execute([json_encode($engine->state, JSON_THROW_ON_ERROR), $id]);
             return ['sequence' => $engine->state['sequence'], 'orders' => Archive::count($engine->state,'orders'), 'fills' => Archive::count($engine->state,'fills')];
+        });
+    }
+    private function walletFlow(string $id,array $event):void
+    {
+        if (($event['type']??null)!=='wallet_deposit') { return; }
+        $this->db->prepare('INSERT OR REPLACE INTO paper_wallet_flows VALUES(?,?,?,?,?,?)')->execute([
+            $id,$event['id'],$event['deposited_at_ms'],$event['currency'],$event['amount'],json_encode($event['rates'],JSON_THROW_ON_ERROR)]);
+    }
+    /** Worker-owned operation; stale browser scopes and retries cannot alter a replacement run. */
+    public function wallet(string $id,string $simulation,string $request,array $event):array
+    {
+        return $this->transaction(function()use($id,$simulation,$request,$event):array {
+            $digest=hash('sha256',json_encode([$simulation,$event],JSON_THROW_ON_ERROR));
+            $q=$this->db->prepare('SELECT digest,result FROM wallet_receipts WHERE run_id=? AND request_id=?');
+            $q->execute([self::id($id),$request]);$receipt=$q->fetch();
+            if ($receipt) {
+                if (!hash_equals($receipt['digest'],$digest)) { throw new RuntimeException('Wallet request identity was reused.'); }
+                return json_decode($receipt['result'],true,512,JSON_THROW_ON_ERROR);
+            }
+            $run=$this->activeRun($id);
+            if ($run['simulation_uuid']!==$simulation) { throw new RuntimeException('Paper simulation changed. Reload Wallets.'); }
+            if ($event['type']==='wallet_sync') {
+                $engine=new TwoOrderEngine($run['config']);$engine->apply($event);
+                foreach (['events','archived_events','archived_state','paper_history_state','paper_history_meta','paper_history_refs','paper_history_sales','paper_wallet_flows'] as $table) {
+                    $this->db->prepare('DELETE FROM '.$table.' WHERE run_id=?')->execute([$id]);
+                }
+                $simulation=\Trademinator\Client\M1\Ledger::uuid();
+                $payload=json_encode($event,JSON_THROW_ON_ERROR);
+                $this->db->prepare('INSERT INTO events VALUES(?,?,?,?,?)')->execute([$id,1,$event['id'],hash('sha256',$payload),$payload]);
+                $this->db->prepare('UPDATE runs SET state=?,simulation_uuid=? WHERE id=?')
+                    ->execute([json_encode($engine->state,JSON_THROW_ON_ERROR),$simulation,$id]);
+            } elseif ($event['type']==='wallet_deposit') {
+                // applyBatch shares this transaction's writer lock; inline the single event commit.
+                $engine=$run['state']['version']===Engine::VERSION?new Engine($run['config'],$run['state']):new TwoOrderEngine($run['config'],$run['state']);
+                $engine->apply($event);$this->walletFlow($id,$event);$payload=json_encode($event,JSON_THROW_ON_ERROR);
+                $this->db->prepare('INSERT INTO events VALUES(?,?,?,?,?)')->execute([$id,$engine->state['sequence'],$event['id'],hash('sha256',$payload),$payload]);
+                $this->db->prepare('UPDATE runs SET state=? WHERE id=?')->execute([json_encode($engine->state,JSON_THROW_ON_ERROR),$id]);
+            } else { throw new RuntimeException('Invalid wallet event.'); }
+            $result=['complete'=>true,'simulation'=>$simulation,'at_ms'=>$event['time_ms'],
+                '_scope'=>$run['simulation_uuid'],'_intent'=>$event['_intent']??null];
+            $this->db->prepare('INSERT INTO wallet_receipts VALUES(?,?,?,?)')->execute([$id,$request,$digest,json_encode($result,JSON_THROW_ON_ERROR)]);
+            return $result;
         });
     }
     public function events(string $id,?int $through=null): iterable

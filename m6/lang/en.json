@@ -504,5 +504,11 @@
     "command.operators_targets": "Operators targets",
     "command.operators_report": "Operators report",
     "command.operators_context": "Operators context",
-    "command.operators_context_set": "Operators context set"
+    "command.operators_context_set": "Operators context set",
+    "wallet_busy": "A wallet operation is already running. Please wait.",
+    "wallet_unavailable": "Wallet action unavailable. Reload Wallets and check account synchronization.",
+    "command.wallets_options": "Read available paper currencies and connected exchange accounts",
+    "command.wallets_job": "Check a wallet operation",
+    "command.wallets_deposit": "Add simulated money to a paper wallet",
+    "command.wallets_reset": "Sync and reset a paper simulation, or refresh live wallets from the exchange"
 }

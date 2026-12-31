@@ -60,7 +60,13 @@ final class Live
             while($clock()<$end && ($keepRunning===null || $keepRunning())) {
                 $loopAt=$clock();
                 if($expectedLoopAt!==null) { Timing::record('worker.scheduler_lag_ms',max(0.0,($loopAt-$expectedLoopAt)*1000)); }
-                foreach ($requests === null ? [] : $requests($next,$checks) as $reason) {
+                foreach ($requests === null ? [] : $requests($next,$checks,$execution) as $reason) {
+                    if ($reason==='wallet_wait') { $sleep(100000);continue 2; }
+                    if ($reason==='wallet_reset') {
+                        $next=$feedNext=$failures=$fxNext=$cursors=$seen=$gapped=$gapSince=$refreshModels=$manual=$lastEvaluation=[];
+                        foreach ($c['markets'] as $s=>$m) { $checks[$s]=new PaperChecks($s,$m['period_ms'],(int)floor($clock()*1000)); }
+                        continue 2;
+                    }
                     if (str_starts_with($reason,'evaluate:')) {
                         $s=substr($reason,9);
                         $requested=(int)floor($loopAt*1000);

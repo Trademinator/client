@@ -64,6 +64,34 @@ final class LiveFeed
         if(($m['spot']??false)!==true || ($m['active']??true)===false) { throw new RuntimeException('Exact active spot pair unavailable on exchange.'); }
         return $m;
     }
+    public function walletCurrencies():array
+    {
+        $currencies=[];
+        foreach ($this->rest->currencies??[] as $code=>$metadata) {
+            if (($metadata['active']??true)!==false && preg_match('/^[A-Z0-9][A-Z0-9._-]{0,31}$/D',$code)) { $currencies[$code]=true; }
+        }
+        foreach ($this->rest->markets as $market) {
+            if (($market['active']??true)!==false) {
+                foreach (['base','quote'] as $role) { $currencies[$market[$role]]=true; }
+            }
+        }
+        $out=array_keys($currencies);sort($out);return $out;
+    }
+    public function depositRates(string $currency,array $markets,int $time):array
+    {
+        $prices=new \Trademinator\Client\M3\Prices($this->rest,['public_price_exchanges'=>[]],10000);
+        $rates=[];
+        try {
+            foreach (array_keys($markets) as $symbol) {
+                [$base,$quote]=explode('/',$symbol);
+                if (!in_array($currency,[$base,$quote],true)) { continue; }
+                $rate=await($prices->estimate($currency,$currency===$base?$quote:$base,$time));
+                if ($rate===null) { throw new RuntimeException('Deposit-time price unavailable for '.$symbol.'. No money was added.'); }
+                $rates[$symbol]=$rate;
+            }
+            return $rates;
+        } finally { $prices->close(); }
+    }
     public function rules(string $symbol): array
     {
         $now=(int)floor(microtime(true)*1000);

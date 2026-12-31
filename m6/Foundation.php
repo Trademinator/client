@@ -162,7 +162,7 @@ final class Foundation
             }
             $code = $error instanceof \InvalidArgumentException ? 'invalid_arguments' : $error->getMessage();
             if (!in_array($code, ['invalid_request','invalid_arguments','unknown_command','missing_argument',
-                'authentication_failed','authentication_required','authentication_unavailable','forbidden',
+                'wallet_unavailable','wallet_busy','authentication_failed','authentication_required','authentication_unavailable','forbidden',
                 'operator_denied','operator_conflict','pairing_unavailable','report_unavailable','rate_limited','reauthentication_required','confirmation_required','review_busy','review_stale','review_unavailable','csv_invalid','csv_range','csv_conflict','visual_unavailable','visual_busy','chart_unavailable','history_unavailable'], true)) { $code = 'request_failed'; }
             return $reply + ['ok'=>false,'error'=>$code];
         }
@@ -252,6 +252,13 @@ final class Foundation
                         throw new RuntimeException('invalid_arguments');
                     }
                 }
+                return ($this->commercialCommand)($command,$args);
+            case 'wallets.options':
+            case 'wallets.job':
+            case 'wallets.deposit':
+            case 'wallets.reset':
+                if (!$this->commercialCommand) { throw new RuntimeException('wallet_unavailable'); }
+                \Trademinator\Client\M4\WalletCommands::validate($command,$args);
                 return ($this->commercialCommand)($command,$args);
             case 'chart.preferences':
                 return ChartStore::preferences($this->config->dataDir,$args,$this->owner());

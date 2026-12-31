@@ -599,8 +599,12 @@ final class OrderHistory
         foreach ($state['lots'] as $index=>$lot) {
             $lots[$lot['id']]=$lot;
             if (D::cmp($lot['remaining'],'0')<=0) { continue; }
-            $inventory[$lot['symbol']][]=['lot_id'=>$lot['id'],'unit_cost'=>$lot['unit_cost'],
-                'quantity'=>$lot['remaining'],'available'=>D::max('0',D::sub($lot['remaining'],$reserved[$index]??'0'))];
+            foreach (array_keys($config['markets']) as $symbol) {
+                $unit=\Trademinator\Client\M4\WalletEvents::cost($lot,$symbol);
+                if ($unit===null) { continue; }
+                $inventory[$symbol][]=['lot_id'=>$lot['id'],'unit_cost'=>$unit,
+                    'quantity'=>$lot['remaining'],'available'=>D::max('0',D::sub($lot['remaining'],$reserved[$index]??'0'))];
+            }
         }
         $recent=($args['_recent']??false)?$history->recent($args['symbol']):null;
         $orders=static function()use($history,$args,$recent):iterable {
@@ -655,7 +659,7 @@ final class OrderHistory
                     $selected=[];
                     foreach ($raw['allocations']??[] as $key=>$quantity) {
                         if (D::cmp($quantity,'0')>0) {
-                            $selected[]=['unit_cost'=>$state['lots'][$key]['unit_cost'],'quantity'=>$quantity];
+                            $selected[]=['unit_cost'=>\Trademinator\Client\M4\WalletEvents::cost($state['lots'][$key],$symbol),'quantity'=>$quantity];
                         }
                     }
                     $order['reserved_lots']=$selected;

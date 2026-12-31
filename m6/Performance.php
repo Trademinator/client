@@ -439,6 +439,29 @@ final class Performance
                     $transactions[]=compact('at','venue','kind','asset','amount','converted')+['direction'=>$row['kind']];
                 }
             }
+            if ($a['mode']==='paper' && !$tradeFilter) {
+                $paper=self::database($dir.'/paper/paper.sqlite');
+                if ($paper && $paper->query("SELECT 1 FROM sqlite_master WHERE name='paper_wallet_flows'")->fetchColumn()) {
+                    $q=$paper->prepare('SELECT f.time_ms,f.currency,f.amount,f.rates FROM paper_wallet_flows f JOIN runs r ON r.id=f.run_id WHERE f.run_id=? AND r.simulation_uuid=? AND f.time_ms>=? AND f.time_ms<? ORDER BY f.time_ms,f.event_id');
+                    $q->execute([$a['id'],$a['simulation'],$from,$to]);
+                    foreach ($q as $row) {
+                        $at=(int)$row['time_ms'];$asset=$row['currency'];$amount=$row['amount'];$kind='deposit';
+                        if (!self::matches($args,['asset'=>$asset]) || (!empty($args['symbol']) && !in_array($asset,explode('/',$args['symbol']),true))
+                            || (!empty($args['base']) && $asset!==$args['base']) || (!empty($args['quote']) && $asset!==$args['quote'])) { continue; }
+                        $rate=$asset===$this->currency?'1':null;
+                        $rates=json_decode($row['rates'],true,64,JSON_THROW_ON_ERROR);
+                        foreach ($rates as $symbol=>$evidence) {
+                            [$base,$quote]=explode('/',$symbol);
+                            if (($base===$asset && $quote===$this->currency) || ($quote===$asset && $base===$this->currency)) { $rate=$evidence['price'];break; }
+                        }
+                        $rate??=$this->convert($venue,$asset,$at);
+                        $converted=$rate===null?null:D::mul($amount,$rate);
+                        if ($converted===null) { $flowComplete=false; }
+                        else { $flows[$at]=D::add($flows[$at]??'0',$converted);$contributions=D::add($contributions,$converted); }
+                        $transactions[]=compact('at','venue','kind','asset','amount','converted')+['direction'=>'deposit'];
+                    }
+                }
+            }
             $sample=$this->samples($store,$a,$from,$to);
             $values[]=$sample['points'];
             $last=$sample['last'];
@@ -667,7 +690,7 @@ final class Performance
                 if (D::cmp($lot['remaining'],'0')<=0) { continue; }
                 $price=$lot['unit_cost']??null;
                 $cost=$lot['remaining_cost']??($price===null?null:D::mul($price,$lot['remaining']));
-                $at=null;
+                $at=$lot['acquired_at_ms']??null;
                 if (preg_match('/^fill-(\d+)$/D',$lot['id'],$m)) {
                     $index=(int)$m[1]-1;$at=$state['fills'][$index]['time_ms']??null;
                     if ($at===null && isset($state['_history'])) {
