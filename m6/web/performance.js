@@ -86,7 +86,7 @@ window.PerformanceView=(()=>{
         Portfolio:'balance free reserved contributions gain twr xirr drawdown peak',
         Statistics:'winRate averageGain averageLoss profitFactor orders fillRate filled partial cancelled expired rejected holdDays fees tradingFeeCharges tradingRebates expenses roundingExpenses feeShare seconds etaError traded turnover'
     };
-    const pages=['Overview','Profit','Portfolio','Markets','Exchanges','Transactions','Statistics'];
+    const pages=['Overview','Profit','Portfolio','Markets','Allocation','Exchanges','Transactions','Statistics'];
     function table(title,labels,rows){
         const box=node('div','','panel op-table pf-list');
         box.append(node('h2',title));
@@ -152,6 +152,10 @@ window.PerformanceView=(()=>{
         clearCharts(view);
         body.replaceChildren();
         for(const child of view.tabs.children) child.setAttribute('aria-pressed',String(child.textContent===tab));
+        if(tab==='Allocation'){
+            CapitalAllocationView.render(body,report,view.allocationMarkets||[]);
+            return;
+        }
         const cards=node('div','','pf-cards');
         for(const key of groups[tab]?.split(' ')||[]){
             const current=p.summary[key],value=ratios.has(key)?percent:fmt;
@@ -331,6 +335,8 @@ window.PerformanceView=(()=>{
                 if(seq!==view.run||view.closed||!panel.isConnected)return;
                 if(result.pending_read) throw new Error('visual_busy');
                 view.report=result;
+                view.allocationMarkets=accounts.filter(item=>item.mode===a.mode && item.exchange===a.exchange)
+                    .flatMap(item=>(item.markets||[]).map(m=>m.symbol));
                 const title=[a.mode==='paper'?'Paper simulation':'Exchange wallets',a.from||'Inception','→',a.to,
                     ...(a.to>=date(localToday(browserZone))?['(in progress)']:[]),a.currency,browserZone];
                 if(a.compareTo) title.push('vs',a.compareFrom,'→',a.compareTo);

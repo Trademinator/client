@@ -29,7 +29,7 @@ final class Planner
             $liquidity=D::value($candidate['liquidity_cap']??null);
             if (D::cmp($risk,'1')>0 || !is_int($count) || $count<1) { throw new RuntimeException('Invalid BUY risk or quote-market count.'); }
             // The exchange minimum is part of sizing, not an after-the-fact increase.
-            $budget=TwoOrder::budget($available,$heldQuote,$count,$risk);
+            $budget=TwoOrder::budget($available,$heldQuote,$count,$risk,$candidate['allocation_share']??null);
             if ($role==='backup') {
                 if ($pairRemaining===null) { return null; }
                 $budget['remaining']=$pairRemaining;

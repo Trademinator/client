@@ -82,6 +82,12 @@ final class Strategy
         $sizing=$side==='buy'
             ? ['risk_factor'=>$riskFactor,'quote_markets'=>$count,'liquidity_cap'=>D::mul($volume,$participation)]
             : ['minimum_profit'=>$minimumProfit];
+        if ($side==='buy' && array_key_exists('allocation_share',$evidence)) {
+            $sizing['allocation_share']=D::value($evidence['allocation_share']);
+            if (D::cmp($sizing['allocation_share'],'1')>0) {
+                throw new RuntimeException('Invalid adaptive allocation share.');
+            }
+        }
         $result=['main'=>['price'=>$price]+$sizing];
         if ($policy==='main_only') { return $result; }
 

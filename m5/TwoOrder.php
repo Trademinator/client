@@ -7,15 +7,27 @@ use Trademinator\Client\M4\Decimal as D;
 final class TwoOrder
 {
     /** Free already excludes exchange holds. Add only this pair's unpaid remainder to the reference. */
-    public static function budget(string $free, string $held, int $markets, string $risk): array
+    public static function budget(string $free, string $held, int $markets, string $risk, ?string $share=null): array
     {
         if ($markets<1 || D::cmp(D::value($risk,true),'1')>0) {
             throw new \InvalidArgumentException('Invalid market count or risk.');
         }
         $reference=D::add(D::value($free),D::value($held));
-        $cap=D::mul(D::div($reference,(string)$markets),$risk);
-        $remaining=D::max('0',D::sub($cap,$held));
-        $ordinary=D::min($remaining,$free,D::mul(D::div($free,(string)$markets),$risk));
+        if ($share!==null) {
+            $share=D::value($share);
+            if (D::cmp($share,'1')>0) { throw new \InvalidArgumentException('Invalid adaptive market share.'); }
+            // The 30% M6.1 per-pair exposure limit remains authoritative.
+            $cap=D::min(D::mul(D::mul($reference,$share),$risk),D::mul($reference,'0.30'));
+            // A downward rebalance does not cancel or reduce accepted orders.
+            $cap=D::max($cap,$held);
+            $remaining=D::max('0',D::sub($cap,$held));
+            $ordinary=D::min($remaining,$free,D::mul(D::mul($free,$share),$risk),
+                D::mul($free,'0.30'));
+        } else {
+            $cap=D::mul(D::div($reference,(string)$markets),$risk);
+            $remaining=D::max('0',D::sub($cap,$held));
+            $ordinary=D::min($remaining,$free,D::mul(D::div($free,(string)$markets),$risk));
+        }
         return compact('reference','cap','remaining','ordinary');
     }
 

@@ -72,7 +72,7 @@ final class Server
     {
         if ($subscription === '' && preg_match('~^commercial(?:/(?:heartbeat|shutdown|priority|fallback|markets/[a-f0-9-]{36}/(?:claim|state)))?$~D', $resource)) {
             $path = '/api/v1/client/'.$resource;
-        } elseif ($subscription === '' && in_array($resource, ['markets', 'risk-factor', 'exchanges'], true) && $body === null) {
+        } elseif ($subscription === '' && in_array($resource, ['markets', 'risk-factor', 'exchanges', 'exchange-market-rules'], true) && $body === null) {
             $path = '/api/v1/client/'.$resource;
         } elseif (preg_match('/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/Di',$subscription)
             && in_array($resource,['market','chart','signal-check','replay/history','replay/models','replay/infer','replay/hypothetical'],true)) {

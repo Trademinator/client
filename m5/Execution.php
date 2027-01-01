@@ -219,7 +219,7 @@ final class Execution
         if (!$hold && $signal['action']!==$side) { return null; }
         if (count($open)>2 || !in_array($side,['buy','sell'],true)) { return null; }
         $rules=$this->exchange->rules($m);
-        $review=$strategy->review($m,$side,$rules,$signal,$next,in_array('backup',array_column(array_filter($known),'role'),true));
+        $review=$strategy->review($m,$side,$rules,$signal,$next,in_array('backup',array_column(array_filter($known),'role'),true),$wallet);
         $replace=false;$filled=false;
         usort($open,fn($a,$b)=>D::cmp($rows[$a]['price'],$rows[$b]['price'])*($side==='buy'?-1:1));
         $held='0';$mainHeld='0';$backupMinimum='0';$previous=null;$keep=[];$drop=[];
@@ -265,7 +265,7 @@ final class Execution
                         Rules::reserveUnit($rules,'buy',$rows[$id]['price'])));
                 }
             }
-            $budget=TwoOrder::budget(self::free($wallet)[$quote]??'0',$referenceHeld,$review['count'],$review['risk']);
+            $budget=TwoOrder::budget(self::free($wallet)[$quote]??'0',$referenceHeld,$review['count'],$review['risk'],$review['allocation_share']??null);
             if (D::cmp($held,$budget['cap'])>0) {
                 $dedust=D::cmp($mainHeld,'0')>0 && D::cmp($mainHeld,$budget['cap'])<0
                     && D::cmp(D::sub($held,$mainHeld),$backupMinimum)<=0;
@@ -297,7 +297,7 @@ final class Execution
             }
             $this->accounting->assertCurrent($m);
             if ($side==='buy') {
-                $budget=TwoOrder::budget(self::free($wallet)[$quote]??'0',$held,$review['count'],$review['risk']);
+                $budget=TwoOrder::budget(self::free($wallet)[$quote]??'0',$held,$review['count'],$review['risk'],$review['allocation_share']??null);
                 if (D::cmp($held,$budget['cap'])>0) {
                     $this->reconcile($m,$slot,$ids);
                     $this->mark($m,$slot,'complete',[]);
@@ -489,7 +489,7 @@ final class Execution
                     if ($side==='sell') { $reservedBase=$resume['held']; }
                     else {
                         [, $quote]=explode('/',$m['symbol']);
-                        $pairRemaining=TwoOrder::budget($free[$quote]??'0',$resume['held'],$candidate['quote_markets'],$candidate['risk_factor'])['remaining'];
+                        $pairRemaining=TwoOrder::budget($free[$quote]??'0',$resume['held'],$candidate['quote_markets'],$candidate['risk_factor'],$candidate['allocation_share']??null)['remaining'];
                     }
                 }
                 foreach ($replace?['main']:($resume?['backup']:['main','backup']) as $role) {
@@ -599,7 +599,7 @@ final class Execution
                     $orders[]=['parent_id'=>$parent,'exchange_order_id'=>$id,'role'=>$role,'status'=>$confirmed['status']]+$order;
                     if ($role==='main' && $side==='buy') {
                         $main=$candidates['main'];
-                        $cap=TwoOrder::budget($free[$order['reserve_currency']],'0',$main['quote_markets'],$main['risk_factor'])['cap'];
+                        $cap=TwoOrder::budget($free[$order['reserve_currency']],'0',$main['quote_markets'],$main['risk_factor'],$main['allocation_share']??null)['cap'];
                         $pairRemaining=D::max('0',D::sub($cap,$order['reserve_amount']));
                     }
                     $free[$order['reserve_currency']]=D::sub($free[$order['reserve_currency']],$order['reserve_amount']);
@@ -613,7 +613,11 @@ final class Execution
                 $this->mark($m,$slot,$ids===[]?'complete':'awaiting_evaluation',$ids);
                 if ($resume && !$orders) { return $review+$strategyReport; }
                 if ($resume) { $strategyReport['retained']=$review['retained']; }
-                return ['status'=>$orders===[]?'no_order':'submitted','orders'=>$orders]+$strategyReport;
+                $allocationStatus=$strategyReport['strategy']['allocation_status']??null;
+                $status=$orders!==[]?'submitted':($allocationStatus==='awaiting_sufficient_allocation'
+                    ?'awaiting_sufficient_allocation':($allocationStatus==='missing_minimum_trade'
+                    ?'minimum_trade_information_missing':'no_order'));
+                return ['status'=>$status,'orders'=>$orders]+$strategyReport;
             } catch (Throwable $error) {
                 $state=$this->journal->state($m);
                 // A failure before a new cycle marker leaves the previous marker intact.

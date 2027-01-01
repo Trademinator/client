@@ -104,7 +104,7 @@ final class PaperDecision
             $orders[]=$order;
             if ($role==='main' && $side==='buy') {
                 $main=$candidates['main'];
-                $cap=TwoOrder::budget($free[$order['reserve_currency']],'0',$main['quote_markets'],$main['risk_factor'])['cap'];
+                $cap=TwoOrder::budget($free[$order['reserve_currency']],'0',$main['quote_markets'],$main['risk_factor'],$main['allocation_share']??null)['cap'];
                 $pairRemaining=D::max('0',D::sub($cap,$order['reserve_amount']));
             }
             $free[$order['reserve_currency']]=D::sub($free[$order['reserve_currency']],$order['reserve_amount']);

@@ -18,6 +18,7 @@ final class Listener
         '/inspector.js' => 'text/javascript',
         '/charts.js' => 'text/javascript',
         '/performance.js' => 'text/javascript',
+        '/capital-allocation.js' => 'text/javascript',
         '/charts.css' => 'text/css',
         '/inspector.css' => 'text/css',
         '/performance.css' => 'text/css',

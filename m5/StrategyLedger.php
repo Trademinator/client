@@ -138,8 +138,9 @@ final class StrategyLedger
             $campaign['value']=Numbers::add($campaign['value'],$fill['cost']);
             $previous=$fill;
         }
-        $fingerprint=hash('sha256',Numbers::json(['market'=>$m,'target'=>$target,'selection'=>$selection,'fills'=>$fills]));
-        return ['quote_markets'=>count($selection),'campaign'=>$campaign,
+        $allocation=AllocationLedger::rows($this->db,$m);
+        $fingerprint=hash('sha256',Numbers::json(['market'=>$m,'target'=>$target,'selection'=>$selection,'fills'=>$fills,'allocation'=>$allocation]));
+        return ['quote_markets'=>count($selection),'allocation_markets'=>$allocation,'campaign'=>$campaign,
             'subscription_id'=>$target['subscription_id'],'fingerprint'=>$fingerprint];
     }
 

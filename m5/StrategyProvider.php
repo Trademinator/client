@@ -88,6 +88,35 @@ final class StrategyProvider
         $this->policy=$policy;
     }
 
+    /**
+     * M6.4 targets for the selected account, quote currency and wallet view.
+     * The current market minimum is refreshed from qualified CCXT/Server
+     * rules at the actual BUY price; no UI selection changes daemon policy.
+     */
+    private static function allocation(array $local,array $market,array $rules,array $book,array $balances):?array
+    {
+        $rows=$local['allocation_markets']??null;
+        if (!is_array($rows) || !isset($rows[$market['symbol']])) { return null; }
+        // Equal distribution is the unchanged initial policy until there are
+        // actual, cost-matched closed sales to compare.
+        $hasHistory=false;
+        foreach ($rows as $item) {
+            if (D::cmp($item['cost']??'0','0')>0) { $hasHistory=true;break; }
+        }
+        if (!$hasHistory) { return null; }
+        [, $quote]=explode('/',$market['symbol'],2);
+        $free=$balances[$quote]['free']??null;
+        if ($free===null) { return null; }
+        $free=D::value($free);
+        $ask=$book['asks'][0][0]??null;
+        if ($ask!==null) {
+            $price=Rules::price($rules,'buy',Numbers::decimal($ask));
+            $quantity=Rules::minimum($rules,$price,'buy');
+            $rows[$market['symbol']]['minimum']=D::mul($quantity,Rules::reserveUnit($rules,'buy',$price));
+        }
+        return AdaptiveCapital::plan($free,$rows);
+    }
+
     /** Public strategy feed; the supervised worker supplies authorization separately. */
     public static function create(Database $db,array $market,string $subscription,string $period,Server $server,
         int $timeout=15000,array $policy=[]):self
@@ -202,10 +231,13 @@ final class StrategyProvider
             if ($at+$this->periodMs>$now) { continue; }
             $closed[]=[$at,...array_map(static fn($v):string=>Numbers::decimal($v),array_slice($row,1))];
         }
+        $allocation=self::allocation($local,$m,$rules,$book,$balances);
+        $share=$allocation['markets'][$m['symbol']]['share']??null;
         $evidence=['book'=>$book,'candles'=>array_slice($closed,-3),'risk'=>$risk,
             'quote_markets'=>$local['quote_markets'],'campaign'=>$local['campaign'],'period_ms'=>$this->periodMs,
             'volume_participation'=>$this->policy['volume_participation'],'minimum_profit'=>$this->policy['minimum_profit'],
             'policy'=>$this->policy['policy'],'local_fingerprint'=>$local['fingerprint']];
+        if ($share!==null) { $evidence['allocation_share']=$share; }
         $context=$cycle+['now_ms'=>$now,'stale_ms'=>$this->policy['stale_ms']];
         // The provider owns observation time and age policy, never caller-supplied overrides.
         $context['now_ms']=$now;$context['stale_ms']=$this->policy['stale_ms'];
@@ -220,6 +252,7 @@ final class StrategyProvider
             'period'=>$this->period,'signal'=>$signal,'rules'=>$rules,'balances'=>$balances,'evidence'=>$evidence,'context'=>$context];
         $digest=$inputs;unset($digest['subscription'],$digest['period']);
         $this->captured=['inputs'=>$inputs,'ledger'=>$local,'valid_until_ms'=>$validUntil,
+            'allocation'=>$allocation['markets'][$m['symbol']]??null,
             'input_sha256'=>PaperConfig::fingerprint($digest)];
         return $candidates;
     }
@@ -270,7 +303,7 @@ final class StrategyProvider
     }
 
     /** Current executable price and risk inputs for outstanding commitments, including HOLD. */
-    public function review(array $market,string $side,array $rules,array $signal=[],int $next=0,bool $hasBackup=false):array
+    public function review(array $market,string $side,array $rules,array $signal=[],int $next=0,bool $hasBackup=false,array $balances=[]):array
     {
         $local=$this->ledger->snapshot($market);
         $risk=ServerApi::validateRisk($this->fetch('risk',$market));
@@ -308,8 +341,11 @@ final class StrategyProvider
             } catch (\Throwable) { $target=null; }
         }
         $atr=D::value($input['backup_context']['local_atr']??'0');
+        $allocation=$balances?self::allocation($local,$market,$rules,$book,$balances):null;
+        $share=$allocation['markets'][$market['symbol']]['share']??null;
         return compact('price','target','atr','clusters')+['retention'=>$input['backup_context']['winner']['retention']??'0.25']+['minimum_profit'=>$this->policy['minimum_profit'],
-            'risk'=>$risk['risk_factor'],'count'=>$local['quote_markets']];
+            'risk'=>$risk['risk_factor'],'count'=>$local['quote_markets']]
+            +($share!==null?['allocation_share'=>$share]:[]);
     }
 
     /** Reuse the pre-order queue and completed bars. This hint cannot authorize a write. */
@@ -333,6 +369,9 @@ final class StrategyProvider
         if ($this->captured===null) { throw new RuntimeException('Strategy has no captured decision.'); }
         return ['profit'=>Profit::identity(),'strategy_version'=>Strategy::VERSION,'input_sha256'=>$this->captured['input_sha256'],
             'scope'=>'decision_planning','expires_at_ms'=>$this->captured['valid_until_ms'],
+            'allocation_status'=>$this->captured['allocation']['status']??'equal_no_history',
+            'allocation_target'=>$this->captured['allocation']['target']??null,
+            'allocation_minimum'=>$this->captured['allocation']['minimum']??null,
             'legacy_paper_engine'=>'m4-paper-v1','legacy_equivalence'=>false];
     }
 }
