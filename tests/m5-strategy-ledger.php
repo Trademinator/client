@@ -136,14 +136,14 @@ strategyLedgerOrder($ledger,$account,$target,'older-order',$oldBuy,'cancelled','
 strategyLedgerOrder($ledger,$account,$target,'middle-sell',
     [strategyLedgerFill('sell-middle','middle-sell','SELL',3000,'1','9')],created:2000);
 $buy=$reader->snapshot($market);
-strategyLedgerCheck($buy['campaign']===['side'=>'buy','quantity'=>'2','value'=>'14'],
+strategyLedgerCheck($buy['campaign']===['side'=>'buy','quantity'=>'2','value'=>'14','last_price'=>'7'],
     'late cancelled partial fill starts the campaign by execution time and gross value');
 strategyLedgerCheck($oldBuy[1]['fees'][0]['cost']==='0.2' && $buy['campaign']['value']==='14',
     'campaign gross value does not duplicate actual accounting fees');
 strategyLedgerOrder($ledger,$account,$target,'same-time-buy',
     [strategyLedgerFill('buy-same-time','same-time-buy','BUY',5000,'0.5','6.5')],created:4000);
 $buy=$reader->snapshot($market);
-strategyLedgerCheck($buy['campaign']===['side'=>'buy','quantity'=>'2.5','value'=>'17.25'],
+strategyLedgerCheck($buy['campaign']===['side'=>'buy','quantity'=>'2.5','value'=>'17.25','last_price'=>'6.5'],
     'same-time same-side fills aggregate without relying on order average or limit price');
 $metadata=strategyLedgerMetadata($db,$account,'older-order');
 $reordered=$metadata;$reordered['m3']['fills']=array_reverse($metadata['m3']['fills'],true);
@@ -154,16 +154,16 @@ strategyLedgerSetMetadata($db,$account,'older-order',$metadata);
 strategyLedgerOrder($ledger,$account,$target,'new-sell',
     [strategyLedgerFill('sell-new','new-sell','SELL',7000,'0.5','8')],created:7000);
 strategyLedgerRejects(fn()=>$reader->assertCurrent($market,$buy),'new authoritative fill invalidates the prepared campaign');
-strategyLedgerCheck($reader->snapshot($market)['campaign']===['side'=>'sell','quantity'=>'0.5','value'=>'4'],
+strategyLedgerCheck($reader->snapshot($market)['campaign']===['side'=>'sell','quantity'=>'0.5','value'=>'4','last_price'=>'8'],
     'opposite-side fill resets campaign quantity and value');
 strategyLedgerOrder($ledger,$account,$target,'history-summary',
     [strategyLedgerFill('sell-history','history-summary','SELL',7500,'1','10')],'history_only',created:7500);
-strategyLedgerCheck($reader->snapshot($market)['campaign']===['side'=>'sell','quantity'=>'1.5','value'=>'14'],
+strategyLedgerCheck($reader->snapshot($market)['campaign']===['side'=>'sell','quantity'=>'1.5','value'=>'14','last_price'=>'10'],
     'actual fills in a history-only order continue the campaign');
 strategyLedgerOrder($ledger,$account,$target,'partial-buy',
     [strategyLedgerFill('buy-partial','partial-buy','BUY',8000,'0.5','11')],'partially_filled','2',created:8000);
 $partial=$reader->snapshot($market);
-strategyLedgerCheck($partial['campaign']===['side'=>'buy','quantity'=>'0.5','value'=>'5.5'],
+strategyLedgerCheck($partial['campaign']===['side'=>'buy','quantity'=>'0.5','value'=>'5.5','last_price'=>'11'],
     'partially-filled order contributes executed quantity only');
 strategyLedgerOrder($ledger,$account,$target,'unfilled-order',[],'open','2',created:9000);
 strategyLedgerCheck($reader->snapshot($market)['campaign']===$partial['campaign'],'unfilled order does not manufacture a strategy campaign');

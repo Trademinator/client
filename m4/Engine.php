@@ -10,6 +10,32 @@ class Engine
 {
     public const VERSION='m4-paper-v1';
     public array $state;
+    private bool $historical=false;
+
+    /** Only Store replay of events recorded before the dual rule uses this. */
+    final public function replayHistorical(array $event):void
+    {
+        $this->historical=true;
+        try { $this->apply($event); }
+        finally { $this->historical=false; }
+    }
+
+    protected function permitsLimit(string $s,string $side,string $price,?string $parent):bool
+    {
+        $campaign=$this->state['campaigns'][$s]??null;
+        if (!$this->historical) {
+            if (!CampaignPrice::allows($campaign,$side,$price)) { return false; }
+            if ($parent===null) { return true; }
+            return D::cmp($price,$this->state['orders'][$parent]['price'])===($side==='buy'?-1:1);
+        }
+        // Original simulator used the parent instead of the campaign for Backups.
+        if ($parent!==null) {
+            $order=$this->state['orders'][$parent];
+            $campaign=['side'=>$side,'quantity'=>$order['quantity'],'value'=>D::mul($order['quantity'],$order['price'])];
+        }
+        return !$campaign || $campaign['side']!==$side || D::cmp($campaign['quantity'],'0')<=0
+            || D::cmp($price,D::div($campaign['value'],$campaign['quantity']))===($side==='buy'?-1:1);
+    }
     public function __construct(public readonly array $config, ?array $state=null)
     {
         $this->state=$state??['version'=>static::VERSION,'sequence'=>0,'time_ms'=>0,'balances'=>$config['balances'],
@@ -34,6 +60,17 @@ class Engine
         if (in_array($type,['wallet_deposit','wallet_sync'],true)) { WalletEvents::apply($this,$e);return; }
         if(!in_array($type,['book','trade','evaluate','candle','gap','resume','fx','clock'],true)) { throw new RuntimeException('Unknown paper event.'); }
         if(!in_array($type,['fx','clock'],true) && !isset($this->config['markets'][$symbol])) { throw new RuntimeException('Unknown paper market.'); }
+        if (!$this->historical && !isset($this->state['dual_price_from'])) {
+            $this->state['dual_price_from']=$this->state['sequence']+1;
+            foreach ($this->state['campaigns'] as $market=>$campaign) {
+                if (isset($campaign['last_price'])) { continue; }
+                foreach (array_reverse($this->state['fills']) as $fill) {
+                    if ($fill['symbol']!==$market) { continue; }
+                    if ($fill['side']===$campaign['side']) { $this->state['campaigns'][$market]['last_price']=$fill['price']; }
+                    break;
+                }
+            }
+        }
         $this->state['time_ms']=$t;$this->state['sequence']++;
         $this->settle($t);
         if($type==='fx') {
@@ -187,12 +224,7 @@ class Engine
     {
         $m=$this->config['markets'][$s];[$base,$quote]=explode('/',$s);$fee=$m['taker_fee'];$feeAsset=self::feeAsset($m['fee_asset'],$side);
         if(isset($m['minimum_price']) && D::cmp($price,$m['minimum_price'])<0 || isset($m['maximum_price']) && D::cmp($price,$m['maximum_price'])>0) { return null; }
-        $campaign=$this->state['campaigns'][$s]??null;
-        if($parent!==null) { $campaign=['side'=>$side,'quantity'=>$this->state['orders'][$parent]['quantity'],'value'=>D::mul($this->state['orders'][$parent]['quantity'],$this->state['orders'][$parent]['price'])]; }
-        if($campaign && $campaign['side']===$side && D::cmp($campaign['quantity'],'0')>0) {
-            $average=D::div($campaign['value'],$campaign['quantity']);
-            if(($side==='buy' && D::cmp($price,$average)>=0) || ($side==='sell' && D::cmp($price,$average)<=0)) { return null; }
-        }
+        if (!$this->permitsLimit($s,$side,$price,$parent)) { return null; }
         $reserveUnit=$side==='buy'?D::mul($price,$feeAsset==='quote'?D::add('1',$fee):'1'):($feeAsset==='base'?D::add('1',$fee):'1');
         $currency=$side==='buy'?$quote:$base;$capacity=D::div($this->free($currency),$reserveUnit);$alloc=[];
         if($side==='buy') {
@@ -339,6 +371,7 @@ class Engine
         if ($quoteSources) { $o['quote_sources']=$quoteSources; }
         $campaign=$this->state['campaigns'][$o['symbol']]??['side'=>$o['side'],'quantity'=>'0','value'=>'0'];
         if($campaign['side']!==$o['side']) { $campaign=['side'=>$o['side'],'quantity'=>'0','value'=>'0']; }
+        if (!$this->historical) { $campaign['last_price']=$price; }
         $campaign['quantity']=D::add($campaign['quantity'],$q);$campaign['value']=D::add($campaign['value'],$cost);$this->state['campaigns'][$o['symbol']]=$campaign;
         $fx=$quote===$this->config['reporting_currency']?['rate'=>'1','observed_at_ms'=>$t]:($this->state['fx'][$quote]??null);
         if($fx!==null && $t-$fx['observed_at_ms']>$this->config['fx_max_age_ms']) { $fx=null; }

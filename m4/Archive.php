@@ -87,6 +87,27 @@ final class Archive
     }
 
     /** Read state and its archived parts under one SQLite snapshot, including for UI readers. */
+    /** One-time recovery for older runs where a quiet market left the fill tail. */
+    public static function restoreLastPrices(PDO $db,string $id,array &$state):void
+    {
+        if (empty($state['_history']['removed']['fills'])) { return; }
+        $missing=$state['campaigns'];
+        foreach ($state['fills'] as $fill) { unset($missing[$fill['symbol']]); }
+        if (!$missing) { return; }
+        $q=$db->prepare("SELECT payload,digest FROM archived_state WHERE run_id=? AND kind='fills' ORDER BY position DESC");
+        $q->execute([$id]);
+        while ($row=$q->fetch(PDO::FETCH_ASSOC)) {
+            $fill=json_decode(self::unpack($row['payload'],$row['digest']),true,512,JSON_THROW_ON_ERROR);
+            $symbol=$fill['symbol'];
+            if (!isset($missing[$symbol])) { continue; }
+            if ($fill['side']===$missing[$symbol]['side']) {
+                $state['campaigns'][$symbol]['last_price']=$fill['price'];
+            }
+            unset($missing[$symbol]);
+            if (!$missing) { break; }
+        }
+    }
+
     public static function read(PDO $db,string $id,bool $full=true):?array
     {
         $own=!$db->inTransaction();

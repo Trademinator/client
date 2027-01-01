@@ -158,8 +158,11 @@ try {
         && $snapshot['subscription']===$subscription && $snapshot['period']==='1m',
         'captured decision binds version, account, market, subscription and candle period');
     providerCheck($snapshot['evidence']['quote_markets']===2
-        && $snapshot['evidence']['campaign']===['side'=>'buy','quantity'=>'2','value'=>'202'],
+        && $snapshot['evidence']['campaign']===['side'=>'buy','quantity'=>'2','value'=>'202','last_price'=>'101'],
         'allocation count and campaign come from actual local market selection and fills');
+    providerCheck($provider->permitsLimit('buy','100.99') && !$provider->permitsLimit('buy','101')
+        && !$provider->permitsLimit('buy','101.01') && !$provider->permitsLimit('sell','102'),
+        'final rounded price must improve and match the captured direction');
     providerCheck(count($snapshot['evidence']['candles'])===3
         && $snapshot['evidence']['candles'][2][0]===180000
         && D::cmp($candidates['main']['liquidity_cap'],'6')===0,

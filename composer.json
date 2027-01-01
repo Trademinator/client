@@ -306,6 +306,7 @@
             "@php tests/m5-financial-handoff.php",
             "@php tests/m5-preparation-copy.php",
             "@php tests/m5-financial-preparation.php",
+            "@php tests/m4-campaign-price.php",
             "@php tests/m5-strategy.php",
             "@php tests/m5-strategy-ledger.php",
             "@php tests/m5-strategy-provider.php",
@@ -402,6 +403,7 @@
             "@php tests/m5-financial-handoff.php",
             "@php tests/m5-preparation-copy.php",
             "@php tests/m5-financial-preparation.php",
+            "@php tests/m4-campaign-price.php",
             "@php tests/m5-strategy.php",
             "@php tests/m5-strategy-ledger.php",
             "@php tests/m5-strategy-provider.php",
@@ -421,6 +423,7 @@
             "@php tests/m5-supervision.php"
         ],
         "test:m5-strategy": [
+            "@php tests/m4-campaign-price.php",
             "@php tests/m5-strategy.php",
             "@php tests/m5-strategy-ledger.php",
             "@php tests/m5-strategy-provider.php",

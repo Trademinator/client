@@ -307,7 +307,7 @@ The immutable run configuration is also needed when importing into a new store.
   predictor repeats the latest three completed bar volumes and multiplies their
   sum by `volume_participation`. This is a documented persistence forecast, not a
   recovered proprietary volume predictor. No candles means no inferred BUY size.
-* Same-side averaging compares against the quantity-weighted campaign price.
+* Each new same-side limit must strictly improve on both the last execution and the quantity-weighted gross campaign price. Only an opposite fill resets the sequence.
   Backup accounts for Main's reservations and projected execution. SELL reserves
   separate eligible BUY-lot quantities and requires strictly positive net proceeds
   over acquisition cost plus configured minimum profit. BUY costs include fees.

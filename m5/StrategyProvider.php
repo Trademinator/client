@@ -269,6 +269,16 @@ final class StrategyProvider
         $this->ledger->assertCurrent($m,$c['ledger']);
     }
 
+    /** Recheck the actual rounded limit against the captured fill evidence.
+     * assertCurrent separately verifies freshness immediately before submission.
+     */
+    public function permitsLimit(string $side,string $price):bool
+    {
+        return $this->captured!==null && $this->captured['inputs']['signal']['action']===$side
+            && \Trademinator\Client\M4\CampaignPrice::allows(
+                $this->captured['inputs']['evidence']['campaign'],$side,$price);
+    }
+
     /** Called only after Main acknowledgement and before the normal submission checks. */
     public function backup(array $main,callable $eligible):array
     {

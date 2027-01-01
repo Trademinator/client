@@ -43,7 +43,7 @@ $run=static fn(array $evidence,?array $s=null,?array $c=null,?array $r=null):arr
 
 $evidence=strategyEvidence();$before=serialize([$market,$signal,$rules,$evidence,$context]);
 $buy=$run($evidence);
-strategyCheck(Strategy::VERSION==='m5-strategy-v1' && Engine::VERSION==='m4-paper-v1',
+strategyCheck(Strategy::VERSION==='m5-strategy-v2' && Engine::VERSION==='m4-paper-v1',
     'new decision contract is distinct from the frozen M4 simulator version');
 strategyCheck(D::cmp($buy['main']['price'],'100')===0,'BUY Main uses best ask and approved downward tick rounding');
 strategyCheck(D::cmp($buy['backup']['price'],'99')===0,
@@ -72,17 +72,25 @@ strategyCheck($sell['main']['minimum_profit']==='0' && !array_key_exists('quanti
     'SELL passes profit policy while leaving quantity to authoritative Comptability');
 strategyCheck(array_keys($run($evidence,$sellSignal))===['main'],'SELL ignores a projected price below Main');
 
-$sameBuy=$evidence;$sameBuy['campaign']=['side'=>'buy','quantity'=>'3','value'=>'300'];
+$sameBuy=$evidence;$sameBuy['campaign']=['side'=>'buy','quantity'=>'3','value'=>'300','last_price'=>'101'];
 strategyCheck($run($sameBuy)===[],'same-side BUY must strictly improve the actual fill campaign average');
 $sameBuy['campaign']['value']='303';
 strategyCheck(isset($run($sameBuy)['main']),'lower BUY price may continue the existing campaign');
 $sameBuy['campaign']['value']='300.000000000000000000000001';
 strategyCheck(isset($run($sameBuy)['main']),'campaign comparison preserves improvement smaller than a truncated average unit');
-$sameSell=$rising;$sameSell['campaign']=['side'=>'sell','quantity'=>'3','value'=>'300'];
+$sameSell=$rising;$sameSell['campaign']=['side'=>'sell','quantity'=>'3','value'=>'300','last_price'=>'99'];
 strategyCheck($run($sameSell,$sellSignal)===[],'same-side SELL must strictly improve the actual fill campaign average');
 $sameSell['campaign']['value']='297';
 strategyCheck(isset($run($sameSell,$sellSignal)['main']),'higher SELL price may continue the existing campaign');
-$opposite=$evidence;$opposite['campaign']=['side'=>'sell','quantity'=>'3','value'=>'300'];
+foreach (['99','100'] as $last) {
+    $sameBuy['campaign']['last_price']=$last;
+    strategyCheck($run($sameBuy)===[],'BUY fails last-fill test despite improving average at '.$last);
+}
+foreach (['100','101'] as $last) {
+    $sameSell['campaign']['last_price']=$last;
+    strategyCheck($run($sameSell,$sellSignal)===[],'SELL fails last-fill test despite improving average at '.$last);
+}
+$opposite=$evidence;$opposite['campaign']=['side'=>'sell','quantity'=>'3','value'=>'300','last_price'=>'99'];
 strategyCheck(isset($run($opposite)['main']),'opposite-side decision starts a new campaign');
 
 $noVolume=$evidence;foreach ($noVolume['candles'] as &$row) { $row[5]='0'; }unset($row);
@@ -134,8 +142,9 @@ $badEvidence=[
     'untyped quote-market count'=>static function(array &$e):void { $e['quote_markets']='2'; },
     'invalid participation'=>static function(array &$e):void { $e['volume_participation']='1'; },
     'missing profit policy'=>static function(array &$e):void { unset($e['minimum_profit']); },
+    'missing last execution'=>static function(array &$e):void { $e['campaign']=['side'=>'buy','quantity'=>'1','value'=>'101']; },
     'missing campaign evidence'=>static function(array &$e):void { unset($e['campaign']); },
-    'zero campaign quantity'=>static function(array &$e):void { $e['campaign']=['side'=>'buy','quantity'=>'0','value'=>'300']; },
+    'zero campaign quantity'=>static function(array &$e):void { $e['campaign']=['side'=>'buy','quantity'=>'0','value'=>'300','last_price'=>'101']; },
     'floating-point campaign value'=>static function(array &$e):void { $e['campaign']=['side'=>'buy','quantity'=>'3','value'=>300.0]; },
     'unknown order policy'=>static function(array &$e):void { $e['policy']='unbounded'; },
 ];

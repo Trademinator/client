@@ -12,6 +12,8 @@ The Main has priority. Insufficient resources, invalid pricing or failed profita
 
 ## 6.1A2 — Main pricing and submission
 
+Before submitting a new limit, compare its rounded price with both the latest execution and the quantity-weighted gross price of consecutive fills on this market and account. BUY must be strictly lower than both and SELL strictly higher. A partial fill counts even if the remainder is later cancelled. Only an opposite fill resets the sequence. A Backup must also improve strictly on Main.
+
 Preserve existing Main pricing, precision, fees, profitability and Comptability checks. The Backup never changes the Main price. Both orders are limit orders. BUY uses GTD with GTC fallback. SELL uses GTC.
 
 1. Reconcile orders and fills, run Comptability and evaluate intelligence.

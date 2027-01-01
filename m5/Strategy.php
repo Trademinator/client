@@ -17,7 +17,7 @@ use Trademinator\Client\M4\Decimal as D;
  */
 final class Strategy
 {
-    public const VERSION='m5-strategy-v1';
+    public const VERSION='m5-strategy-v2';
 
     /**
      * Evidence is already scoped by StrategyProvider. The pure boundary still
@@ -76,7 +76,7 @@ final class Strategy
         $rules['tick_size']=D::value($rules['tick_size']??null,true);
         $raw=$side==='buy'?$asks[0][0]:$bids[0][0];
         $price=Rules::price($rules,$side,$raw);
-        if (D::cmp($price,'0')<=0 || !self::improvesCampaign($campaign,$side,$price)) { return []; }
+        if (D::cmp($price,'0')<=0 || !\Trademinator\Client\M4\CampaignPrice::allows($campaign,$side,$price)) { return []; }
 
         $volume=D::add(D::add($candles[0][5],$candles[1][5]),$candles[2][5]);
         $sizing=$side==='buy'
@@ -153,14 +153,7 @@ final class Strategy
             throw new RuntimeException('Invalid strategy campaign evidence.');
         }
         return ['side'=>$campaign['side'],'quantity'=>D::value($campaign['quantity']??null,true),
-            'value'=>D::value($campaign['value']??null,true)];
-    }
-
-    private static function improvesCampaign(?array $campaign,string $side,string $price):bool
-    {
-        if ($campaign===null || $campaign['side']!==$side) { return true; }
-        // Compare to the exact weighted average without truncating a division.
-        $comparison=bccomp(bcmul($price,$campaign['quantity'],48),$campaign['value'],48);
-        return $side==='buy'?$comparison<0:$comparison>0;
+            'value'=>D::value($campaign['value']??null,true),
+            'last_price'=>D::value($campaign['last_price']??null,true)];
     }
 }

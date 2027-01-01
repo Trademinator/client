@@ -198,7 +198,7 @@ try {
         && D::cmp($result['orders'][0]['quantity'],'1.06')===0,'Main replacement preserves Backup and uses reconciled funds once');
     $buy=parityFixture($directory,parityWallet(),parityRules());
     $paper=parityPaper($buy,$signal,$evidence,$context);
-    parityCheck($paper['version']==='m5-paper-decisions-v2'&&$paper['strategy_version']==='m5-strategy-v1'
+    parityCheck($paper['version']==='m5-paper-decisions-v2'&&$paper['strategy_version']==='m5-strategy-v2'
         &&$paper['scope']==='decision_planning','paper decisions carry their separate strategy and decision contract versions');
     parityCheck($paper['legacy_engine_version']==='m4-paper-v1'&&!$paper['legacy_equivalence']
         &&count($paper['legacy_differences'])===2,'report identifies both deliberate differences from frozen M4');
@@ -253,7 +253,7 @@ try {
         parityRefuses(fn()=>$planner->replay($legacy),'legacy paper strategy cannot be relabelled as a current capture');
         $incomplete=$capture;unset($incomplete['balances']);
         parityRefuses(fn()=>$planner->replay($incomplete),'a decision capture requires the complete wallet evidence');
-        foreach (['quote_markets'=>1,'campaign'=>['side'=>'buy','quantity'=>'2','value'=>'196'],'local_fingerprint'=>str_repeat('0',64)] as $field=>$value) {
+        foreach (['quote_markets'=>1,'campaign'=>['side'=>'buy','quantity'=>'2','value'=>'196','last_price'=>'98'],'local_fingerprint'=>str_repeat('0',64)] as $field=>$value) {
             $mismatch=$capture;$mismatch['evidence'][$field]=$value;
             $hashInput=array_intersect_key($mismatch,array_flip(['profit','strategy_version','market','signal','rules','balances','evidence','context']));
             $mismatch['input_sha256']=PaperConfig::fingerprint($hashInput);
@@ -335,7 +335,7 @@ try {
         'price'=>'98','cost'=>'196','timestamp'=>1000,'fees'=>[]];
     $campaign=parityFixture($directory,parityWallet('1000','2'),parityRules(),[],
         ['opening_balances'=>['USD'=>'1196'],'orders'=>[$priorOrder],'trades'=>[$priorTrade]]);
-    $campaignEvidence=array_replace($evidence,['campaign'=>['side'=>'buy','quantity'=>'2','value'=>'196']]);
+    $campaignEvidence=array_replace($evidence,['campaign'=>['side'=>'buy','quantity'=>'2','value'=>'196','last_price'=>'98']]);
     $campaignPaper=parityPaper($campaign,$signal,$campaignEvidence,$context);
     parityCheck($campaignPaper['orders']===[]&&parityLive($campaign,$signal,$campaignEvidence,$context)['orders']===[],
         'same-side BUY averaging gate agrees with the existing campaign price');

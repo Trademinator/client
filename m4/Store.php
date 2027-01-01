@@ -255,6 +255,10 @@ final class Store
     /** Commit a bounded group of captured events and its final state atomically. */
     public function applyBatch(string $id, array $events): array
     {
+        return $this->appendBatch($id,$events,false);
+    }
+    private function appendBatch(string $id,array $events,bool $historical):array
+    {
         self::id($id);
         if (!array_is_list($events) || !$events || count($events) > self::MAX_BATCH_EVENTS) {
             throw new RuntimeException('Supply 1–'.self::MAX_BATCH_EVENTS.' events per paper batch.');
@@ -267,7 +271,7 @@ final class Store
             $payload = json_encode($event, JSON_THROW_ON_ERROR);
             $captured[] = [$event, $payload, hash('sha256', $payload)];
         }
-        return $this->transaction(function () use ($id, $captured): array {
+        return $this->transaction(function () use ($id, $captured, $historical): array {
             $lookup = $this->db->prepare('SELECT digest FROM events WHERE run_id=? AND id=? UNION ALL SELECT digest FROM archived_events WHERE run_id=? AND id=?');
             $insert = $this->db->prepare('INSERT INTO events VALUES(?,?,?,?,?)');
             $engine = null;
@@ -278,7 +282,12 @@ final class Store
                     continue;
                 }
                 if ($engine === null) {
-                    $run = $this->activeRun($id); $engine = $run['state']['version']===Engine::VERSION
+                    $run = $this->activeRun($id);
+                    if (!$historical && !isset($run['state']['dual_price_from'])
+                        && !in_array($event['type']??null,['wallet_sync','wallet_deposit'],true)) {
+                        Archive::restoreLastPrices($this->db,$id,$run['state']);
+                    }
+                    $engine = $run['state']['version']===Engine::VERSION
                         ?new Engine($run['config'],$run['state']):new TwoOrderEngine($run['config'],$run['state']);
                 }
                 if (($event['engine']??null)===TwoOrderEngine::VERSION && $engine::VERSION===Engine::VERSION) {
@@ -287,7 +296,8 @@ final class Store
                     $state['upgraded_from']=Engine::VERSION;
                     $engine=new TwoOrderEngine($engine->config,$state);
                 }
-                $engine->apply($event);
+                if ($historical) { $engine->replayHistorical($event); }
+                else { $engine->apply($event); }
                 $this->walletFlow($id,$event);
                 $insert->execute([$id, $engine->state['sequence'], $event['id'], $hash, $payload]);
             }
@@ -369,7 +379,11 @@ final class Store
     {
         $run=$this->run($source);$this->create($target,$run['config'],($run['state']['upgraded_from']??$run['state']['version'])===Engine::VERSION);
         // A source worker may append meanwhile; replay exactly the state snapshot read above.
-        foreach($this->events($source,$run['state']['sequence']) as $event) { $this->apply($target,$event); }
+        $strictFrom=$run['state']['dual_price_from']??PHP_INT_MAX;
+        $sequence=0;
+        foreach($this->events($source,$run['state']['sequence']) as $event) {
+            $this->appendBatch($target,[$event],++$sequence<$strictFrom);
+        }
         $actual=$this->run($target)['state'];
         return ['run'=>$target,'matched'=>$actual===$run['state'],'state_sha256'=>hash('sha256',json_encode($actual,JSON_THROW_ON_ERROR))];
     }

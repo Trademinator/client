@@ -136,6 +136,14 @@ final class StrategyLedger
             // acquisition costs and actual fees remain M3's separate authority.
             $campaign['quantity']=Numbers::add($campaign['quantity'],$fill['amount']);
             $campaign['value']=Numbers::add($campaign['value'],$fill['cost']);
+            // Trade IDs are not a time ordering. Improve on every possible
+            // last execution when the exchange reports a timestamp tie.
+            $price=$fill['price'];
+            if ($previous!==null && $previous['timestamp']===$fill['timestamp']) {
+                $cmp=bccomp($price,$campaign['last_price'],Ledger::SCALE);
+                if ($side==='buy' ? $cmp>0 : $cmp<0) { $price=$campaign['last_price']; }
+            }
+            $campaign['last_price']=$price;
             $previous=$fill;
         }
         $allocation=AllocationLedger::rows($this->db,$m);

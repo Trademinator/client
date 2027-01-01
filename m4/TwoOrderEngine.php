@@ -222,12 +222,7 @@ final class TwoOrderEngine extends Engine
     {
         $m=$this->config['markets'][$s];[$base,$quote]=explode('/',$s);$fee=$m['taker_fee'];$feeAsset=self::feeAsset($m['fee_asset'],$side);
         if(isset($m['minimum_price']) && D::cmp($price,$m['minimum_price'])<0 || isset($m['maximum_price']) && D::cmp($price,$m['maximum_price'])>0) { return null; }
-        $campaign=$this->state['campaigns'][$s]??null;
-        if($parent!==null) { $campaign=['side'=>$side,'quantity'=>$this->state['orders'][$parent]['quantity'],'value'=>D::mul($this->state['orders'][$parent]['quantity'],$this->state['orders'][$parent]['price'])]; }
-        if($campaign && $campaign['side']===$side && D::cmp($campaign['quantity'],'0')>0) {
-            $average=D::div($campaign['value'],$campaign['quantity']);
-            if(($side==='buy' && D::cmp($price,$average)>=0) || ($side==='sell' && D::cmp($price,$average)<=0)) { return null; }
-        }
+        if (!$this->permitsLimit($s,$side,$price,$parent)) { return null; }
         $reserveUnit=$side==='buy'?D::mul($price,$feeAsset==='quote'?D::add('1',$fee):'1'):($feeAsset==='base'?D::add('1',$fee):'1');
         $currency=$side==='buy'?$quote:$base;$capacity=D::div($this->free($currency),$reserveUnit);$alloc=[];
         if($side==='buy') {

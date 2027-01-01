@@ -513,6 +513,7 @@ final class Execution
                     if (!isset($candidates[$role]) || $this->now()>=$expires) { break; }
                     $order=Planner::make($m,$rules,$candidates[$role],$side,$role,$nextEvaluation,$free,$this->accounting,$reservedBase,$pairRemaining,$heldQuote);
                     if ($order===null) { break; }
+                    if ($strategy instanceof StrategyProvider && !$strategy->permitsLimit($side,$order['price'])) { break; }
                     if ($role==='backup' && ($side==='buy'?D::cmp($order['price'],$mainPrice)>=0:D::cmp($order['price'],$mainPrice)<=0)) { break; }
                     // Before every submission, write the uncertainty marker and
                     // recheck scope, expiry and actual spendable funds.
@@ -521,6 +522,13 @@ final class Execution
                     $strategyGuard();
                     $openNow=$this->exchange->openOrders($m);
                     if (array_diff($openNow,$ids)!==[]) { throw new RuntimeException('New unrelated order appeared during evaluation.'); }
+                    if ($role==='backup' && !$resume && $strategy instanceof StrategyProvider) {
+                        // Main may have traded during the Backup forecast.
+                        if ($openNow!==$ids) { break; }
+                        $parentNow=$this->exchange->order($m,$ids[0]);
+                        if ($parentNow['status']!=='open' || !isset($parentNow['filled'])
+                            || D::cmp($parentNow['filled'],'0')!==0) { break; }
+                    }
                     if ($resume && ($openNow!==$ids || $this->exchange->order($m,$ids[0])!==$resume['row'])) {
                         $this->mark($m,$slot,'reconciling',$ids);
                         throw new RuntimeException('Surviving order changed during replacement.');
@@ -543,6 +551,7 @@ final class Execution
                     }
                     $order=Planner::make($m,$rules,$candidates[$role],$side,$role,$nextEvaluation,$free,$this->accounting,$reservedBase,$pairRemaining,$heldQuote);
                     if ($order===null) { break; }
+                    if ($strategy instanceof StrategyProvider && !$strategy->permitsLimit($side,$order['price'])) { break; }
                     if ($role==='backup' && ($side==='buy'?D::cmp($order['price'],$mainPrice)>=0:D::cmp($order['price'],$mainPrice)<=0)) { break; }
                     if ($role==='backup' && D::cmp($order['price'],$candidates[$role]['price'])!==0 && $strategy instanceof StrategyProvider) { break; }
                     if ($replace) {
@@ -605,6 +614,10 @@ final class Execution
                     $free[$order['reserve_currency']]=D::sub($free[$order['reserve_currency']],$order['reserve_amount']);
                     if ($order['reserve_currency']===$base) { $reservedBase=D::add($reservedBase,$order['reserve_amount']); }
                     $mainPrice??=$order['price'];
+                    // A newly executed Main changes the reference. Wait for
+                    // reconciliation before proposing another limit.
+                    if ($role==='main' && $strategy instanceof StrategyProvider
+                        && ($confirmed['status']!=='open' || D::cmp($confirmed['filled']??'0','0')>0)) { break; }
                     if ($order['dedusted']??false) { break; }
                 }
                 if ($replace && !$orders) {
