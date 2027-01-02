@@ -47,7 +47,7 @@ final class Rules
                 && ($r['minimum_amount_status']??null)==='published') {
                 $r['minimum_cost']=null;
                 $r['minimum_cost_status']='quantity_only';
-                $r['minimum_policy_source']=$market['verified_quantity_only']['source_url'];
+                $r['minimum_policy_source']=$market['verified_quantity_only']['source_url']??'server_fallback';
                 $r['minimum_policy_reviewed_at']=$market['verified_quantity_only']['reviewed_at'];
                 continue;
             }

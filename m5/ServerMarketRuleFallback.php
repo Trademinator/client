@@ -58,10 +58,10 @@ final class ServerMarketRuleFallback
             $date=$cost['reviewed_at']??null;
             if (is_string($date) && preg_match('/^\d{4}-\d{2}-\d{2}$/D',$date) && $date<=gmdate('Y-m-d')
                 && checkdate((int)substr($date,5,2),(int)substr($date,8,2),(int)substr($date,0,4))
-                && is_string($url) && filter_var($url,FILTER_VALIDATE_URL) && parse_url($url,PHP_URL_SCHEME)==='https'
+                && ($url===null || $url==='' || (is_string($url) && filter_var($url,FILTER_VALIDATE_URL) && parse_url($url,PHP_URL_SCHEME)==='https'
                 && parse_url($url,PHP_URL_USER)===null
-                && ($exchange!=='ndax' || in_array(strtolower(parse_url($url,PHP_URL_HOST)),['ndax.io','www.ndax.io','api.ndax.io','apidoc.ndax.io'],true))) {
-                $market['verified_quantity_only']=['source_url'=>$url,'reviewed_at'=>$date];
+                && ($exchange!=='ndax' || in_array(strtolower(parse_url($url,PHP_URL_HOST)),['ndax.io','www.ndax.io','api.ndax.io','apidoc.ndax.io'],true))))) {
+                $market['verified_quantity_only']=['source_url'=>$url===''?null:$url,'reviewed_at'=>$date];
             }
         }
         // Precision is mode-dependent. Missing CCXT precision may be completed

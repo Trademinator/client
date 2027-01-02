@@ -88,6 +88,17 @@ $rest->definition['precision']['amount']='0.00001';
 $evidence=['source'=>'server_fallback','value'=>null,'source_url'=>'https://ndax.io/test-evidence','reviewed_at'=>'2026-01-01'];
 $confirmed=['exchange'=>'ndax','symbol'=>'BTC/CAD','complete'=>true,'minimum_cost_condition'=>'quantity_only',
     'rules'=>['amount_min'=>['source'=>'ccxt','value'=>'0.000015'],'cost_min'=>$evidence]];
+foreach ([null,''] as $blank) {
+    $reply=$confirmed;
+    $reply['rules']['cost_min']['source_url']=$blank;
+    $age->setValue($feed,0);
+    $withoutUrl=$feed->rules('BTC/CAD');
+    $liveWithoutUrl=Rules::from(F::merge($rest->definition,$reply,'ndax','BTC/CAD'),\ccxt\TICK_SIZE,$rest->definition);
+    foreach ([$withoutUrl,$liveWithoutUrl] as $rule) {
+        checkB(Rules::quantityOnly($rule) && $rule['minimum_policy_source']==='server_fallback',
+            'Reviewed quantity-only works in Paper and Live without an evidence URL.');
+    }
+}
 $reply=$confirmed;
 $age->setValue($feed,0);
 $paper=$feed->rules('BTC/CAD');

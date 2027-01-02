@@ -56,7 +56,14 @@ final class LiveFeed
         if(!is_string($v) && !is_int($v) && !is_float($v)) {
             throw new RuntimeException('Invalid public numeric field '.$field.'; type='.get_debug_type($v));
         }
-        try { return bcconv($v); }
+        try {
+            $decimal=bcconv($v);
+            // NDAX pads public amounts beyond ledger scale. Never round significant digits.
+            if (str_starts_with($field,'exchange=ndax ') && preg_match('/^\d{1,40}\.\d{25,}$/D',$decimal)) {
+                return rtrim(rtrim($decimal,'0'),'.');
+            }
+            return $decimal;
+        }
         catch(\Throwable $error) {
             throw new RuntimeException('Invalid public numeric field '.$field.'; type='.get_debug_type($v),0,$error);
         }

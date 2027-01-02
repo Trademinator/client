@@ -11,6 +11,11 @@ function check(bool $ok,string $message): void {
     if(!$ok) { throw new RuntimeException($message); }
     $checks++;
 }
+$field='exchange=ndax symbol=BTC/CAD source=candle field=volume';
+check(LiveFeed::decimal('0.6789913800000000000000000000',$field)==='0.67899138','Trim NDAX fractional padding exactly.');
+check(LiveFeed::decimal('10.'.str_repeat('0',28),$field)==='10','Keep integral zeros.');
+$precise='0.'.str_repeat('0',24).'1';
+check(LiveFeed::decimal($precise.'00',$field)===$precise,'Never round a significant digit to fit the ledger.');
 function sameNumber(mixed $actual,mixed $expected): bool {
     return Decimal::cmp(LiveFeed::decimal($actual),LiveFeed::decimal($expected))===0;
 }
