@@ -263,24 +263,9 @@ final class CcxtExchange implements ExchangePort
         }
         $availability=$this->marketAvailability($m,$definition);
         [$definition,$fees,$source]=$this->feeEvidence($m,$definition,$this->ccxt->fees['trading']??[]);
+        $definition=ServerMarketRuleFallback::resolve($definition,$this->ruleServer,$m['exchange'],$symbol,$this->ccxt->precisionMode);
         if ($m['exchange']==='cryptocom' && !str_ends_with($symbol,'/USD')) {
             $this->block($m,'market_rules_incomplete','cryptocom_minimum_notional_requires_usd_quote_conversion','server_does_not_supply_market_limits_or_precision');
-        }
-        // Missing CCXT minima may be filled only by the authenticated Server
-        // catalogue. Never override present CCXT values or bypass fresh limits.
-        if ($this->ruleServer!==null
-            && (($definition['limits']['amount']['min']??null)===null
-                || ($definition['limits']['cost']['min']??null)===null
-                || ($definition['precision']['amount']??null)===null
-                || ($definition['precision']['price']??null)===null)) {
-            try {
-                $fallback=$this->ruleServer->request('', 'exchange-market-rules', null,
-                    ['exchange'=>$m['exchange'],'symbol'=>$symbol]);
-                $definition=ServerMarketRuleFallback::merge($definition,$fallback,$m['exchange'],$symbol,$this->ccxt->precisionMode);
-            } catch (Throwable) {
-                // Normal qualification below will fail closed on any unresolved
-                // limit; a Server error cannot turn an unknown into zero.
-            }
         }
         $ask=$m['exchange']==='cryptocom'?$this->bestAsk($m):null;
         try {

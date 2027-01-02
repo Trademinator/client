@@ -25,7 +25,7 @@ final class Live
             if(is_string($symbol) && ($gapped[$symbol]??false) && is_int($at)) { $gapSince[$symbol]=$at; }
         }
         $information=\Trademinator\Client\M5\ExchangeInformation::fromServer($server);
-        $feedFactory??=static fn(string $exchange):object=>new LiveFeed($exchange, $information);
+        $feedFactory??=static fn(string $exchange):object=>new LiveFeed($exchange, $information, $server);
         $emit=static function(string $level,string $name,array $data)use($console,$run):void {
             $record=EventRecord::create($level,$name,$data,$run);
             if($console instanceof ConsoleEvents) { $console->write($record); } else { $console($record); }
@@ -48,12 +48,18 @@ final class Live
                 return $resolved;
             });
             $execution=$feedFactory($c['execution_exchange']);$source=$c['source_exchange']===$c['execution_exchange']?$execution:$feedFactory($c['source_exchange']);
+            $missingRules=null;
             foreach($c['markets'] as $s=>$m) {
                 $checks[$s] = new PaperChecks($s, $m['period_ms'], (int)floor($clock()*1000));
                 $execution->market($s);$source->market($s);
-                if($execution instanceof LiveFeed){$execution->assertPaperRules($s,$m);}
+                if($execution instanceof LiveFeed){
+                    // Collect missing rules for every pair in a resumed run before blocking it.
+                    try { $execution->assertPaperRules($s,$m); }
+                    catch (\Trademinator\Client\M5\MarketRulesUnavailable $error) { $missingRules??=$error; }
+                }
                 if($gapped[$s]??false) { $emit('warning','paper_paused',['symbol'=>$s,'message'=>'Saved run remains paused until fresh inference succeeds.']); }
             }
+            if ($missingRules!==null) { throw $missingRules; }
             $manual=[];$lastEvaluation=[];
             $news=$server->newsQueue();
             $milliseconds=static fn():int=>(int)floor($clock()*1000);

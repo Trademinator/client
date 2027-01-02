@@ -9,6 +9,22 @@ use Trademinator\Client\M4\Decimal as D;
 /** Strictly scoped Server fallback for missing CCXT spot limits. */
 final class ServerMarketRuleFallback
 {
+    /** Only fill holes in a fresh exact spot definition. All qualification still runs afterwards. */
+    public static function resolve(array $market,?\Trademinator\Client\M4\Server $server,string $exchange,string $symbol,int $mode):array
+    {
+        if (($market['symbol']??null)!==$symbol) { throw new RuntimeException('Market-rule symbol mismatch.'); }
+        if ($server===null || ($market['spot']??false)!==true || ($market['active']??null)===false
+            || isset($market['limits']['amount']['min'],$market['limits']['cost']['min'],
+                $market['precision']['amount'],$market['precision']['price'])) { return $market; }
+        try {
+            $answer=$server->request('', 'exchange-market-rules', null, ['exchange'=>$exchange,'symbol'=>$symbol]);
+            return self::merge($market,$answer,$exchange,$symbol,$mode);
+        } catch (\Throwable) {
+            // No previous response or guessed limit. Existing venue policies and validators decide.
+            return $market;
+        }
+    }
+
     public static function merge(array $market,array $answer,string $exchange,string $symbol,?int $precisionMode=null):array
     {
         if (($answer['exchange']??null)!==$exchange || ($answer['symbol']??null)!==$symbol

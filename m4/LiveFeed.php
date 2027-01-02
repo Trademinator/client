@@ -22,7 +22,9 @@ final class LiveFeed
     private int $rulesLoadedAt=0;
     private ?string $lastBookWebsocketFailureClass=null;
     private ?\Trademinator\Client\M5\ExchangeInformation $information=null;
-    public function __construct(string $exchange,?\Trademinator\Client\M5\ExchangeInformation $information=null)
+    private ?Server $ruleServer=null;
+    private array $ruleDefinitions=[];
+    public function __construct(string $exchange,?\Trademinator\Client\M5\ExchangeInformation $information=null,?Server $ruleServer=null)
     {
         if(!preg_match('/^[a-z][a-z0-9]{1,40}$/D',$exchange)) { throw new RuntimeException('Invalid exchange.'); }
         $class='\\ccxt\\'.$exchange;if(!class_exists($class)) { throw new RuntimeException('Exchange unavailable in installed CCXT.'); }
@@ -30,6 +32,7 @@ final class LiveFeed
         if($exchange==='poloniex') { $class=PoloniexSpot::class; }
         if($exchange==='coinbase') { $class=CoinbaseSpot::class; }
         $this->information=$information;
+        $this->ruleServer=$ruleServer;
         $this->rest=new $class(['enableRateLimit'=>true,'timeout'=>10000,'number'=>'strval']);
         // The public feed consumes parsed data only. Avoid retaining Binance's
         // full exchangeInfo response between observations.
@@ -98,6 +101,7 @@ final class LiveFeed
         if($now-$this->rulesLoadedAt>=60000){
             // Keep the existing freshness deadline and propagate failures. Old metadata
             // must never authorize an evaluation after a failed refresh.
+            $this->ruleDefinitions=[];
             SpotMarketCatalog::load($this->rest, true);
             if($this->ws!==null) {
                 $this->ws->set_markets_from_exchange($this->rest);
@@ -109,11 +113,16 @@ final class LiveFeed
             }
             $this->rulesLoadedAt=$now;
         }
-        $market=$this->market($symbol);
+        $local=$this->market($symbol);
+        // Cache only within this feed's 60-second catalogue generation. Always recheck
+        // the current CCXT definition, book, fee evidence and any required quote index.
+        $prior=$this->ruleDefinitions[$symbol]??null;
+        $market=$prior!==null && $prior['local']===$local ? $prior['resolved']
+            : \Trademinator\Client\M5\ServerMarketRuleFallback::resolve($local,$this->ruleServer,$this->rest->id,$symbol,$this->rest->precisionMode);
         $book=(($market['active']??null)!==true || $this->rest->id==='cryptocom')?$this->book($symbol,30000):null;
         $index=null;
         if($this->rest->id==='cryptocom' && !str_ends_with($symbol,'/USD')
-            && !isset($market['limits']['amount']['min'],$market['limits']['cost']['min'])){
+            && !isset($local['limits']['amount']['min'],$local['limits']['cost']['min'])){
             $instrument=explode('/',$symbol)[1].'USD-INDEX';
             $reply=$this->rest->v1PublicGetPublicGetValuations([
                 'instrument_name'=>$instrument,'valuation_type'=>'index_price','count'=>1]);
@@ -126,6 +135,7 @@ final class LiveFeed
             $index=['instrument'=>$instrument,'at'=>$point['t']??null,'rate'=>$point['v']??null];
         }
         $rules=MarketRules::from($market,$this->rest->precisionMode,$this->rest->fees['trading']??[],$this->rest->id,$book,$this->information,$index);
+        if ($this->ruleServer!==null) { $this->ruleDefinitions[$symbol]=['local'=>$local,'resolved'=>$market]; }
         if($index!==null){$rules['quote_index']=$index;}
         return $rules;
     }

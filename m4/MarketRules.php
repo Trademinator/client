@@ -67,7 +67,7 @@ final class MarketRules
     {
         $quote=explode('/',$market['symbol'])[1]??'';
         $rules=Rules::inspect($market,$mode)+Rules::feeRules($market,$fees);
-        if($rules['missing_minimums']===[] && $quote!=='USD'){return $rules;}
+        if($rules['missing_minimums']===[] && $quote!=='USD' && $index===null){return $rules;}
         if($info===null && $quote==='USD'){return Rules::cryptoComUsd($market,$mode,$fees,$ask);}
         $policy=$info?->paperMinimum('cryptocom');
         if(($policy['model']??null)!=='usd_notional_and_quantity_tick' || ($policy['minimum_usd']??null)!=='1'

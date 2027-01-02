@@ -617,6 +617,18 @@ try {
     refuses(fn()=>$diagnostic->submit($cad,['side'=>'buy','price'=>'100000','quantity'=>'0.00001','time_in_force'=>'GTC'],$writeGuard),
         'unresolved NDAX minimum prevents submission even when authorized fixture is qualified');
     ok(count($ndax->calls)===$writesBefore,'blocked metadata never sends an exchange order');
+    putenv('M5_INFO_FIXTURE_KEY=fixture-only');
+    $ruleCalls=[];
+    $ruleApi=new \Trademinator\Client\M4\Server($config,static function(...$args)use(&$ruleCalls):array {
+        $ruleCalls[]=$args;
+        return ['exchange'=>'ndax','symbol'=>'BTC/CAD','rules'=>['cost_min'=>['source'=>'server_fallback','value'=>'7']]];
+    });
+    putenv('M5_INFO_FIXTURE_KEY');
+    $withRules=new CcxtExchange($ndax,$cad,$ndaxAuth,$ndaxQual,$info,$warn,$feeClock,ruleServer:$ruleApi);
+    $resolved=$withRules->rules($cad);
+    ok($resolved['minimum_cost']==='7' && $resolved['minimum_amount']==='0.00001'
+        && $ruleCalls===[['','exchange-market-rules',null,['exchange'=>'ndax','symbol'=>'BTC/CAD']]]
+        && count($ndax->calls)===$writesBefore,'Live resolves missing NDAX cost without changing CCXT amount or placing orders');
     // M5.2.8 — actual Bitso metadata, authenticated fee evidence and exact-pair convention.
     $bitsoFixture=json_decode(file_get_contents(__DIR__.'/fixtures/m5-bitso-market-rules.json'),true,512,JSON_THROW_ON_ERROR);
     $bitso=clone $ccxt;

@@ -98,6 +98,10 @@ $book=['symbol'=>'ETH/BTC','bids'=>[['0.027','1']],'asks'=>[['0.028','1']]];
 $index=['instrument'=>'BTCUSD-INDEX','rate'=>'100000','at'=>$clock];
 $crypto=fn($idx,$api)=>MarketRules::from($cross,\ccxt\TICK_SIZE,[],'cryptocom',$book,$api,$idx);
 $cm=$crypto($index,$meta);
+$filled=array_replace($cross,['limits'=>['amount'=>['min'=>'0.0001'],'cost'=>['min'=>'0.000001']]]);
+$indexed=MarketRules::from($filled,\ccxt\TICK_SIZE,[],'cryptocom',$book,$meta,$index);
+check($indexed['index_quote']==='BTC' && bccomp($indexed['minimum_cost'],'0.00001',24)===0,'Completing both fallback fields retains the dynamic USD floor');
+refuses(fn()=>MarketRules::from($filled,\ccxt\TICK_SIZE,[],'cryptocom',$book,$meta,['at'=>$clock-91000]+$index),'Completed fields cannot bypass stale index checks');
 check($cm['fee_asset']==='get' && $cm['minimum_amount']==='0.0001','Crypto.com verified quantity tick and received asset');
 foreach([null,['at'=>$clock-91000]+$index,['at'=>$clock+6100]+$index,['instrument'=>'USDTUSD-INDEX']+$index,['rate'=>'0']+$index] as $invalid){
     refuses(fn()=>$crypto($invalid,$meta),'invalid index rejected');
