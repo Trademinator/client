@@ -40,3 +40,19 @@ for (const key of ['paper_worker_failed','paper_worker_memory']) {
     assert.equal(view.marketState({state:'failed',current:null,worker_failure:key},now),context.messages['ops.'+key]);
 }
 console.log('PASS worker failures take precedence over missing prices');
+
+const abstention={...market,warning:'knn_abstention'};
+assert.equal(view.marketWarning(abstention),null);
+assert.equal(view.marketState(abstention,now),'Hold · KNN abstained');
+assert.equal(view.marketState({...abstention,observation_due:null},now),'Stale');
+assert.equal(view.marketState({...abstention,inference_error:failure},now),'Intelligence model expired (HTTP 409)');
+assert.equal(view.marketWarning({...market,warning:'signal_superseded'}),'signal_superseded');
+const app=fs.readFileSync(new URL('../../m6/web/app.js',import.meta.url),'utf8');
+vm.runInContext(app.slice(app.indexOf('    function issues('),app.indexOf('    function renderWarnings(')),context);
+Object.assign(context,{ResourceView:view,snapshot:{warnings:[]},page:'dashboard',pair:()=>market.symbol,label:k=>k,now:()=>now});
+const alerts=m=>context.issues([],[[{}, {...abstention,orders:[],...m}]]);
+assert.equal(alerts({}).length,0);
+assert.equal(alerts({state:'paused'})[0][1],'paused');
+assert.equal(alerts({missed:true})[0][1],'observation_overdue');
+assert.equal(alerts({warning:'signal_superseded'})[0][1],'signal_superseded');
+console.log('PASS KNN abstention is informational and independent warnings stay visible');

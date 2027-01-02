@@ -198,6 +198,7 @@
     "ops.alerts": "Attention notices",
     "ops.review": "View attention items",
     "ops.warning": "Details",
+    "ops.knn_abstention": "Hold · KNN abstained",
     "ops.empty": "No matching records",
     "ops.none": "No warnings in this view",
     "ops.no_orders": "No open orders reported",

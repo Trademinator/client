@@ -822,7 +822,8 @@ const operations = (() => {
     let page, selected, snapshot, generation = 0, pendingRead = false, timer, wake, lastRead = 0;
     let offset = 0, failed = false, liveDetail = null, detailRead = 0;
     let salesDetail = null, salesPending = null;
-    const label = key => messages['ops.' + key] || String(key || '—').replaceAll('_', ' ');
+    const label = key => messages['ops.' + key] ||
+        (key==='knn_abstention' ? 'Hold · KNN abstained' : String(key || '—').replaceAll('_', ' '));
     const stateName = key => messages['ops.state_' + key] || label(key);
     const num = ClientView.decimal;
     const pct = ClientView.percent;
@@ -1303,7 +1304,8 @@ const operations = (() => {
             const flags = new Set();
             if (m.weekly_blocked) flags.add('weekly_reconciliation_required');
             if (m.backup_warning) flags.add(m.backup_warning);
-            if (m.warning && m.warning!=='server_hold') flags.add(m.warning);
+            const warning=ResourceView.marketWarning(m);
+            if (warning && warning!=='server_hold') flags.add(warning);
             if (m.state==='paused') flags.add('paused');
             if (m.inference_error) out.push([pair(a,m),ResourceView.failure(m)]);
             if (m.managed && !m.qualified) flags.add('unqualified');
@@ -1516,7 +1518,7 @@ const operations = (() => {
             [a.mode==='paper'?'midpoint':m.current!=null?'last_trade':'midpoint',num(current)+' '+quote],
             ['price_time',date(m.at || cached?.decision?.time_ms)],
             ...(a.mode==='paper'?[['observation_due',date(m.observation_due)]]:[]),['period',m.period || (m.period_ms ? m.period_ms/60000+' min':'—')],
-            ['next',timerNode(m.next)],['warning',ResourceView.failure(m) || (m.warning ? label(m.warning):m.missed ? label('observation_overdue'):'—')]]));
+            ['next',timerNode(m.next)],['warning',ResourceView.failure(m) || (ResourceView.marketWarning(m) ? label(m.warning):m.missed ? label('observation_overdue'):'—')]]));
         group.append(facts('trace',[['action',signal(d.action)],['last',date(d.time_ms || d.decision_at_ms)],
             ...(owner?[['algorithm',d.model_id]]:[]),['confidence',d.confidence==null?'—':pct(d.confidence*100)],
             ['expires',date(d.expires_at_ms)],['reason',label(d.reason)],['outcome',label(review.outcome)],
@@ -1668,7 +1670,7 @@ const operations = (() => {
                     return o ? stack(num(o.price),label(o.side)+' · '+num(o.remaining)) : '—';
                 };
                 const marketTable=rows=>table(['market','mode_column','state','current','last_signal','main','backup','next'],rows.map(([a,m])=>[
-                    pair(a,m,false),tag(a.mode),tag(ResourceView.marketState(m,now()),ResourceView.freshness(m,now()) || m.inference_error || m.warning || m.missed || m.state==='paused'?'amber':''),
+                    pair(a,m,false),tag(a.mode),tag(ResourceView.marketState(m,now()),ResourceView.freshness(m,now()) || m.inference_error || ResourceView.marketWarning(m) || m.missed || m.state==='paused'?'amber':''),
                     stack(num(m.current),age(m.at)),signal(m.decision.action),role(m,'main'),role(m,'backup'),timerNode(m.next)
                 ]),waiting?'pending':'empty');
                 exchangeTables(markets,marketTable);

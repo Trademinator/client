@@ -37,6 +37,9 @@ window.ResourceView = (() => {
             translated('intelligence_unavailable','Intelligence unavailable');
         return reason+(Number.isInteger(error.http_status) ? ' (HTTP '+error.http_status+')' : '');
     }
+    function marketWarning(m) {
+        return m.warning==='knn_abstention' ? null : m.warning;
+    }
     function marketState(m,now=Date.now()) {
         if (m.disconnected || m.connected===false || ['offline','disconnected'].includes(m.state)) return 'Disconnected';
         const state=String(m.state).toLowerCase();
@@ -45,7 +48,8 @@ window.ResourceView = (() => {
         if (state==='failed' && m.worker_failure) return translated(m.worker_failure,'Paper worker failed');
         const reason=failure(m);
         if (m.state==='paused') return translated('paused','Market paused')+(reason ? ' · '+reason : '');
-        return reason || m.warning || freshness(m,now) || m.state;
+        return reason || marketWarning(m) || freshness(m,now) ||
+            (m.warning==='knn_abstention' ? translated(m.warning,'Hold · KNN abstained') : m.state);
     }
     function render(container,snapshot) {
         const state = snapshot?.resources;
@@ -80,5 +84,5 @@ window.ResourceView = (() => {
         panel.append(details);
         container.append(panel);
     }
-    return {render,freshness,interval,failure,marketState};
+    return {render,freshness,interval,failure,marketWarning,marketState};
 })();
