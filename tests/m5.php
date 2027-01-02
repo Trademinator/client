@@ -618,9 +618,15 @@ try {
         'unresolved NDAX minimum prevents submission even when authorized fixture is qualified');
     ok(count($ndax->calls)===$writesBefore,'blocked metadata never sends an exchange order');
     putenv('M5_INFO_FIXTURE_KEY=fixture-only');
-    $ruleCalls=[];
-    $ruleApi=new \Trademinator\Client\M4\Server($config,static function(...$args)use(&$ruleCalls):array {
+    $ruleCalls=[];$condition='fixed';
+    $ruleApi=new \Trademinator\Client\M4\Server($config,static function(...$args)use(&$ruleCalls,&$condition):array {
         $ruleCalls[]=$args;
+        if ($condition!=='fixed') {
+            return ['exchange'=>'ndax','symbol'=>'BTC/CAD','minimum_cost_condition'=>$condition,
+                'complete'=>$condition==='quantity_only','rules'=>[
+                    'amount_min'=>['source'=>'ccxt','value'=>'0.00001'],
+                    'cost_min'=>['source'=>'server_fallback','value'=>null,'source_url'=>'https://ndax.io/test','reviewed_at'=>'2026-01-01']]];
+        }
         return ['exchange'=>'ndax','symbol'=>'BTC/CAD','rules'=>['cost_min'=>['source'=>'server_fallback','value'=>'7']]];
     });
     putenv('M5_INFO_FIXTURE_KEY');
@@ -629,6 +635,13 @@ try {
     ok($resolved['minimum_cost']==='7' && $resolved['minimum_amount']==='0.00001'
         && $ruleCalls===[['','exchange-market-rules',null,['exchange'=>'ndax','symbol'=>'BTC/CAD']]]
         && count($ndax->calls)===$writesBefore,'Live resolves missing NDAX cost without changing CCXT amount or placing orders');
+    $seconds+=301;$condition='quantity_only';
+    $verified=$withRules->rules($cad);
+    ok(Rules::quantityOnly($verified) && Rules::valid($verified,'buy','100000','0.00001'),
+        'Live adapter refreshes a reviewed quantity rule and retains the exchange minimum amount');
+    $seconds+=301;$condition='unknown';
+    refuses(fn()=>$withRules->rules($cad),'Revoked quantity-only evidence blocks live sizing on refresh');
+    ok(count($ndax->calls)===$writesBefore,'Refreshing and revoking evidence sends no exchange orders');
     // M5.2.8 — actual Bitso metadata, authenticated fee evidence and exact-pair convention.
     $bitsoFixture=json_decode(file_get_contents(__DIR__.'/fixtures/m5-bitso-market-rules.json'),true,512,JSON_THROW_ON_ERROR);
     $bitso=clone $ccxt;

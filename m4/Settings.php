@@ -19,7 +19,9 @@ final class Settings
         foreach($v['markets'] as $symbol=>&$m) {
             if(!preg_match('/^[A-Z0-9]{1,16}\/[A-Z0-9]{1,16}$/D',$symbol)) { throw new InvalidArgumentException('Only exact spot base/quote pairs are supported.'); }
             foreach(['tick_size','amount_step','minimum_amount'] as $k) { $m[$k]=Decimal::value($m[$k]??null,true); }
-            $m['minimum_cost']=Decimal::value($m['minimum_cost']??null);
+            if (!\Trademinator\Client\M5\Rules::quantityOnly($m)) {
+                $m['minimum_cost']=Decimal::value($m['minimum_cost']??null);
+            }
             foreach(['maximum_amount','maximum_cost','minimum_price','maximum_price'] as $k) { if(isset($m[$k])) { $m[$k]=Decimal::value($m[$k],true); } }
             foreach(['maker_fee'=>'0.001','taker_fee'=>'0.002','risk_factor'=>'0.25','minimum_profit'=>'0','volume_participation'=>'0.01'] as $k=>$default) {
                 $m[$k]=Decimal::value($m[$k]??$default);

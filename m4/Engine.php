@@ -202,6 +202,9 @@ class Engine
     protected function minimumQuantity(string $symbol,string $side,string $price,array $event,int $time):string
     {
         $m=$this->config['markets'][$symbol];
+        if (\Trademinator\Client\M5\Rules::quantityOnly($m)) {
+            return \Trademinator\Client\M5\Rules::minimum($m,$price,$side);
+        }
         if(!isset($m['minimum_usd'])){
             return D::step(D::max($m['minimum_amount'],D::div($m['minimum_cost'],$price)),$m['amount_step'],true);
         }

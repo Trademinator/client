@@ -43,6 +43,14 @@ final class Rules
             'minimum_price'=>['price','min'],'maximum_price'=>['price','max']] as $field=>[$kind,$bound]) {
             $v=$market['limits'][$kind][$bound]??null;
             $required=in_array($field,['minimum_amount','minimum_cost'],true);
+            if ($field==='minimum_cost' && $v===null && isset($market['verified_quantity_only'])
+                && ($r['minimum_amount_status']??null)==='published') {
+                $r['minimum_cost']=null;
+                $r['minimum_cost_status']='quantity_only';
+                $r['minimum_policy_source']=$market['verified_quantity_only']['source_url'];
+                $r['minimum_policy_reviewed_at']=$market['verified_quantity_only']['reviewed_at'];
+                continue;
+            }
             if ($v===null) {
                 if ($required) {
                     $r[$field]=null;$r[$field.'_status']='unknown';
@@ -137,11 +145,14 @@ final class Rules
 
     /** An aggregate rounding allowance for offline sizing only. Never a
      * verified bound for an arbitrarily fragmented execution. */
-    public static function sizingFee(array $r):string
+    public static function sizingFee(array $r,?string $price=null):string
     {
         if (($r['fee_asset']??null)!=='either') { return $r['highest_fee']; }
         $baseMin=D::value($r['minimum_amount']??null,true);
-        $quoteMin=D::value($r['minimum_cost']??null,true);
+        // A quantity-only venue has no static quote denominator for rounding.
+        $quoteMin=self::quantityOnly($r)
+            ?D::value(D::mul($baseMin,D::value($price,true)),true)
+            :D::value($r['minimum_cost']??null,true);
         $base=bcdiv($r['fee_base_step'],$baseMin,48);
         $quote=bcdiv($r['fee_quote_step'],$quoteMin,48);
         $extra=bccomp($base,$quote,48)>=0?$base:$quote;
@@ -189,7 +200,7 @@ final class Rules
     }
     public static function reserveUnit(array $r,string $side,string $price): string
     {
-        $fee=self::feeAsset($r,$side);$rate=self::sizingFee($r);
+        $fee=self::feeAsset($r,$side);$rate=self::sizingFee($r,$price);
         if ($side==='sell') {
             return \Trademinator\Client\M3\Profit::calculator()->reservation(['sold_base'=>'1','fee_rate'=>$rate,
                 'fee_mode'=>$r['fee_asset']==='either'?'either':$fee])['base_debit'];
@@ -198,8 +209,19 @@ final class Rules
         $rounded=bcadd($exact,'0',24);
         return bccomp($exact,$rounded,48)>0?bcadd($rounded,'0.000000000000000000000001',24):$rounded;
     }
+    public static function quantityOnly(array $r):bool
+    {
+        return ($r['minimum_cost_status']??null)==='quantity_only' && array_key_exists('minimum_cost',$r)
+            && $r['minimum_cost']===null && ($r['missing_minimums']??null)===[]
+            && ($r['minimum_model']??null)==='quantity' && isset($r['minimum_policy_source'],$r['minimum_policy_reviewed_at']);
+    }
+
     public static function minimum(array $r,string $price,?string $side=null): string
     {
+        if (self::quantityOnly($r)) {
+            D::value($price,true);
+            return D::step(D::value($r['minimum_amount'],true),$r['amount_step'],true);
+        }
         if (!isset($r['minimum_amount'],$r['minimum_cost']) || ($r['missing_minimums']??[])!==[]) {
             throw new RuntimeException('Cannot size an order with unresolved exchange minimums.');
         }

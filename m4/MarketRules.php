@@ -21,7 +21,7 @@ final class MarketRules
             if(($market['active']??null)!==true){$availability='provisional_order_book';}
         }
         $fees=self::fees($market,$fees,$exchange,$information);
-        if($exchange==='ndax' && !isset($market['limits']['cost']['min']) && $information!==null){
+        if($exchange==='ndax' && !isset($market['limits']['cost']['min']) && !isset($market['verified_quantity_only']) && $information!==null){
             $policy=$information->paperMinimum($exchange);
             $pair=$policy['verified_pairs'][$market['symbol']]??null;
             $url=$pair['source']??null;

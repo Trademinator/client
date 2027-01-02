@@ -12,6 +12,7 @@ final class ServerMarketRuleFallback
     /** Only fill holes in a fresh exact spot definition. All qualification still runs afterwards. */
     public static function resolve(array $market,?\Trademinator\Client\M4\Server $server,string $exchange,string $symbol,int $mode):array
     {
+        unset($market['verified_quantity_only']);
         if (($market['symbol']??null)!==$symbol) { throw new RuntimeException('Market-rule symbol mismatch.'); }
         if ($server===null || ($market['spot']??false)!==true || ($market['active']??null)===false
             || isset($market['limits']['amount']['min'],$market['limits']['cost']['min'],
@@ -31,6 +32,13 @@ final class ServerMarketRuleFallback
             || !is_array($answer['rules']??null)) {
             throw new RuntimeException('Server market-rule scope mismatch.');
         }
+        unset($market['verified_quantity_only']);
+        $condition=$answer['minimum_cost_condition']??null;
+        $cost=$answer['rules']['cost_min']??null;
+        // Legacy responses can supply positive numbers only. A null never implies an exemption.
+        if (array_key_exists('minimum_cost_condition',$answer) && $condition!=='fixed') {
+            unset($answer['rules']['cost_min']);
+        }
         foreach (['amount_min'=>['amount','min'],'cost_min'=>['cost','min']] as $rule=>[$type,$field]) {
             // Never replace a CCXT value, including a published zero.
             if (($market['limits'][$type][$field]??null)!==null) { continue; }
@@ -40,6 +48,21 @@ final class ServerMarketRuleFallback
             if (!preg_match('/^(?:0|[1-9][0-9]{0,17})(?:\.[0-9]{1,18})?$/D',$value)
                 || D::cmp($value,'0')<=0 || D::cmp(Numbers::decimal($value),'0')<=0) { continue; }
             $market['limits'][$type][$field]=$value;
+        }
+        if ($condition==='quantity_only' && $exchange!=='cryptocom' && ($answer['complete']??null)===true
+            && ($market['symbol']??null)===$symbol && ($market['limits']['cost']['min']??null)===null
+            && is_array($cost) && ($cost['source']??null)==='server_fallback'
+            && array_key_exists('value',$cost) && $cost['value']===null
+            && isset($market['limits']['amount']['min']) && D::cmp(Numbers::decimal($market['limits']['amount']['min']),'0')>0) {
+            $url=$cost['source_url']??null;
+            $date=$cost['reviewed_at']??null;
+            if (is_string($date) && preg_match('/^\d{4}-\d{2}-\d{2}$/D',$date) && $date<=gmdate('Y-m-d')
+                && checkdate((int)substr($date,5,2),(int)substr($date,8,2),(int)substr($date,0,4))
+                && is_string($url) && filter_var($url,FILTER_VALIDATE_URL) && parse_url($url,PHP_URL_SCHEME)==='https'
+                && parse_url($url,PHP_URL_USER)===null
+                && ($exchange!=='ndax' || in_array(strtolower(parse_url($url,PHP_URL_HOST)),['ndax.io','www.ndax.io','api.ndax.io','apidoc.ndax.io'],true))) {
+                $market['verified_quantity_only']=['source_url'=>$url,'reviewed_at'=>$date];
+            }
         }
         // Precision is mode-dependent. Missing CCXT precision may be completed
         // only when the Server value has the exact representation required by

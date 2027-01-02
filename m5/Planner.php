@@ -56,7 +56,7 @@ final class Planner
         if (D::cmp($quantity,$minimum)<0 || !Rules::valid($r,$side,$price,$quantity)) { return null; }
         $profitReservation=null;
         if ($side==='sell') {
-            $profitReservation=Profit::calculator()->reservation(['sold_base'=>$quantity,'fee_rate'=>Rules::sizingFee($r),
+            $profitReservation=Profit::calculator()->reservation(['sold_base'=>$quantity,'fee_rate'=>Rules::sizingFee($r,$price),
                 'fee_mode'=>$r['fee_asset']==='either'?'either':Rules::feeAsset($r,'sell')]);
             $rounded=$profitReservation['base_debit'];
         } else {

@@ -79,3 +79,50 @@ foreach([null,['symbol'=>'ETH/CAD']+$reply,['rules'=>['cost_min'=>['source'=>'pe
 }
 $rest->definition['limits']['cost']['min']='3';
 checkB($feed->rules('BTC/CAD')['minimum_cost']==='3' && count($calls)===4,'Complete CCXT data avoids lookup and supersedes previous evidence.');
+
+use Trademinator\Client\M5\Rules;
+use Trademinator\Client\M4\{Settings,Engine,MarketRules};
+unset($rest->definition['limits']['cost']);
+$rest->definition['limits']['amount']['min']='0.000015';
+$rest->definition['precision']['amount']='0.00001';
+$evidence=['source'=>'server_fallback','value'=>null,'source_url'=>'https://ndax.io/test-evidence','reviewed_at'=>'2026-01-01'];
+$confirmed=['exchange'=>'ndax','symbol'=>'BTC/CAD','complete'=>true,'minimum_cost_condition'=>'quantity_only',
+    'rules'=>['amount_min'=>['source'=>'ccxt','value'=>'0.000015'],'cost_min'=>$evidence]];
+$reply=$confirmed;
+$age->setValue($feed,0);
+$paper=$feed->rules('BTC/CAD');
+$live=Rules::from(F::merge($rest->definition,$reply,'ndax','BTC/CAD'),\ccxt\TICK_SIZE,$rest->definition);
+foreach ([$paper,$live] as $r) {
+    checkB(Rules::quantityOnly($r) && $r['minimum_cost']===null && D::cmp(Rules::minimum($r,'50000','buy'),'0.00002')===0,
+        'Confirmed quantity-only rounds up without manufacturing a cost.');
+    checkB(!Rules::valid($r,'sell','50000','0.00001') && Rules::valid($r,'sell','50000','0.00002'),
+        'Quantity floor is enforced for sales.');
+    foreach (['50000'=>'1.002','60000'=>'1.2024'] as $price=>$expected) {
+        $price=(string)$price;
+        checkB(D::cmp(D::mul(Rules::minimum($r,$price,'buy'),Rules::reserveUnit($r,'buy',$price)),$expected)===0,
+            'Quote reservation follows price with fees.');
+    }
+}
+$config=Settings::validate(['account'=>'test','source_exchange'=>'ndax','execution_exchange'=>'ndax','reporting_currency'=>'CAD',
+    'balances'=>['CAD'=>'100'],'markets'=>['BTC/CAD'=>$paper]]);
+$engine=new Engine($config);
+checkB(D::cmp((new ReflectionMethod($engine,'minimumQuantity'))->invoke($engine,'BTC/CAD','buy','50000',[],1),'0.00002')===0,
+    'Paper engine accepts the explicitly reviewed null cost.');
+foreach ([['minimum_cost_condition'=>'unknown'],['minimum_cost_condition'=>'fixed'],['complete'=>false],
+    ['rules'=>['cost_min'=>['value'=>'1']+$evidence]],['rules'=>['cost_min'=>['source_url'=>'https://example.org/']+$evidence]],
+    ['rules'=>['cost_min'=>['reviewed_at'=>'2999-01-01']+$evidence]],['rules'=>['cost_min'=>['source'=>'pending_admin']+$evidence]],
+    ['rules'=>['cost_min'=>['reviewed_at'=>'2026-02-31']+$evidence]]] as $invalid) {
+    $age->setValue($feed,0);$reply=$invalid+$confirmed;
+    try { $feed->rules('BTC/CAD'); throw new LogicException('Unverified exemption accepted'); }
+    catch(MarketRulesUnavailable $e) { checkB($e->missing===['minimum_cost'],'Unverified or contradictory conditions fail closed.'); }
+}
+$rest->definition['limits']['cost']['min']='4';
+$fixed=$feed->rules('BTC/CAD');
+checkB(!Rules::quantityOnly($fixed) && $fixed['minimum_cost']==='4','Fresh fixed cost takes precedence.');
+try { MarketRules::assertCompatible($paper,$fixed);throw new LogicException('Stale simulation accepted'); }
+catch(RuntimeException $e){checkB(str_contains($e->getMessage(),'looser'),'A newly imposed floor vetoes a quantity-only simulation.');}
+$either=['fee_asset'=>'either','fee_base_step'=>'0.00000001','fee_quote_step'=>'0.01','live_fee_policy_ready'=>false]+$live;
+checkB(D::cmp(Rules::sizingFee($either,'50000'),Rules::sizingFee($either,'100000'))>0
+    && !$either['live_fee_policy_ready'],'Quantity-only fee rounding uses the order price without qualifying live execution.');
+try { Rules::sizingFee($either);throw new LogicException('Missing price accepted'); }
+catch(InvalidArgumentException|RuntimeException $e) {checkB(true,'A missing price cannot establish a quote fee bound.');}

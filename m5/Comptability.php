@@ -238,7 +238,7 @@ final class Comptability implements StrategyAccountingPort, ProfitAccountingPort
         $this->assertEvaluationScope($market);
         $this->assertCurrent($market);
         $m=$this->market($market);
-        return $this->accounting->profitableSellDecision($m['account_id'],$m['id'],$price,Rules::sizingFee($rules),
+        return $this->accounting->profitableSellDecision($m['account_id'],$m['id'],$price,Rules::sizingFee($rules,$price),
             $rules['fee_asset']==='either'?'either':Rules::feeAsset($rules,'sell'),$minimumProfit,$reservedBase);
     }
 }

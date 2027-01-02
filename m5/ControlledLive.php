@@ -33,7 +33,7 @@ final class ControlledLive
         }
         // Even if the venue charges the received asset, conservatively bound
         // quote-value exposure including the highest fee.
-        $cost=bcmul(bcmul($price,$qty,48),D::add('1',Rules::sizingFee($rules)),48);
+        $cost=bcmul(bcmul($price,$qty,48),D::add('1',Rules::sizingFee($rules,$price)),48);
         $currency=$side==='buy'?$quote:$base;
         $reserve=bcmul($qty,Rules::reserveUnit($rules,$side,$price),48);
         if (bccomp($cost,$cap,48)>0||bccomp($reserve,D::value($wallet[$currency]['free']??'0'),48)>0) {
